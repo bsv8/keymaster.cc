@@ -20,6 +20,7 @@ import type {
   MsFileSettingsSnapshot, MsFileBitfsBuyerSettings, MsFileReadConcurrencySettings, MsFileBitfsDemandSnapshot,
   MsFileArbitrationTask, MsFileDemandMonitorSnapshot, MsFileBitfsTaskSnapshot, MsFileBitfsFundingPoolSnapshot,
   MsFileSupplierProbeResult, MsFileAppAuthorizationView, MsFileServiceStatus, MsFileStatResult, MsFileReadResult,
+  MsFileStreamSeedProgramSnapshot, MsFileStreamSeedReadResult,
 } from "./msfile.js";
 import type { CoordinatorMsFileStateEvent } from "./sessionCoordinator.js";
 import type { CoordinatorSatOperation, SatSubscriptionSettingsSnapshot, SatBillingPage, SatSpiInformation, SatTopUpPreview, SatTopUpResult, SatCollectResult } from "./satSubscription.js";
@@ -56,6 +57,9 @@ export type CoordinatorStorageControlResult = CoordinatorStorageControlResultFor
 
 export type CoordinatorMsFileControlResultFor<C extends CoordinatorMsFileControl> =
   C extends { type: "settings.get" } ? MsFileSettingsSnapshot : C extends { type: "settings.bitfsBuyer.get" } ? MsFileBitfsBuyerSettings :
+  C extends { type: "streamseed.program.follow" } ? MsFileStreamSeedProgramSnapshot :
+  C extends { type: "streamseed.node.read" } ? MsFileStreamSeedReadResult :
+  C extends { type: "streamseed.control.sign" } ? ArrayBuffer :
   C extends { type: "settings.readConcurrency.get" } ? MsFileReadConcurrencySettings :
   C extends { type: "bitfs.demand.publish" | "bitfs.demand.snapshot" } ? MsFileBitfsDemandSnapshot :
   C extends { type: "bitfs.arbitration.list" } ? MsFileArbitrationTask[] : C extends { type: "bitfs.demands.monitor" } ? MsFileDemandMonitorSnapshot :
@@ -203,8 +207,8 @@ function ownerResult(data: CoordinatorOwnerStorageData, value: unknown): unknown
 function ownerDataResponse(value: unknown): unknown { return copy(value); }
 const concurrencyFields = "mediaBlockReadConcurrency globalSeedReadConcurrency globalBlockReadConcurrency globalStatConcurrency";
 const price = (value: unknown) => fields(value, "seedMaxPriceSatoshis blockMaxPriceSatoshis");
-const sellerSettings = (value: unknown) => fields(value, "seedPriceSatoshis fullBlockPriceSatoshis maxBlocksPerBatch quoteLifetimeSeconds paymentTimeoutSeconds maxConcurrentSales minRefundDelayBlocks", { supportedArbiterPublicKeys: copy });
-const buyerSettings = (value: unknown) => fields(value, "buyerAutoPurchaseEnabled maxFullBlockPriceSatoshis maxConcurrentDownloads refundDelayBlocks poolBlocks schedulerTotalSeats schedulerSeatsPerSeller schedulerFloatingSeats schedulerMode");
+const sellerSettings = (value: unknown) => fields(value, "seedPriceSatoshis fullBlockPriceSatoshis maxBlocksPerBatch streamSeedMaxBlocksPerBatch quoteLifetimeSeconds paymentTimeoutSeconds maxConcurrentSales minRefundDelayBlocks", { supportedArbiterPublicKeys: copy });
+const buyerSettings = (value: unknown) => fields(value, "buyerAutoPurchaseEnabled maxFullBlockPriceSatoshis maxConcurrentDownloads refundDelayBlocks poolBlocks streamSeedPoolBlocks schedulerTotalSeats schedulerSeatsPerSeller schedulerFloatingSeats schedulerMode");
 const supplier = (value: unknown) => fields(value, "name supplierPublicKeyHex enabled builtin", { addresses: copy });
 const appKey = (value: unknown) => fields(value, "ownerPublicKeyHex publisherPublicKeyHex appId");
 const appPolicy = (value: unknown) => fields(value, "updatedAt", { key: appKey, override: price });
@@ -235,6 +239,11 @@ function msControlResult(control: CoordinatorMsFileControl, value: unknown): unk
     case "settings.get": return msSettings(value);
     case "settings.bitfsBuyer.get": return buyerSettings(value);
     case "settings.readConcurrency.get": return fields(value, concurrencyFields);
+    case "streamseed.program.follow": return fields(value, "streamIdHex followed requestMessageId demandIdHex demandDigestHex expiresAtMs");
+    case "streamseed.node.read": return fields(value, "status nodeId blockLengths content");
+    case "streamseed.control.sign": return value;
+    case "streamseed.control.connect": return null;
+    case "streamseed.node.stored": return null;
     case "bitfs.demand.publish": case "bitfs.demand.snapshot": return demand(value);
     case "bitfs.buyer.wallet": return value;
     case "bitfs.arbitration.list": return (value as unknown[]).map(arbitrationTask);
@@ -275,8 +284,8 @@ function satResult(operation: CoordinatorSatOperation, value: unknown): unknown 
   }
 }
 const subscriptionStatus = (value: unknown) => fields(value, "channel phase errorCode errorMessage updatedAtMs");
-const channelMessage = (value: unknown) => fields(value, "channel publisherPublicKeyHex messageId", { content: copy });
-const privateChannelMessage = (value: unknown) => fields(value, "channel publisherPublicKeyHex messageId protocol", { content: copy, rawEnvelope: copy });
+const channelMessage = (value: unknown) => fields(value, "channel publisherPublicKeyHex messageId issuedAtMs expiresAtMs digestHex", { content: copy, rawMessage: copy, rawEnvelope: copy });
+const privateChannelMessage = (value: unknown) => fields(value, "channel publisherPublicKeyHex messageId protocol issuedAtMs expiresAtMs digestHex", { content: copy, rawEnvelope: copy });
 function channelResult(operation: CoordinatorChannelOperation, value: unknown): unknown {
   switch (operation.type) {
     case "publish": case "hash-request-publish": case "private-publish": return fields(value, "messageId", { signedMessage: copy });

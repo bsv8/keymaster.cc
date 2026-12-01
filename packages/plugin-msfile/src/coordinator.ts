@@ -23,7 +23,11 @@ export {
 } from "./msfileService.js";
 export { createUnavailableMsFileTransport, type MsFileTransport } from "./msfileTransport.js";
 export { createMsFileLocalContentSource, type MsFileLocalContentSource } from "./bitfs/localContentSource.js";
-export { createBitfsVaultSigner, deriveBitfsPoolLockingScript, bitfsWorkflowFacts, mapBitfsErrorCode } from "./bitfs/sdk.js";
+export { createBitfsVaultSigner, createStreamSeedControlSigner, deriveBitfsPoolLockingScript, bitfsWorkflowFacts, mapBitfsErrorCode } from "./bitfs/sdk.js";
+export { createStreamSeedStore, StreamSeedRequestConflictError, type StreamSeedStore, type StreamSeedProgramRecord, type StreamSeedNodeRecord, type StreamSeedConflictRecord, type StreamSeedFollowRecord, type StreamSeedStreamState, type StreamSeedControlOutboxRecord, type StreamSeedNodeNotificationRecord, type StreamSeedStoredObjectRegistration } from "./bitfs/streamSeedStore.js";
+export { StreamSeedIndex, type StreamSeedProgramEntry, type StreamSeedNodeEntry, type StreamSeedContinuousResult } from "./bitfs/streamSeedIndex.js";
+export { createStreamSeedSeller, StreamSeedSellerError, streamSeedNotificationChannel, type StreamSeedSeller, type StreamSeedChannelPort } from "./bitfs/streamSeedSeller.js";
+export { createStreamSeedPurchase, StreamSeedPurchaseError, type StreamSeedPurchase, type StreamSeedVerifiedQuote, type StreamSeedNodeRequest } from "./bitfs/streamSeedPurchase.js";
 export {
   createBitfsFundingLedger,
   recoverBitfsFundingSplits,

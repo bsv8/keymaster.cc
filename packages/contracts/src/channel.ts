@@ -21,7 +21,7 @@ export interface ChannelPublishResult {
   /** 由 Keymaster/ChannelProtocol 生成的消息编号。 */
   messageId: string;
   /**
-   * 出站签名明文的精确字节（已签名、未加密）；只有私密发布返回。
+   * 出站签名明文的精确字节（已签名、未加密）；私密发布与公开通知发布返回。
    * 调用方可把它作为出站证据原样保存，不需要也不允许重新签名。
    */
   signedMessage?: Uint8Array;
@@ -110,6 +110,14 @@ export interface ChannelMessageReceivedEventData {
   messageId: string;
   /** 已验签的 App JSON 内容。 */
   content: JSONValue;
+  /** 作者声明的签发时间；旧 Coordinator 可以省略。 */
+  issuedAtMs?: number;
+  /** 作者声明的过期时间；旧 Coordinator 可以省略。 */
+  expiresAtMs?: number;
+  /** ChannelProtocol 验签得到的逻辑消息摘要，小写 hex。 */
+  digestHex?: string;
+  /** 公共消息的 exact canonical JSON UTF-8 字节，供原样留证。 */
+  rawMessage?: Uint8Array;
   /**
    * 入站私密消息的加密信封精确字节（受信任插件用于原样留证）。
    * 公共消息或旧 Coordinator 可以省略。
@@ -135,6 +143,12 @@ export interface ChannelPrivateMessageEvent {
   protocol: string;
   /** 已验签/解密后的业务 JSON。 */
   content: JSONValue;
+  /** 作者声明的签发时间；旧 Coordinator 可以省略。 */
+  issuedAtMs?: number;
+  /** 作者声明的过期时间；旧 Coordinator 可以省略。 */
+  expiresAtMs?: number;
+  /** 私密消息验签得到的逻辑消息摘要，小写 hex。 */
+  digestHex?: string;
   /** 入站加密信封精确字节；用于本地原样留证。 */
   rawEnvelope?: Uint8Array;
 }
@@ -170,6 +184,8 @@ export interface ChannelRuntime {
   isReady(): boolean;
   /** 发布 JSON 内容；消息编号由 Coordinator 产生。 */
   publish(input: ChannelPublishParams, signal?: AbortSignal): Promise<ChannelPublishResult>;
+  /** 受信任插件发布公开通知；与 publish 使用同一签名/验签通道。 */
+  publishPublic?(input: ChannelPublishParams, signal?: AbortSignal): Promise<ChannelPublishResult>;
   /** 发布真实 bsv8.hash.request.v1；请求编号由 Coordinator 生成并返回。 */
   publishHashRequest?(input: ChannelHashRequestPublishParams, signal?: AbortSignal): Promise<ChannelPublishResult>;
   /** 受信任插件发布固定 owner-inbox 私有协议消息；Connect App 不可调用。 */

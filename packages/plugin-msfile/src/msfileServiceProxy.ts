@@ -333,6 +333,7 @@ export class MsFileServiceProxy implements MsFileService {
   }
 
   buyer?: Pick<MsFileService, "publishBitfsDemand" | "resumeBitfsDownload" | "getBitfsDemand" | "startBitfsPurchase" | "cancelBitfsPurchase" | "cancelBitfsDemand">;
+  connectStream?: MsFileService["connectStream"];
 
   publishBitfsDemand(seedHashHex: string): Promise<MsFileBitfsDemandSnapshot> {
     return this.buyer?.publishBitfsDemand?.(seedHashHex) ?? Promise.reject(new Error("下载页面不可用"));

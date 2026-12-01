@@ -42,6 +42,10 @@ export function createPublicMsFileService(service: MsFileService, assertActive: 
     ...(service.startBitfsPurchase ? { startBitfsPurchase: (...args: Parameters<NonNullable<MsFileService["startBitfsPurchase"]>>) => call(() => service.startBitfsPurchase!(...args)) } : {}),
     ...(service.cancelBitfsPurchase ? { cancelBitfsPurchase: (...args: Parameters<NonNullable<MsFileService["cancelBitfsPurchase"]>>) => call(() => service.cancelBitfsPurchase!(...args)) } : {}),
     ...(service.cancelBitfsDemand ? { cancelBitfsDemand: (...args: Parameters<NonNullable<MsFileService["cancelBitfsDemand"]>>) => call(() => service.cancelBitfsDemand!(...args)) } : {}),
+    ...(service.connectStream ? { connectStream: Object.freeze({
+      follow: (...args: Parameters<NonNullable<MsFileService["connectStream"]>["follow"]>) => call(() => service.connectStream!.follow(...args)),
+      read: (...args: Parameters<NonNullable<MsFileService["connectStream"]>["read"]>) => call(() => service.connectStream!.read(...args)),
+    }) } : {}),
     ...(service.connectContent ? { connectContent: Object.freeze({
       sellerStatus: () => call(() => service.connectContent!.sellerStatus()),
       importFile: (...args: Parameters<NonNullable<MsFileService["connectContent"]>["importFile"]>) => call(() => service.connectContent!.importFile(...args)),

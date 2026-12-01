@@ -1,4 +1,5 @@
 import { createBitfsBuyerWindowRuntime } from "./bitfs/buyerWindowRuntime.js";
+import { createStreamSeedBuyerWindowRuntime } from "./bitfs/streamSeedBuyerWindowRuntime.js";
 import { configureBitfsDebug } from "./bitfs/debug.js";
 import { createWindowWebRtcInterconnect } from "./bitfs/webrtcInterconnect.js";
 import { installWindowP2pExecutor } from "@keymaster/window-network/window";
@@ -51,7 +52,8 @@ const resources: I18nPluginResources = {
   namespace: "common",
   resources: {
     en: {
-      "msfile.settings.seller.maxBlocksPerBatch": "Maximum Blocks per batch (1–64)",
+      "msfile.settings.seller.maxBlocksPerBatch": "Static files: maximum blocks sold per batch (1–64)",
+      "msfile.settings.seller.streamSeedMaxBlocksPerBatch": "StreamSeed: maximum blocks sold per batch (1–64)",
       "msfile.purchases.file": "File",
       "msfile.purchases.status": "Purchase status",
       "msfile.purchases.taskState": "Task status",
@@ -174,7 +176,8 @@ const resources: I18nPluginResources = {
       "msfile.settings.bitfsBuyer.enabled": "Start purchases automatically for eligible quotes",
       "msfile.settings.bitfsBuyer.maxBlockPrice": "Maximum automatic full Block price (satoshis)",
       "msfile.settings.bitfsBuyer.concurrency": "Concurrent file purchases (1–16)",
-      "msfile.settings.bitfsBuyer.poolBlocks": "Download scheduler: blocks per fee pool batch (1–64)",
+      "msfile.settings.bitfsBuyer.poolBlocks": "Static files: maximum blocks bought per batch (1–64)",
+      "msfile.settings.bitfsBuyer.streamSeedPoolBlocks": "StreamSeed: maximum blocks bought per batch (1–64)",
       "msfile.settings.bitfsBuyer.schedulerSeatsPerSeller": "Download scheduler: parallel seats per seller (1–16)",
       "msfile.settings.bitfsBuyer.schedulerTotalSeats": "Download scheduler: total seats per task (2–16)",
       "msfile.settings.bitfsBuyer.schedulerFloatingSeats": "Download scheduler: floating seats for unmeasured sellers",
@@ -525,7 +528,8 @@ const resources: I18nPluginResources = {
       "msfile.bucket.error.default": "Bucket storage operation failed. Try again."
     },
     "zh-CN": {
-      "msfile.settings.seller.maxBlocksPerBatch": "每批最多接受的 Block 数（1–64）",
+      "msfile.settings.seller.maxBlocksPerBatch": "静态文件每批最多出售的块数（1–64）",
+      "msfile.settings.seller.streamSeedMaxBlocksPerBatch": "StreamSeed 每批最多出售的块数（1–64）",
       "msfile.purchases.file": "文件",
       "msfile.purchases.status": "购买状态",
       "msfile.purchases.taskState": "任务状态",
@@ -648,7 +652,8 @@ const resources: I18nPluginResources = {
       "msfile.settings.bitfsBuyer.enabled": "允许合格报价自动开始购买",
       "msfile.settings.bitfsBuyer.maxBlockPrice": "自动购买完整 Block 最高价（聪）",
       "msfile.settings.bitfsBuyer.concurrency": "同时购买文件任务数（1–16）",
-      "msfile.settings.bitfsBuyer.poolBlocks": "调度器：一个费用池的批次块数（1–64）",
+      "msfile.settings.bitfsBuyer.poolBlocks": "静态文件每批最多购买的块数（1–64）",
+      "msfile.settings.bitfsBuyer.streamSeedPoolBlocks": "StreamSeed 每批最多购买的块数（1–64）",
       "msfile.settings.bitfsBuyer.schedulerSeatsPerSeller": "调度器：每个卖家的并行下载席位（1–16）",
       "msfile.settings.bitfsBuyer.schedulerTotalSeats": "调度器：任务内总席位（2–16）",
       "msfile.settings.bitfsBuyer.schedulerFloatingSeats": "调度器：未测速卖家浮动位",
@@ -1012,7 +1017,7 @@ const msfilePluginDefinition = {
   units: [{
     id: "msfile.window",
     runtime: "window-main",
-    connect: { providerMethods: ["msfile.stat", "msfile.seed.read", "msfile.block.read", "msfile.seller.status", "msfile.import", "msfile.content.read", "msfile.content.status", "msfile.content.open", "msfile.content.price", "msfile.content.range"] },
+    connect: { providerMethods: ["msfile.stat", "msfile.seed.read", "msfile.block.read", "msfile.seller.status", "msfile.import", "msfile.content.read", "msfile.content.status", "msfile.content.open", "msfile.content.price", "msfile.content.range", "msfile.streamseed.follow", "msfile.streamseed.read"] },
     scopeKind: "owner-session",
     provides: [MSFILE_SERVICE_CAPABILITY, MSFILE_COORDINATOR_CONTROL_CAPABILITY, MSFILE_BUCKET_SERVICE_CAPABILITY],
     // 桶存储页面直接读写 `<owner>/msfiles/` 文件根（seeds/storage/meta）；
@@ -1070,8 +1075,23 @@ const msfilePluginDefinition = {
       lane: (operation, signal) => lane.handle(operation, signal),
     });
     lane.buyer = buyer;
+    const streamSeedBuyer = createStreamSeedBuyerWindowRuntime({
+      coordinator, service, content: contentStore, journal, lifecycle: ctx.scope.signal,
+      lane: (operation, signal) => lane.handle(operation, signal),
+      programStreamId: seed => streamSeedBuyer.programStreamId(seed),
+    });
+    lane.streamSeedBuyer = streamSeedBuyer;
+    service.connectStream = {
+      follow: streamSeedBuyer.followProgram,
+      async read(streamId, nodeId, offset, length, signal) {
+        const reply = await coordinator.msfileControl({ type: "streamseed.node.read", streamIdHex: streamId, nodeId, offset, length }, signal);
+        if (reply.status !== "ok" || !reply.value) throw new Error("StreamSeed 媒体读取不可用");
+        return reply.value as import("@keymaster/contracts").MsFileStreamSeedReadResult;
+      },
+    };
     service.buyer = buyer;
     const stopNetwork = installWindowP2pExecutor(coordinator, "msfile", lane, createWindowWebRtcInterconnect);
+    void streamSeedBuyer.resumeFollows().catch(() => undefined);
     ctx.onDispose(stopNetwork);
     ctx.provide(MSFILE_SERVICE_CAPABILITY, createPublicMsFileService(service, () => ctx.scope.assertActive()));
     // 桶存储服务复用同一 owner 文件根；MasterSeed 算法来自官方 SDK。

@@ -343,6 +343,8 @@ export interface MsFileSellerSettings {
   fullBlockPriceSatoshis: MsFileSatoshiAmount;
   /** 卖方每次接受的最大 Block 数，签名报价承诺，1–64。 */
   maxBlocksPerBatch: number;
+  /** StreamSeed 节点的卖方报价批量上限（1–64）。 */
+  streamSeedMaxBlocksPerBatch: number;
   /** 报价有效时间（秒）。 */
   quoteLifetimeSeconds: number;
   /** 在线交付后等待付款的秒数；重登不恢复倒计时。 */
@@ -365,8 +367,10 @@ export interface MsFileBitfsBuyerSettings {
   maxConcurrentDownloads: number;
   /** 新费用池退款等待的区块数；开池时加到真实链高度，池内付款保持该到期高度。 */
   refundDelayBlocks: number;
-  /** 下载策略器：一个费用池 = 一批 = 一次请求的块数上限（1–64）。 */
+  /** 静态文件买方单次请求的块数上限（1–64）。 */
   poolBlocks: number;
+  /** StreamSeed 节点买方单次请求的块数上限（1–64）。 */
+  streamSeedPoolBlocks: number;
   /** 下载策略器：任务内总席位（基础 + 浮动），最小 2、上限 16。 */
   schedulerTotalSeats: number;
   /** 每个真实卖家可提供的正文下载席位数（1–16）。 */
@@ -384,6 +388,7 @@ export const MSFILE_BITFS_BUYER_SETTINGS_DEFAULT: Readonly<MsFileBitfsBuyerSetti
   maxConcurrentDownloads: 1,
   refundDelayBlocks: 5,
   poolBlocks: 4,
+  streamSeedPoolBlocks: 32,
   schedulerTotalSeats: 8,
   schedulerSeatsPerSeller: 1,
   schedulerFloatingSeats: 2,
@@ -393,7 +398,7 @@ export const MSFILE_BITFS_BUYER_SETTINGS_DEFAULT: Readonly<MsFileBitfsBuyerSetti
 /** BitFS 买方并发范围；任务数有界，避免报价洪峰同时占用资金和连接。 */
 export const MSFILE_BITFS_BUYER_LIMITS = Object.freeze({
   maxConcurrentDownloads: 16,
-  /** 一个费用池 = 一批的块数上限；与卖方协议上限一致。 */
+  /** 单次请求的块数上限，与卖方协议上限一致。 */
   poolBlocks: 64,
   /** 下载策略器总席位上限。 */
   schedulerTotalSeats: 16,
@@ -409,6 +414,7 @@ export function normalizeMsFileBitfsBuyerSettings(input: unknown): MsFileBitfsBu
   const maxFullBlockPriceSatoshis = normalizeMsFileSatoshiAmount(value.maxFullBlockPriceSatoshis);
   const refundDelayBlocks = value.refundDelayBlocks === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.refundDelayBlocks : value.refundDelayBlocks;
   const poolBlocks = value.poolBlocks === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.poolBlocks : value.poolBlocks;
+  const streamSeedPoolBlocks = value.streamSeedPoolBlocks === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.streamSeedPoolBlocks : value.streamSeedPoolBlocks;
   const schedulerTotalSeats = value.schedulerTotalSeats === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerTotalSeats : value.schedulerTotalSeats;
   const schedulerSeatsPerSeller = value.schedulerSeatsPerSeller === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerSeatsPerSeller : value.schedulerSeatsPerSeller;
   const schedulerFloatingSeats = value.schedulerFloatingSeats === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerFloatingSeats : value.schedulerFloatingSeats;
@@ -424,6 +430,9 @@ export function normalizeMsFileBitfsBuyerSettings(input: unknown): MsFileBitfsBu
     || !Number.isSafeInteger(poolBlocks)
     || (poolBlocks as number) < 1
     || (poolBlocks as number) > MSFILE_BITFS_BUYER_LIMITS.poolBlocks
+    || !Number.isSafeInteger(streamSeedPoolBlocks)
+    || (streamSeedPoolBlocks as number) < 1
+    || (streamSeedPoolBlocks as number) > MSFILE_BITFS_BUYER_LIMITS.poolBlocks
     || !Number.isSafeInteger(schedulerTotalSeats)
     || (schedulerTotalSeats as number) < 2
     || (schedulerTotalSeats as number) > MSFILE_BITFS_BUYER_LIMITS.schedulerTotalSeats
@@ -440,6 +449,7 @@ export function normalizeMsFileBitfsBuyerSettings(input: unknown): MsFileBitfsBu
     maxConcurrentDownloads: value.maxConcurrentDownloads as number,
     refundDelayBlocks: refundDelayBlocks as number,
     poolBlocks: poolBlocks as number,
+    streamSeedPoolBlocks: streamSeedPoolBlocks as number,
     schedulerTotalSeats: schedulerTotalSeats as number,
     schedulerSeatsPerSeller: schedulerSeatsPerSeller as number,
     schedulerFloatingSeats: schedulerFloatingSeats as number,
@@ -657,11 +667,28 @@ export interface MsFileBitfsDemandSnapshot {
   currentMaxFullBlockPriceSatoshis?: MsFileSatoshiAmount | null;
 }
 
+/** 节目级 StreamSeed follow 的单一公开 Hash 需求。 */
+export interface MsFileStreamSeedProgramSnapshot {
+  streamIdHex: string;
+  followed: boolean;
+  requestMessageId: string | null;
+  /** message_id 解码后的 raw 32 字节小写 hex，不是 base64url 文本。 */
+  demandIdHex: string | null;
+  demandDigestHex: string | null;
+  expiresAtMs: number | null;
+}
+
+export type MsFileStreamSeedReadResult =
+  | { status: "pending" }
+  | { status: "end"; nodeId: string }
+  | { status: "available"; nodeId: string; blockLengths: number[]; content: Uint8Array };
+
 /** 卖方缺省值，价格以 mainnet 为基准。 */
 export const MSFILE_SELLER_SETTINGS_DEFAULT: Readonly<MsFileSellerSettings> = Object.freeze({
   seedPriceSatoshis: "100",
   fullBlockPriceSatoshis: "100",
   maxBlocksPerBatch: 1,
+  streamSeedMaxBlocksPerBatch: 64,
   quoteLifetimeSeconds: 300,
   paymentTimeoutSeconds: 60,
   supportedArbiterPublicKeys: [],
@@ -706,6 +733,8 @@ export function normalizeMsFileSellerSettings(input: unknown): MsFileSellerSetti
     || value.supportedArbiterPublicKeys.length > MSFILE_SELLER_LIMITS.supportedArbiters) return undefined;
   const maxBlocksPerBatch = value.maxBlocksPerBatch ?? MSFILE_SELLER_SETTINGS_DEFAULT.maxBlocksPerBatch;
   if (!Number.isSafeInteger(maxBlocksPerBatch) || (maxBlocksPerBatch as number) < 1 || (maxBlocksPerBatch as number) > MSFILE_SELLER_LIMITS.maxBlocksPerBatch) return undefined;
+  const streamSeedMaxBlocksPerBatch = value.streamSeedMaxBlocksPerBatch === undefined ? MSFILE_SELLER_SETTINGS_DEFAULT.streamSeedMaxBlocksPerBatch : value.streamSeedMaxBlocksPerBatch;
+  if (!Number.isSafeInteger(streamSeedMaxBlocksPerBatch) || (streamSeedMaxBlocksPerBatch as number) < 1 || (streamSeedMaxBlocksPerBatch as number) > MSFILE_SELLER_LIMITS.maxBlocksPerBatch) return undefined;
   const minRefundDelayBlocks = value.minRefundDelayBlocks === undefined ? MSFILE_SELLER_SETTINGS_DEFAULT.minRefundDelayBlocks : value.minRefundDelayBlocks;
   if (!Number.isSafeInteger(minRefundDelayBlocks) || (minRefundDelayBlocks as number) < 1
     || (minRefundDelayBlocks as number) >= 500_000_000) return undefined;
@@ -725,6 +754,7 @@ export function normalizeMsFileSellerSettings(input: unknown): MsFileSellerSetti
     maxConcurrentSales: value.maxConcurrentSales as number,
     minRefundDelayBlocks: minRefundDelayBlocks as number,
     maxBlocksPerBatch: maxBlocksPerBatch as number,
+    streamSeedMaxBlocksPerBatch: streamSeedMaxBlocksPerBatch as number,
   };
 }
 
@@ -982,6 +1012,10 @@ export interface MsFileService {
   cancelBitfsDemand?(seedHashHex: string): Promise<void>;
 
   readonly connect: MsFileConnectGateway;
+  readonly connectStream?: {
+    follow(streamId: string, enabled: boolean): Promise<MsFileStreamSeedProgramSnapshot>;
+    read(streamId: string, nodeId: string, offset: number, length: number, signal?: AbortSignal): Promise<MsFileStreamSeedReadResult>;
+  };
   readonly connectContent?: {
     sellerStatus(): { ready: boolean };
     importFile(input: import("keymaster-connect/protocol").MsFileImportParams, signal?: AbortSignal): Promise<{ seedHashHex: string }>;

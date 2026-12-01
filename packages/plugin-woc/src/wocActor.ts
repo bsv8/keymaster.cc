@@ -192,8 +192,10 @@ export function createWocActor(options: CreateWocActorOptions = {}): WocActorHan
     const cutoff = now - 1000;
     return timestamps.filter((t) => t > cutoff);
   }
-  const env = (import.meta as ImportMeta & { env?: { MODE?: string; VITE_KEYMASTER_DEV_WOC_RATE?: string } }).env;
-  const devPublicRate = env?.MODE === "development" || env?.MODE === "dev" ? Number(env.VITE_KEYMASTER_DEV_WOC_RATE) : NaN;
+  const env = (import.meta as ImportMeta & { env?: { MODE?: string; VITE_KEYMASTER_DEV_WOC_RATE?: string; VITE_KEYMASTER_DEV_TEST_WOC_PROXY_PATH?: string } }).env;
+  const development = env?.MODE === "development" || env?.MODE === "dev";
+  const devPublicRate = development ? Number(env.VITE_KEYMASTER_DEV_WOC_RATE) : NaN;
+  const testProxyPath = development ? env.VITE_KEYMASTER_DEV_TEST_WOC_PROXY_PATH : undefined;
 
   function nextSendAt(): number {
     const now = Date.now();
@@ -335,6 +337,9 @@ export function createWocActor(options: CreateWocActorOptions = {}): WocActorHan
     return network === "main" ? "/main" : "/test";
   }
   function fullUrl(network: BsvNetwork, path: string): string {
+    if (network === "test" && testProxyPath && /^\/[a-z0-9/_-]+$/u.test(testProxyPath) && !testProxyPath.startsWith("//")) {
+      return `${testProxyPath.replace(/\/+$/u, "")}/test${path}`;
+    }
     return `${config.baseUrl}${networkPath(network)}${path}`;
   }
 

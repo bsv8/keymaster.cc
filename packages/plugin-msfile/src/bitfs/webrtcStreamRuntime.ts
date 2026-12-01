@@ -1,7 +1,10 @@
 import { parse } from "bitfs-protocol";
 import { BITFS_PROTOCOL_ID, MAX_WIRE_FRAME_BYTES, readArtifacts, writeArtifact } from "bitfs-protocol/transport";
-import { setStreamFrameMeter, type StreamFrameMeter } from "bitcoin-libp2p/stream";
-import { hexToBytes, peerIdFromPublicKeyBytes } from "bitcoin-libp2p/identity";
+import { setStreamFrameMeter, readUvarintFrames, writeUvarintFrame, type StreamFrameMeter } from "bitcoin-libp2p/stream";
+import { authenticateConnection } from "bitcoin-libp2p/libp2p";
+import { bytesToHex, hexToBytes, peerIdFromPublicKeyBytes } from "bitcoin-libp2p/identity";
+import { CONTROL_PROTOCOL_ID, MAX_CONTROL_MESSAGE_BYTES } from "streamseed";
+import { MSFILE_BITFS_BUYER_LIMITS } from "@keymaster/contracts";
 import type {
   WebRTCInterconnectConnectionEvent,
   WebRTCInterconnectDialer,
@@ -18,6 +21,40 @@ const DEFAULT_SIGNAL_TIMEOUT_MS = 30_000;
 
 export type BitfsWebRtcStreamEvent =
   | { type: "bitfs-webrtc-quote-sent"; sessionId: string; webrtcSessionId: string; ownerSessionEpoch: string }
+  | {
+    type: "bitfs-webrtc-streamseed-control-frame";
+    sessionId: string;
+    webrtcSessionId: string;
+    connectionId: string;
+    ownerSessionEpoch: string;
+    remotePublicKeyHex: string;
+    frame: Uint8Array;
+  }
+  | {
+    type: "bitfs-webrtc-streamseed-control-closed";
+    sessionId: string;
+    webrtcSessionId: string;
+    connectionId: string;
+    ownerSessionEpoch: string;
+    reason: string;
+  }
+  | {
+    type: "bitfs-webrtc-streamseed-node-frame";
+    sessionId: string;
+    webrtcSessionId: string;
+    connectionId: string;
+    ownerSessionEpoch: string;
+    remotePublicKeyHex: string;
+    frame: Uint8Array;
+  }
+  | {
+    type: "bitfs-webrtc-streamseed-node-closed";
+    sessionId: string;
+    webrtcSessionId: string;
+    connectionId: string;
+    ownerSessionEpoch: string;
+    reason: string;
+  }
   | {
     type: "bitfs-webrtc-frame";
     sessionId: string;
@@ -96,6 +133,7 @@ interface SessionEntry {
   connectionId: string;
   attemptId: string;
   direction: "inbound" | "outbound";
+  protocol: "bitfs" | "streamseed-control";
   controller: AbortController;
   ready: Deferred<SessionEntry>;
   unregister: () => void;
@@ -111,6 +149,36 @@ interface SessionEntry {
   closePromise?: Promise<void>;
   closed: boolean;
   remoteSequence: number;
+}
+
+interface StreamSeedControlEntry {
+  sessionId: string;
+  webrtcSessionId: string;
+  connectionId: string;
+  ownerSessionEpoch: string;
+  remotePublicKeyHex: string;
+  connection: BitfsConnection;
+  stream: BitfsStreamLike;
+  controller: AbortController;
+  sendQueue: Promise<void>;
+  queuedSendBytes: number;
+  closed: boolean;
+  closePromise?: Promise<void>;
+}
+
+interface StreamSeedNodeEntry {
+  sessionId: string;
+  webrtcSessionId: string;
+  connectionId: string;
+  ownerSessionEpoch: string;
+  remotePublicKeyHex: string;
+  control: StreamSeedControlEntry;
+  stream: BitfsStreamLike;
+  controller: AbortController;
+  sendQueue: Promise<void>;
+  queuedSendBytes: number;
+  closed: boolean;
+  closePromise?: Promise<void>;
 }
 
 export interface BitfsWebRtcStreamRuntimeOptions {
@@ -132,11 +200,18 @@ export class BitfsWebRtcStreamRuntime {
   private readonly connectionIdOwners = new Map<string, SessionEntry>();
   private readonly attemptOwners = new Map<string, SessionEntry>();
   private readonly pendingInbound = new Map<BitfsConnection, PendingInbound>();
+  private readonly pendingInboundControls = new Map<BitfsConnection, { stream: BitfsStreamLike; candidates: Set<SessionEntry> }>();
   private readonly closing = new Map<string, Promise<void>>();
+  private readonly streamSeedControls = new Map<string, StreamSeedControlEntry>();
+  private readonly streamSeedControlConnections = new Map<string, StreamSeedControlEntry>();
+  private readonly streamSeedNodes = new Map<string, StreamSeedNodeEntry>();
+  private readonly expectedInboundNodeSessions = new Map<string, Set<string>>();
   private readonly dialHost: BitfsWebRtcHost;
   private readonly unsubscribeConnection: () => void;
   private readonly handlerReady: Promise<void>;
+  private readonly controlHandlerReady: Promise<void>;
   private handlerRegistered = false;
+  private controlHandlerRegistered = false;
   private disposed = false;
   private disposePromise?: Promise<void>;
 
@@ -146,10 +221,18 @@ export class BitfsWebRtcStreamRuntime {
     // A connection belongs to one BitFS session even while a different session for the peer is closing.
     this.dialHost = Object.create(host, { dial: { value: dial } });
     options.interconnect.setStunServers(options.stunServers());
-    this.handlerReady = this.options.host.handle(BITFS_PROTOCOL_ID, (stream, connection) => this.onInboundStream(stream, connection), { maxInboundStreams: 1 })
+    // A node may finish verification before its file stream settles. The next
+    // node can open on the same StreamSeed connection while that stream closes.
+    this.handlerReady = this.options.host.handle(BITFS_PROTOCOL_ID, (stream, connection) => this.onInboundStream(stream, connection),
+      { maxInboundStreams: 2 * MSFILE_BITFS_BUYER_LIMITS.maxConcurrentDownloads })
       .then(() => { this.handlerRegistered = true; });
     this.handlerReady.catch(error => {
       try { this.options.onError?.(error, { sessionId: "handler", webrtcSessionId: "handler", direction: "inbound" }); } catch { }
+    });
+    this.controlHandlerReady = this.options.host.handle(CONTROL_PROTOCOL_ID, (stream, connection) => this.onInboundStreamSeedControl(stream, connection), { maxInboundStreams: 32 })
+      .then(() => { this.controlHandlerRegistered = true; });
+    this.controlHandlerReady.catch(error => {
+      try { this.options.onError?.(error, { sessionId: "streamseed-control-handler", webrtcSessionId: "streamseed-control-handler", direction: "inbound" }); } catch { }
     });
     this.unsubscribeConnection = options.interconnect.onConnection(event => {
       void this.onConnection(event).catch(error => this.reportConnectionError(event, error));
@@ -169,14 +252,41 @@ export class BitfsWebRtcStreamRuntime {
     ownerSessionEpoch: string;
     signal?: AbortSignal;
   }): Promise<{ started: true }> {
-    this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
-    if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
     const firstFrame = parse(input.firstFrame.slice()).bytes();
     this.assertFrameSize(firstFrame);
-    await this.handlerReady;
+    return this.startOffer({ ...input, firstFrame }, "bitfs");
+  }
+
+  async createControlOffer(input: {
+    sessionId: string;
+    requestMessageId: string;
+    webrtcSessionId: string;
+    peerPublicKeyHex: string;
+    firstFrame: Uint8Array;
+    ownerSessionEpoch: string;
+    signal?: AbortSignal;
+  }): Promise<{ started: true }> {
+    const firstFrame = input.firstFrame.slice();
+    this.assertControlFrameSize(firstFrame);
+    return this.startOffer({ ...input, firstFrame }, "streamseed-control");
+  }
+
+  private async startOffer(input: {
+    sessionId: string;
+    requestMessageId: string;
+    webrtcSessionId: string;
+    peerPublicKeyHex: string;
+    firstFrame: Uint8Array;
+    ownerSessionEpoch: string;
+    signal?: AbortSignal;
+  }, protocol: "bitfs" | "streamseed-control"): Promise<{ started: true }> {
     this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
     if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
-    const entry = this.createEntry(input, "outbound", firstFrame);
+    await this.handlerReady;
+    if (protocol === "streamseed-control") await this.controlHandlerReady;
+    this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
+    if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
+    const entry = this.createEntry(input, "outbound", input.firstFrame, protocol);
     this.bindAbortSignal(entry, input.signal);
     this.sessions.set(entry.sessionId, entry);
     try {
@@ -212,20 +322,54 @@ export class BitfsWebRtcStreamRuntime {
     ownerSessionEpoch: string;
     signal?: AbortSignal;
   }): Promise<{ accepted: true }> {
+    return this.acceptOfferInternal(input, "bitfs");
+  }
+
+  /** 接受 StreamSeed 控制 offer；ready 只代表控制 handler 已接入，不等待 BitFS 首流。 */
+  async acceptControlOffer(input: {
+    sessionId: string;
+    requestMessageId: string;
+    webrtcSessionId: string;
+    peerPublicKeyHex: string;
+    offerSdp: string;
+    ownerSessionEpoch: string;
+    signal?: AbortSignal;
+  }): Promise<{ accepted: true }> {
+    return this.acceptOfferInternal(input, "streamseed-control");
+  }
+
+  private async acceptOfferInternal(input: {
+    sessionId: string;
+    requestMessageId: string;
+    webrtcSessionId: string;
+    peerPublicKeyHex: string;
+    offerSdp: string;
+    ownerSessionEpoch: string;
+    signal?: AbortSignal;
+  }, protocol: "bitfs" | "streamseed-control"): Promise<{ accepted: true }> {
     this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
     if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
     if (typeof input.offerSdp !== "string" || input.offerSdp.length === 0 || input.offerSdp.length > 256_000) {
       throw new Error("BitFS WebRTC offer SDP is invalid");
     }
     await this.handlerReady;
+    if (protocol === "streamseed-control") await this.controlHandlerReady;
     this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
     if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
-    const entry = this.createEntry(input, "inbound");
+    const entry = this.createEntry(input, "inbound", undefined, protocol);
     this.bindAbortSignal(entry, input.signal);
     this.sessions.set(entry.sessionId, entry);
     try {
       if (entry.controller.signal.aborted) throw normalizeError(entry.controller.signal.reason, "The operation was aborted", "AbortError");
       this.options.interconnect.deliver(this.toEnvelope(entry, { type: "offer", sdp: input.offerSdp }));
+      if (protocol === "streamseed-control") {
+        // Acknowledge registration so the Worker can deliver trickle ICE.
+        void this.waitReady(entry, input.signal).catch(async error => {
+          this.reportError(entry, error);
+          await this.closeEntry(entry, "answer_failed", true, error);
+        });
+        return { accepted: true };
+      }
       await this.waitReady(entry, input.signal);
       return { accepted: true };
     } catch (error) {
@@ -275,6 +419,12 @@ export class BitfsWebRtcStreamRuntime {
       await this.closeEntry(entry, reason, false);
       return;
     }
+    const control = this.streamSeedControls.get(sessionId);
+    if (control) {
+      await Promise.all([...this.streamSeedNodes.values()].filter(node => node.control === control).map(node => this.closeNodeEntry(node, reason, false)));
+      await this.closeControlEntry(control, reason, false, true);
+      return;
+    }
     const closing = this.closing.get(sessionId);
     if (closing != null) await closing;
   }
@@ -286,16 +436,27 @@ export class BitfsWebRtcStreamRuntime {
     try { this.unsubscribeConnection(); } catch { }
     this.abortAllPending("BitFS WebRTC runtime disposed");
     const entries = [...this.sessions.values()];
+    const controls = [...this.streamSeedControls.values()];
+    const nodes = [...this.streamSeedNodes.values()];
+    this.expectedInboundNodeSessions.clear();
     const closing = [...this.closing.values()];
     this.disposePromise = (async () => {
       await Promise.allSettled([
         ...entries.map(entry => this.closeEntry(entry, "runtime_disposed", false)),
+        ...nodes.map(node => this.closeNodeEntry(node, "runtime_disposed", false)),
+        ...controls.map(control => this.closeControlEntry(control, "runtime_disposed", false, true)),
         ...closing
       ]);
       await settleWithin(this.handlerReady, TEARDOWN_TIMEOUT_MS);
-      if (this.handlerRegistered) await closeHostHandler(this.options.host);
+      await settleWithin(this.controlHandlerReady, TEARDOWN_TIMEOUT_MS);
+      if (this.handlerRegistered) await closeHostHandler(this.options.host, BITFS_PROTOCOL_ID);
       else void this.handlerReady.then(() => {
-        if (this.disposed && this.handlerRegistered) return closeHostHandler(this.options.host);
+        if (this.disposed && this.handlerRegistered) return closeHostHandler(this.options.host, BITFS_PROTOCOL_ID);
+        return undefined;
+      }).catch(() => undefined);
+      if (this.controlHandlerRegistered) await closeHostHandler(this.options.host, CONTROL_PROTOCOL_ID);
+      else void this.controlHandlerReady.then(() => {
+        if (this.disposed && this.controlHandlerRegistered) return closeHostHandler(this.options.host, CONTROL_PROTOCOL_ID);
         return undefined;
       }).catch(() => undefined);
     })();
@@ -323,7 +484,7 @@ export class BitfsWebRtcStreamRuntime {
     peerPublicKeyHex: string;
     ownerSessionEpoch: string;
     firstFrame?: Uint8Array;
-  }, direction: "inbound" | "outbound", firstFrame?: Uint8Array): SessionEntry {
+  }, direction: "inbound" | "outbound", firstFrame?: Uint8Array, protocol: "bitfs" | "streamseed-control" = "bitfs"): SessionEntry {
     const publicKeyHex = input.peerPublicKeyHex.toLowerCase();
     const publicKey = hexToBytes(publicKeyHex);
     const remotePeerId = peerIdFromPublicKeyBytes(publicKey);
@@ -363,6 +524,7 @@ export class BitfsWebRtcStreamRuntime {
       connectionId,
       attemptId,
       direction,
+      protocol,
       controller,
       ready,
       unregister,
@@ -391,6 +553,10 @@ export class BitfsWebRtcStreamRuntime {
     }
     const owner = this.connectionOwners.get(connection);
     if (owner) {
+      if (owner.protocol === "streamseed-control") {
+        this.acceptExpectedInboundNode(owner, inbound, connection);
+        return;
+      }
       this.acceptInboundStream(owner, inbound, connection);
       return;
     }
@@ -401,6 +567,35 @@ export class BitfsWebRtcStreamRuntime {
       return;
     }
     this.queuePendingInbound(inbound, connection);
+  }
+
+  private acceptExpectedInboundNode(owner: SessionEntry, stream: BitfsStreamLike, connection: BitfsConnection): void {
+    const expected = this.expectedInboundNodeSessions.get(owner.sessionId);
+    const sessionId = expected?.values().next().value as string | undefined;
+    const control = this.streamSeedControls.get(owner.sessionId);
+    if (!sessionId || !control || owner.closed || owner.protocol !== "streamseed-control" || this.streamSeedNodes.has(sessionId)) {
+      this.abortStream(stream, "StreamSeed inbound node stream has no expected session");
+      return;
+    }
+    expected!.delete(sessionId);
+    if (expected!.size === 0) this.expectedInboundNodeSessions.delete(owner.sessionId);
+    const node: StreamSeedNodeEntry = {
+      sessionId,
+      webrtcSessionId: owner.webrtcSessionId,
+      connectionId: owner.connectionId,
+      ownerSessionEpoch: owner.ownerSessionEpoch,
+      remotePublicKeyHex: owner.publicKeyHex,
+      control,
+      stream,
+      controller: new AbortController(),
+      sendQueue: Promise.resolve(),
+      queuedSendBytes: 0,
+      closed: false,
+    };
+    this.streamSeedNodes.set(sessionId, node);
+    const meter = this.options.streamMeter?.({ sessionId, webrtcSessionId: owner.webrtcSessionId, direction: "inbound" });
+    if (meter) setStreamFrameMeter(stream as unknown as Parameters<typeof setStreamFrameMeter>[0], meter);
+    this.startNodeReadLoop(node);
   }
 
   private acceptInboundStream(entry: SessionEntry, stream: BitfsStreamLike, connection: BitfsConnection): void {
@@ -468,6 +663,18 @@ export class BitfsWebRtcStreamRuntime {
       }
       return;
     }
+    const controlStream = this.takePendingControl(event.connection);
+    if (controlStream) {
+      try { await this.attachInboundControl(entry, controlStream, event.connection); }
+      catch (error) {
+        this.abortStream(controlStream, "StreamSeed control stream routing failed");
+        if (!entry.closed) {
+          this.reportError(entry, error);
+          await this.closeEntry(entry, "stream_error", true, error);
+        }
+        return;
+      }
+    }
     for (let index = 0; index < pending.length; index += 1) {
       try {
         await this.attachInbound(entry, pending[index]!);
@@ -529,6 +736,13 @@ export class BitfsWebRtcStreamRuntime {
     return pending.streams;
   }
 
+  private takePendingControl(connection: BitfsConnection): BitfsStreamLike | undefined {
+    const pending = this.pendingInboundControls.get(connection);
+    if (pending == null) return undefined;
+    this.pendingInboundControls.delete(connection);
+    return pending.stream;
+  }
+
   private async onDialResult(entry: SessionEntry, result: Awaited<ReturnType<WebRTCInterconnectDialer["dial"]>>): Promise<void> {
     const resultPeer = result.remotePeerId ?? result.connection.remotePeer;
     const matches = result.connectionId === entry.connectionId
@@ -555,6 +769,10 @@ export class BitfsWebRtcStreamRuntime {
     if (!entry.connectionVerified && !this.bindConnection(entry, connection, true)) throw new Error("BitFS WebRTC connection is already owned");
     if (entry.installPromise != null) return await entry.installPromise;
     const install = (async () => {
+      if (entry.protocol === "streamseed-control") {
+        await this.installControlStream(entry, connection);
+        return;
+      }
       const stream = await connection.newStream(BITFS_PROTOCOL_ID, { signal: entry.controller.signal });
       const typedStream = stream as unknown as BitfsStreamLike;
       if (entry.closed || this.connectionOwners.get(connection) !== entry) {
@@ -586,6 +804,383 @@ export class BitfsWebRtcStreamRuntime {
       if (entry.installPromise === install) entry.installPromise = undefined;
       throw error;
     }
+  }
+
+  private installControlStream(entry: SessionEntry, connection: BitfsConnection): Promise<void> {
+    return (async () => {
+      const stream = await connection.newStream(CONTROL_PROTOCOL_ID, { signal: entry.controller.signal });
+      const typedStream = stream as unknown as BitfsStreamLike;
+      if (entry.closed || this.connectionOwners.get(connection) !== entry) {
+        this.abortStream(typedStream, "StreamSeed control session closed while opening stream");
+        throw new Error("StreamSeed control session is closed");
+      }
+      const control: StreamSeedControlEntry = {
+        sessionId: entry.sessionId,
+        webrtcSessionId: entry.webrtcSessionId,
+        connectionId: entry.connectionId,
+        ownerSessionEpoch: entry.ownerSessionEpoch,
+        remotePublicKeyHex: entry.publicKeyHex,
+        connection,
+        stream: typedStream,
+        controller: entry.controller,
+        sendQueue: Promise.resolve(),
+        queuedSendBytes: 0,
+        closed: false,
+      };
+      this.registerControl(control);
+      entry.stream = typedStream;
+      if (entry.firstFrame != null) await this.writeControlFrame(control, entry.firstFrame);
+      if (entry.closed) throw new Error("StreamSeed control session is closed");
+      if (!entry.closed) await this.options.emit({ type: "bitfs-webrtc-quote-sent", sessionId: entry.sessionId,
+        webrtcSessionId: entry.webrtcSessionId, ownerSessionEpoch: entry.ownerSessionEpoch });
+      entry.ready.resolve(entry);
+      this.startControlReadLoop(control);
+    })();
+  }
+
+  private onInboundStreamSeedControl(stream: BitfsStream, connection: BitfsConnection): void {
+    const typedStream = stream as unknown as BitfsStreamLike;
+    if (this.disposed) {
+      this.abortStream(typedStream, "BitFS WebRTC runtime is disposed");
+      return;
+    }
+    let remotePublicKeyHex: string;
+    try {
+      const authenticated = authenticateConnection(connection);
+      if (authenticated.publicKey.byteLength !== 33) throw new Error("StreamSeed control requires a compressed secp256k1 remote key");
+      remotePublicKeyHex = bytesToHex(authenticated.publicKey);
+    } catch {
+      this.abortStream(typedStream, "StreamSeed control connection is not authenticated");
+      return;
+    }
+    const owner = this.connectionOwners.get(connection);
+    if (owner && owner.protocol === "streamseed-control" && owner.direction === "inbound") {
+      try { this.attachInboundControl(owner, typedStream, connection); }
+      catch { this.abortStream(typedStream, "StreamSeed control stream relation is invalid"); }
+      return;
+    }
+    const candidates = new Set(this.peerCandidates(connection).filter(entry => entry.protocol === "streamseed-control"
+      && (entry.connection == null || entry.connection === connection)));
+    if (candidates.size === 1) {
+      const entry = [...candidates][0]!;
+      try {
+        if (this.bindConnection(entry, connection, true)) this.attachInboundControl(entry, typedStream, connection);
+        else this.abortStream(typedStream, "StreamSeed control connection is already owned");
+      } catch { this.abortStream(typedStream, "StreamSeed control stream relation is invalid"); }
+      return;
+    }
+    if (candidates.size === 0) {
+      const connectionId = connection.id;
+      if (this.streamSeedControlConnections.has(connectionId)) {
+        this.abortStream(typedStream, "StreamSeed control stream already exists for this connection");
+        return;
+      }
+      const control: StreamSeedControlEntry = {
+        sessionId: `streamseed-control-${connectionId}`,
+        webrtcSessionId: connectionId,
+        connectionId,
+        ownerSessionEpoch: this.options.ownerSessionEpoch,
+        remotePublicKeyHex,
+        connection,
+        stream: typedStream,
+        controller: new AbortController(),
+        sendQueue: Promise.resolve(),
+        queuedSendBytes: 0,
+        closed: false,
+      };
+      this.registerControl(control);
+      this.startControlReadLoop(control);
+      return;
+    }
+    if (this.pendingInboundControls.size >= MAX_PENDING_INBOUND_CONNECTIONS) {
+      this.abortStream(typedStream, "StreamSeed pending control stream limit reached");
+      return;
+    }
+    this.pendingInboundControls.set(connection, { stream: typedStream, candidates });
+  }
+
+  private attachInboundControl(entry: SessionEntry, stream: BitfsStreamLike, connection: BitfsConnection): void {
+    if (entry.closed || entry.direction !== "inbound" || entry.protocol !== "streamseed-control" || entry.stream != null
+      || this.sessions.get(entry.sessionId) !== entry) {
+      this.abortStream(stream, "StreamSeed control stream does not belong to the accepted offer");
+      return;
+    }
+    if (!this.bindConnection(entry, connection, true)) throw new Error("StreamSeed control connection is already owned");
+    const control: StreamSeedControlEntry = {
+      sessionId: entry.sessionId,
+      webrtcSessionId: entry.webrtcSessionId,
+      connectionId: entry.connectionId,
+      ownerSessionEpoch: entry.ownerSessionEpoch,
+      remotePublicKeyHex: entry.publicKeyHex,
+      connection,
+      stream,
+      controller: entry.controller,
+      sendQueue: Promise.resolve(),
+      queuedSendBytes: 0,
+      closed: false,
+    };
+    this.registerControl(control);
+    entry.stream = stream;
+    this.attachStreamMeter(entry);
+    entry.ready.resolve(entry);
+    this.startControlReadLoop(control);
+  }
+
+  private registerControl(control: StreamSeedControlEntry): void {
+    if (this.streamSeedControls.has(control.sessionId) || this.streamSeedControlConnections.has(control.connectionId)) {
+      throw new Error("StreamSeed control relation is already registered");
+    }
+    this.streamSeedControls.set(control.sessionId, control);
+    this.streamSeedControlConnections.set(control.connectionId, control);
+  }
+
+  async sendControl(sessionId: string, frame: Uint8Array): Promise<void> {
+    const control = this.streamSeedControls.get(sessionId);
+    if (!control || control.closed) throw new Error("StreamSeed control stream is not open");
+    const bytes = frame.slice();
+    this.assertControlFrameSize(bytes);
+    const queued = bytes.byteLength + uvarintSize(bytes.byteLength);
+    this.reserveControlSend(control, queued);
+    const operation = control.sendQueue.catch(() => undefined).then(async () => {
+      if (control.closed) throw new Error("StreamSeed control stream is not open");
+      await this.writeControlFrame(control, bytes);
+    });
+    control.sendQueue = operation.catch(() => undefined);
+    try { await operation; }
+    finally { control.queuedSendBytes = Math.max(0, control.queuedSendBytes - queued); }
+  }
+
+  async failControl(sessionId: string, reason = "malformed_control"): Promise<void> {
+    const control = this.streamSeedControls.get(sessionId);
+    if (control) await this.closeControlEntry(control, reason, true, false);
+  }
+
+  expectNodeOnControl(controlSessionId: string, nodeSessionId: string): void {
+    const expected = this.expectedInboundNodeSessions.get(controlSessionId) ?? new Set<string>();
+    if (!nodeSessionId || nodeSessionId.length > 160 || expected?.has(nodeSessionId)) throw new Error("StreamSeed expected node session id is invalid or duplicate");
+    expected.add(nodeSessionId);
+    this.expectedInboundNodeSessions.set(controlSessionId, expected);
+  }
+
+  async openNodeOnControl(controlSessionId: string, input: {
+    sessionId: string;
+    firstFrame: Uint8Array;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    const control = this.streamSeedControls.get(controlSessionId);
+    if (!control || control.closed) throw new Error("StreamSeed control stream is not open");
+    if (this.streamSeedNodes.has(input.sessionId)) throw new Error("StreamSeed node stream session id already exists");
+    if (this.streamSeedNodes.size >= 128) throw new Error("StreamSeed node stream limit reached");
+    input.signal?.throwIfAborted();
+    const first = parse(input.firstFrame.slice()).bytes();
+    this.assertFrameSize(first);
+    const stream = await control.connection.newStream(BITFS_PROTOCOL_ID, { signal: input.signal ?? control.controller.signal });
+    const typedStream = stream as unknown as BitfsStreamLike;
+    const node: StreamSeedNodeEntry = {
+      sessionId: input.sessionId,
+      webrtcSessionId: control.webrtcSessionId,
+      connectionId: control.connectionId,
+      ownerSessionEpoch: control.ownerSessionEpoch,
+      remotePublicKeyHex: control.remotePublicKeyHex,
+      control,
+      stream: typedStream,
+      controller: new AbortController(),
+      sendQueue: Promise.resolve(),
+      queuedSendBytes: 0,
+      closed: false,
+    };
+    this.streamSeedNodes.set(node.sessionId, node);
+    const meter = this.options.streamMeter?.({ sessionId: node.sessionId, webrtcSessionId: node.webrtcSessionId, direction: "outbound" });
+    if (meter) setStreamFrameMeter(typedStream as unknown as Parameters<typeof setStreamFrameMeter>[0], meter);
+    try {
+      if (typedStream.writableNeedsDrain) await waitForDrain(typedStream, input.signal ?? control.controller.signal);
+      if (!writeArtifact(typedStream as unknown as Parameters<typeof writeArtifact>[0], parse(first))) {
+        await waitForDrain(typedStream, input.signal ?? control.controller.signal);
+      }
+      this.startNodeReadLoop(node);
+    } catch (error) {
+      await this.closeNodeEntry(node, "stream_error", false);
+      throw error;
+    }
+  }
+
+  async sendNode(sessionId: string, frame: Uint8Array): Promise<void> {
+    const node = this.streamSeedNodes.get(sessionId);
+    if (!node || node.closed) throw new Error("StreamSeed node stream is not open");
+    const artifact = parse(frame.slice());
+    const bytes = artifact.bytes();
+    this.assertFrameSize(bytes);
+    const queued = bytes.byteLength + uvarintSize(bytes.byteLength);
+    this.reserveControlSend(node, queued);
+    const operation = node.sendQueue.catch(() => undefined).then(async () => {
+      if (node.closed) throw new Error("StreamSeed node stream is not open");
+      if (node.stream.writableNeedsDrain) await waitForDrain(node.stream, node.controller.signal);
+      if (!writeArtifact(node.stream as unknown as Parameters<typeof writeArtifact>[0], artifact)) await waitForDrain(node.stream, node.controller.signal);
+    });
+    node.sendQueue = operation.catch(() => undefined);
+    try { await operation; }
+    finally { node.queuedSendBytes = Math.max(0, node.queuedSendBytes - queued); }
+  }
+
+  async closeNode(sessionId: string, reason = "closed"): Promise<void> {
+    for (const [controlId, expected] of this.expectedInboundNodeSessions) {
+      if (expected.delete(sessionId) && expected.size === 0) this.expectedInboundNodeSessions.delete(controlId);
+    }
+    const node = this.streamSeedNodes.get(sessionId);
+    if (node) await this.closeNodeEntry(node, reason, true);
+  }
+
+  private startControlReadLoop(control: StreamSeedControlEntry): void {
+    void this.readControlLoop(control);
+  }
+
+  private async readControlLoop(control: StreamSeedControlEntry): Promise<void> {
+    let reason = "remote_closed";
+    try {
+      for await (const frame of readUvarintFrames(control.stream as unknown as Parameters<typeof readUvarintFrames>[0], {
+        signal: control.controller.signal,
+        maxInboundFrameBytes: MAX_CONTROL_MESSAGE_BYTES,
+        maxBufferedBytes: MAX_CONTROL_MESSAGE_BYTES + 10,
+        maxBufferedFrames: 16,
+      })) {
+        if (control.closed || this.streamSeedControls.get(control.sessionId) !== control) return;
+        this.assertControlFrameSize(frame);
+        await this.options.emit({
+          type: "bitfs-webrtc-streamseed-control-frame",
+          sessionId: control.sessionId,
+          webrtcSessionId: control.webrtcSessionId,
+          connectionId: control.connectionId,
+          ownerSessionEpoch: control.ownerSessionEpoch,
+          remotePublicKeyHex: control.remotePublicKeyHex,
+          frame: frame.slice(),
+        }, [frame.buffer]);
+      }
+    } catch {
+      reason = control.controller.signal.aborted || control.closed ? "local_closed" : "stream_error";
+    }
+    // A malformed control frame closes only the control stream. Existing Node
+    // streams on the authenticated connection remain independent.
+    await this.closeControlEntry(control, reason, true, false);
+  }
+
+  private async writeControlFrame(control: StreamSeedControlEntry, frame: Uint8Array): Promise<void> {
+    if (control.closed) throw new Error("StreamSeed control stream is not open");
+    if (control.controller.signal.aborted) throw normalizeError(control.controller.signal.reason, "StreamSeed control stream is closed", "AbortError");
+    if (control.stream.writableNeedsDrain) await waitForDrain(control.stream, control.controller.signal);
+    if (control.closed) throw new Error("StreamSeed control stream is not open");
+    if (!writeUvarintFrame(control.stream as unknown as Parameters<typeof writeUvarintFrame>[0], frame)) {
+      await waitForDrain(control.stream, control.controller.signal);
+    }
+  }
+
+  private startNodeReadLoop(node: StreamSeedNodeEntry): void {
+    void this.readNodeLoop(node);
+  }
+
+  private async readNodeLoop(node: StreamSeedNodeEntry): Promise<void> {
+    let reason = "remote_closed";
+    try {
+      for await (const artifact of readArtifacts(node.stream as unknown as Parameters<typeof readArtifacts>[0], {
+        signal: node.controller.signal,
+        maxInboundFrameBytes: MAX_WIRE_FRAME_BYTES,
+        maxBufferedBytes: MAX_WIRE_FRAME_BYTES + 10,
+        maxBufferedFrames: 64,
+      })) {
+        if (node.closed || this.streamSeedNodes.get(node.sessionId) !== node) return;
+        const frame = artifact.bytes();
+        await this.options.emit({
+          type: "bitfs-webrtc-streamseed-node-frame",
+          sessionId: node.sessionId,
+          webrtcSessionId: node.webrtcSessionId,
+          connectionId: node.connectionId,
+          ownerSessionEpoch: node.ownerSessionEpoch,
+          remotePublicKeyHex: node.remotePublicKeyHex,
+          frame,
+        }, [frame.buffer]);
+      }
+    } catch {
+      reason = node.controller.signal.aborted || node.closed ? "local_closed" : "stream_error";
+    }
+    await this.closeNodeEntry(node, reason, true);
+  }
+
+  private async closeControlEntry(control: StreamSeedControlEntry, reason: string, notify: boolean, closeConnection: boolean): Promise<void> {
+    if (control.closed) {
+      if (control.closePromise != null) await control.closePromise;
+      return;
+    }
+    control.closed = true;
+    if (this.streamSeedControls.get(control.sessionId) === control) this.streamSeedControls.delete(control.sessionId);
+    if (this.streamSeedControlConnections.get(control.connectionId) === control) this.streamSeedControlConnections.delete(control.connectionId);
+    this.expectedInboundNodeSessions.delete(control.sessionId);
+    const accepted = this.sessions.get(control.sessionId);
+    if (accepted && accepted.protocol === "streamseed-control" && !accepted.closed) {
+      accepted.closed = true;
+      this.sessions.delete(accepted.sessionId);
+      this.detachEntry(accepted);
+      try { accepted.abortCleanup?.(); } catch { }
+      accepted.ready.reject(new Error("StreamSeed control session closed"));
+    }
+    try { control.controller.abort(new DOMException("StreamSeed control stream closed", "AbortError")); } catch { }
+    const work = (async () => {
+      this.abortStream(control.stream, "StreamSeed control stream closed");
+      await Promise.all([
+        closeStreamWithin(control.stream),
+        ...(closeConnection ? [closeConnectionWithin(control.connection)] : []),
+      ]);
+      if (notify) await emitWithin(this.options.emit, {
+        type: "bitfs-webrtc-streamseed-control-closed",
+        sessionId: control.sessionId,
+        webrtcSessionId: control.webrtcSessionId,
+        connectionId: control.connectionId,
+        ownerSessionEpoch: control.ownerSessionEpoch,
+        reason: /^[a-z0-9_]{1,64}$/u.test(reason) ? reason : "stream_error",
+      });
+    })();
+    control.closePromise = work;
+    await work;
+    if (!closeConnection && ![...this.streamSeedNodes.values()].some(node => node.control === control)) {
+      await closeConnectionWithin(control.connection);
+    }
+  }
+
+  private async closeNodeEntry(node: StreamSeedNodeEntry, reason: string, notify: boolean): Promise<void> {
+    if (node.closed) {
+      if (node.closePromise != null) await node.closePromise;
+      return;
+    }
+    node.closed = true;
+    this.streamSeedNodes.delete(node.sessionId);
+    node.controller.abort(new DOMException("StreamSeed node stream closed", "AbortError"));
+    const work = (async () => {
+      this.abortStream(node.stream, "StreamSeed node stream closed");
+      await closeStreamWithin(node.stream);
+      if (notify) await emitWithin(this.options.emit, {
+        type: "bitfs-webrtc-streamseed-node-closed",
+        sessionId: node.sessionId,
+        webrtcSessionId: node.webrtcSessionId,
+        connectionId: node.connectionId,
+        ownerSessionEpoch: node.ownerSessionEpoch,
+        reason: /^[a-z0-9_]{1,64}$/u.test(reason) ? reason : "stream_error",
+      });
+    })();
+    node.closePromise = work;
+    await work;
+    if (node.control.closed && ![...this.streamSeedNodes.values()].some(other => other.control === node.control)) {
+      await closeConnectionWithin(node.control.connection);
+    }
+  }
+
+  private reserveControlSend(entry: { queuedSendBytes: number }, bytes: number): void {
+    if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_QUEUED_SEND_BYTES
+      || entry.queuedSendBytes > MAX_QUEUED_SEND_BYTES - bytes) {
+      throw new Error("StreamSeed stream send queue limit reached");
+    }
+    entry.queuedSendBytes += bytes;
+  }
+
+  private assertControlFrameSize(frame: Uint8Array): void {
+    if (frame.byteLength === 0 || frame.byteLength > MAX_CONTROL_MESSAGE_BYTES) throw new Error("StreamSeed control frame size is invalid");
   }
 
   private attachStreamMeter(entry: SessionEntry): void {
@@ -765,6 +1360,13 @@ export class BitfsWebRtcStreamRuntime {
     entry.controller.abort(new DOMException("BitFS WebRTC session closed", "AbortError"));
     entry.ready.reject(new Error("BitFS WebRTC session closed"));
     const work = (async () => {
+      if (entry.protocol === "streamseed-control") {
+        const control = this.streamSeedControls.get(entry.sessionId);
+        if (control) {
+          await Promise.all([...this.streamSeedNodes.values()].filter(node => node.control === control).map(node => this.closeNodeEntry(node, reason, false)));
+          await this.closeControlEntry(control, reason, false, false);
+        }
+      }
       this.abortStream(entry.stream, "BitFS WebRTC session closed");
       this.abortConnection(entry.connection, "BitFS WebRTC session closed");
       await Promise.all([closeStreamWithin(entry.stream), closeConnectionWithin(entry.connection)]);
@@ -809,11 +1411,19 @@ export class BitfsWebRtcStreamRuntime {
         this.abortStreams(pending.streams, "BitFS WebRTC pending stream was closed");
       }
     }
+    for (const [connection, pending] of this.pendingInboundControls) {
+      if (pending.candidates.delete(entry) || pending.candidates.size === 0) {
+        this.pendingInboundControls.delete(connection);
+        this.abortStream(pending.stream, "StreamSeed pending control stream was closed");
+      }
+    }
   }
 
   private abortAllPending(reason: string): void {
     for (const pending of this.pendingInbound.values()) this.abortStreams(pending.streams, reason);
     this.pendingInbound.clear();
+    for (const pending of this.pendingInboundControls.values()) this.abortStream(pending.stream, reason);
+    this.pendingInboundControls.clear();
   }
 
   private abortStreams(streams: readonly BitfsStreamLike[], reason: string): void {
@@ -831,8 +1441,8 @@ export class BitfsWebRtcStreamRuntime {
   }
 }
 
-async function closeHostHandler(host: BitfsWebRtcHost): Promise<void> {
-  await settleWithin(Promise.resolve().then(() => host.unhandle(BITFS_PROTOCOL_ID)), TEARDOWN_TIMEOUT_MS);
+async function closeHostHandler(host: BitfsWebRtcHost, protocol: string): Promise<void> {
+  await settleWithin(Promise.resolve().then(() => host.unhandle(protocol)), TEARDOWN_TIMEOUT_MS);
 }
 
 async function closeStreamWithin(stream: BitfsStreamLike | undefined): Promise<void> {

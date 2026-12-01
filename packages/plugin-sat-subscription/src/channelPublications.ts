@@ -42,8 +42,8 @@ async function publishChannelHashRequestUnsafe(
   runtime: ChannelPublicationPort,
   input: { hash: string; locator: "webrtc-sdp" },
   signal?: AbortSignal,
-  onPrepared?: (messageId: string) => void,
-): Promise<{ messageId: string }> {
+  onPrepared?: (messageId: string, digest: string) => void,
+): Promise<{ messageId: string; digest: string }> {
   assertOwner(runtime);
   const hash = parseSHA256Hash(input.hash);
   const ownerSessionEpoch = deps.session().sessionEpoch;
@@ -63,7 +63,7 @@ async function publishChannelHashRequestUnsafe(
   pruneChannelProtocolRelations();
   // BitFS 买方先在本地注册 request_id，再将 exact Hash request 发到网络；
   // 极快的卖方答复也不会落在注册空窗内。
-  onPrepared?.(verified.message_id);
+  onPrepared?.(verified.message_id, verified.digest);
   try {
     assertOwner(runtime, ownerSessionEpoch);
     await runtime.service.publish({ channel: HASH_REQUEST_CHANNEL, contentJson }, signal);
@@ -82,10 +82,10 @@ async function publishChannelHashRequestUnsafe(
     channelHashRequests.delete(relationKey);
     throw new Error("Channel owner changed while publishing Hash request");
   }
-  return { messageId: signed.message_id };
+  return { messageId: signed.message_id, digest: verified.digest };
 }
 
-async function publishPublic(runtime: ChannelPublicationPort, channel: string, content: JSONValue, signal?: AbortSignal): Promise<{ messageId: string }> {
+async function publishPublic(runtime: ChannelPublicationPort, channel: string, content: JSONValue, signal?: AbortSignal): Promise<{ messageId: string; signedMessage: Uint8Array }> {
   validateExactChannel(channel);
   if (channel.startsWith("bsv8.inbox.")) throw new Error("bsv8.inbox.* is a reserved private channel");
   if (channel === HASH_REQUEST_CHANNEL) throw new Error("bsv8.hash.request.v1 is reserved for the trusted WebRTC Hash request publisher");
@@ -99,14 +99,15 @@ async function publishPublic(runtime: ChannelPublicationPort, channel: string, c
       expires_at_ms: expiresAtMs,
       body: content,
     }, signal);
+    const signedBytes = marshalPublicMessage(signed);
     assertOwner(runtime, ownerSessionEpoch);
-    await runtime.service.publish({ channel, contentJson: marshalPublicMessage(signed) }, signal);
+    await runtime.service.publish({ channel, contentJson: signedBytes }, signal);
     if (deps.session().vaultStatus !== "unlocked"
       || deps.session().sessionEpoch !== ownerSessionEpoch
       || deps.session().activePublicKeyHex !== runtime.ownerPublicKeyHex) {
       throw new Error("Channel owner changed while publishing");
     }
-    return { messageId: signed.message_id };
+    return { messageId: signed.message_id, signedMessage: signedBytes };
 }
 async function publishPrivateEnvelopeUnsafe(input: {
   runtime: ChannelPublicationPort;

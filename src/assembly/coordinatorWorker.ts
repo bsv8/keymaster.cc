@@ -991,6 +991,12 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
     if (current !== runtime) throw new Error("BitFS channel runtime changed");
     await channelWorkerRuntime.ensureMsfileBitfsBuyerSubscriptions(current);
   },
+  streamSeedSubscriptions: async (runtime, channels) => {
+    const current = await ensureSatRuntime();
+    if (current !== runtime) throw new Error("StreamSeed channel runtime changed");
+    await channelWorkerRuntime.setMsfileStreamSeedSubscriptions(current, channels);
+  },
+  subscribeStreamSeedNotifications: handler => channelWorkerRuntime.subscribeMsfileStreamSeedNotifications(handler),
   stopSellerSubscriptions: () => { void channelWorkerRuntime.clearMsfileBitfsSellerSubscriptions().catch(error => console.warn("[msfile] seller unsubscribe failed", error instanceof Error ? error.message : String(error))); },
   demandNetworkStatus: async () => {
     const channel = "bsv8.hash.request.v1";
@@ -3533,7 +3539,7 @@ const coordinatorRuntimePlugins = [
         }, signal),
         { allowLocalLock: true, allowLocalOwnerTransition: true, auditOperation: "msfile.control", durableLease: operation === "write" });
       if (result.ack.status !== "ok") throw msfileWorkerRequests.msfileError("msfile_unavailable", "MSFile BitFS control failed: " + result.ack.status);
-      return result.operationResult as import("@keymaster/contracts").MsFileBitfsDemandSnapshot | undefined;
+      return result.operationResult;
     },
   }),
   wocWorkerRuntime.plugin,

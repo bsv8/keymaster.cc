@@ -1509,6 +1509,8 @@ export interface MethodParamsMap {
   "msfile.content.open": ConnectPublic.MethodParamsMap["msfile.content.open"] & { walletPublicKeyHex: string };
   "msfile.content.price": ConnectPublic.MethodParamsMap["msfile.content.price"] & { walletPublicKeyHex: string };
   "msfile.content.range": ConnectPublic.MethodParamsMap["msfile.content.range"] & { walletPublicKeyHex: string };
+  "msfile.streamseed.follow": ConnectPublic.MethodParamsMap["msfile.streamseed.follow"] & { walletPublicKeyHex: string };
+  "msfile.streamseed.read": ConnectPublic.MethodParamsMap["msfile.streamseed.read"] & { walletPublicKeyHex: string };
   "feepool.prepare": FeepoolPrepareParams;
   "feepool.commit": FeepoolCommitParams;
   "connect.login": ConnectLoginParams;
@@ -1553,6 +1555,8 @@ export interface MethodResultMap {
   "msfile.content.open": ConnectPublic.MethodResultMap["msfile.content.open"];
   "msfile.content.price": ConnectPublic.MethodResultMap["msfile.content.price"];
   "msfile.content.range": ConnectPublic.MethodResultMap["msfile.content.range"];
+  "msfile.streamseed.follow": ConnectPublic.MethodResultMap["msfile.streamseed.follow"];
+  "msfile.streamseed.read": ConnectPublic.MethodResultMap["msfile.streamseed.read"];
   "feepool.prepare": FeepoolPrepareResult;
   "feepool.commit": FeepoolCommitResult;
   "connect.login": ConnectLoginResult;

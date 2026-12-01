@@ -16,11 +16,12 @@ export interface ChannelInboundDependencies<R extends ChannelPublicationPort> {
   openPrivate(event: SatIncomingPublish, owner: string, epoch: string): Promise<VerifiedPrivateMessage>;
   publishPrivate: ChannelOperationDependencies<R>["publishPrivate"];
   emitPrivate(event: Omit<ChannelPrivateMessageEvent, "type" | "sessionEpoch">): void;
-  emitPublic(event: { channel: string; publisherPublicKeyHex: string; messageId: string; content: JSONValue }): void;
+  emitPublic(event: { channel: string; publisherPublicKeyHex: string; messageId: string; content: JSONValue; issuedAtMs?: number; expiresAtMs?: number; digestHex?: string; rawMessage?: Uint8Array }): void;
   routeSignal(body: WebRTCSignalV1Body, opened: VerifiedPrivateMessage, seedHashHex?: string): Promise<void>;
   hashRequestSeen(request: VerifiedHashRequest): Promise<void>;
 }
 export function seenMessageKey(kind: "private" | "public" | "hash-request", ...parts: readonly string[]): string { return `${kind}\u0000${parts.join("\u0000")}`; }
+
 export function channelErrorCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return error instanceof Error && error.message === "UNSUPPORTED_PROTOCOL" ? error.message : undefined;
   const code = (error as { code?: unknown }).code;
@@ -62,7 +63,7 @@ async function handleIncomingChannelPublish(event: SatIncomingPublish): Promise<
           const content: import("@keymaster/contracts").JSONValue = appBody.type === "deliver"
             ? appBody.content as import("@keymaster/contracts").JSONValue
             : { type: "ack", acknowledged_message_id: appBody.acknowledged_message_id };
-          deps.emitPrivate({ channel: opened.channel, publisherPublicKeyHex: opened.from_public_key, messageId: opened.message_id, protocol: opened.protocol, content, rawEnvelope: event.contentJson.slice() });
+          deps.emitPrivate({ channel: opened.channel, publisherPublicKeyHex: opened.from_public_key, messageId: opened.message_id, protocol: opened.protocol, content, rawEnvelope: event.contentJson.slice(), issuedAtMs: opened.issued_at_ms, expiresAtMs: opened.expires_at_ms, digestHex: opened.digest });
           return;
         }
         case WEBRTC_SIGNAL_PROTOCOL: {
@@ -82,7 +83,7 @@ async function handleIncomingChannelPublish(event: SatIncomingPublish): Promise<
           }
           const current = deps.session();
           if (current.vaultStatus !== "unlocked" || current.sessionEpoch !== ownerSessionEpoch || current.activePublicKeyHex !== owner) return;
-          deps.emitPrivate({ channel: opened.channel, publisherPublicKeyHex: opened.from_public_key, messageId: opened.message_id, protocol: opened.protocol, content: webrtcBody as unknown as import("@keymaster/contracts").JSONValue, rawEnvelope: event.contentJson.slice() });
+          deps.emitPrivate({ channel: opened.channel, publisherPublicKeyHex: opened.from_public_key, messageId: opened.message_id, protocol: opened.protocol, content: webrtcBody as unknown as import("@keymaster/contracts").JSONValue, rawEnvelope: event.contentJson.slice(), issuedAtMs: opened.issued_at_ms, expiresAtMs: opened.expires_at_ms, digestHex: opened.digest });
           return;
         }
         default:
@@ -109,7 +110,11 @@ async function handleIncomingChannelPublish(event: SatIncomingPublish): Promise<
           locators: hashRequest.body.locators.map((locator) => locator.kind === "multiaddr"
             ? { kind: locator.kind, address: locator.address }
             : { kind: locator.kind })
-        } as unknown as import("@keymaster/contracts").JSONValue
+        } as unknown as import("@keymaster/contracts").JSONValue,
+        issuedAtMs: hashRequest.issued_at_ms,
+        expiresAtMs: hashRequest.expires_at_ms,
+        digestHex: hashRequest.digest,
+        rawMessage: event.contentJson.slice(),
       });
       void deps.hashRequestSeen(hashRequest);
       return;
@@ -118,7 +123,8 @@ async function handleIncomingChannelPublish(event: SatIncomingPublish): Promise<
     const publicDedup = publicDedupKey(publicMessage);
     const key = seenMessageKey("public", publicDedup.channel, publicDedup.from_public_key, publicDedup.message_id);
     if (!rememberChannelMessage(key)) return;
-    deps.emitPublic({ channel: publicMessage.channel, publisherPublicKeyHex: publicMessage.from_public_key, messageId: publicMessage.message_id, content: publicMessage.body });
+    deps.emitPublic({ channel: publicMessage.channel, publisherPublicKeyHex: publicMessage.from_public_key, messageId: publicMessage.message_id, content: publicMessage.body,
+      issuedAtMs: publicMessage.issued_at_ms, expiresAtMs: publicMessage.expires_at_ms, digestHex: publicMessage.digest, rawMessage: event.contentJson.slice() });
   } catch (error) {
     console.warn("[channel] inbound message rejected", error instanceof Error ? error.message : String(error));
     if (channelErrorCode(error) === "UNSUPPORTED_PROTOCOL") {

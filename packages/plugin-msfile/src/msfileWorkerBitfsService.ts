@@ -13,6 +13,7 @@ export function createMsFileWorkerBitfsService(
   execute: (control: BitfsControl) => Promise<MsFileBitfsDemandSnapshot | undefined>,
   assertActive: () => void,
   connectContent?: MsFileService["connectContent"],
+  connectStream?: MsFileService["connectStream"],
 ): MsFileService {
   const snapshot = async (control: BitfsControl): Promise<MsFileBitfsDemandSnapshot> => {
     const result = await execute(control);
@@ -24,6 +25,7 @@ export function createMsFileWorkerBitfsService(
   return createPublicMsFileService({
     ...createPublicMsFileService(service, assertActive),
     connectContent,
+    connectStream,
     getBitfsDemand: seedHashHex => snapshot({ type: "bitfs.demand.snapshot", seedHashHex }),
   }, assertActive);
 }

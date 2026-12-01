@@ -1,4 +1,5 @@
 import type { createBitfsBuyerWindowRuntime } from "./bitfs/buyerWindowRuntime.js";
+import type { createStreamSeedBuyerWindowRuntime } from "./bitfs/streamSeedBuyerWindowRuntime.js";
 // MSFile 页面单元的 Supplier 与 BitFS 网络入口。
 
 import type {
@@ -26,6 +27,7 @@ export class MsFileP2pLane implements WindowP2pExecutorLane {
   private bitfsWebRtc?: BitfsWebRtcStreamRuntime;
   private ownerSessionEpoch = "";
   buyer?: ReturnType<typeof createBitfsBuyerWindowRuntime>;
+  streamSeedBuyer?: ReturnType<typeof createStreamSeedBuyerWindowRuntime>;
 
   constructor(
     /** P2PKH 受控预签能力；P2PKH 未启用时专款准备保持不可用。 */
@@ -53,6 +55,8 @@ export class MsFileP2pLane implements WindowP2pExecutorLane {
         host: context.host as BitfsWebRtcHost,
         stunServers: this.stunServers,
         emit: async (event, transfer) => {
+          const streamSeedHandled = await this.streamSeedBuyer?.onTransportEvent(event);
+          if (streamSeedHandled) return;
           const handled = await this.buyer?.onTransportEvent(event);
           if (!handled && !(event.type === "bitfs-webrtc-frame" && event.direction === "inbound")) {
             await context.emit(event, transfer);
@@ -111,6 +115,7 @@ export class MsFileP2pLane implements WindowP2pExecutorLane {
     this.bitfsWebRtc = undefined;
     this.ownerSessionEpoch = "";
     this.buyer?.stop();
+    await this.streamSeedBuyer?.stop();
     await bitfsWebRtc?.dispose().catch(() => undefined);
     await bitfs?.dispose().catch(() => undefined);
     await runtime?.dispose();
@@ -247,6 +252,92 @@ export class MsFileP2pLane implements WindowP2pExecutorLane {
       if (!bitfs && !bitfsWebRtc) throw new Error("MSFile lane is not attached");
       if (bitfsWebRtc?.has(value.sessionId)) await bitfsWebRtc.close(value.sessionId, value.reason ?? "worker_closed");
       else await bitfs?.close(value.sessionId, value.reason ?? "worker_closed");
+      return null;
+    }
+    if (value.type === "streamseed-control-buyer-offer") {
+      if (!this.streamSeedBuyer) throw new Error("StreamSeed buyer window is unavailable");
+      return this.streamSeedBuyer.acceptControlOffer(value);
+    }
+    if (value.type === "streamseed-control-accept") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed control offer is blocked");
+      return bitfsWebRtc.acceptControlOffer({
+        sessionId: value.sessionId,
+        requestMessageId: value.requestMessageId,
+        webrtcSessionId: value.webrtcSessionId,
+        peerPublicKeyHex: value.publicKeyHex,
+        offerSdp: value.offerSdp,
+        ownerSessionEpoch: this.bitfsOwnerSessionEpoch(),
+        signal,
+      });
+    }
+    if (value.type === "streamseed-node-task") {
+      if (!this.streamSeedBuyer) throw new Error("StreamSeed buyer window is unavailable");
+      await this.streamSeedBuyer.enqueueNode(value);
+      return null;
+    }
+    if (value.type === "streamseed-follow-stopped") {
+      await this.streamSeedBuyer?.stopFollow(value.streamIdHex);
+      return null;
+    }
+    if (value.type === "streamseed-connect-follow") {
+      if (!this.streamSeedBuyer) throw new Error("StreamSeed buyer window is unavailable");
+      return this.streamSeedBuyer.followProgram(value.streamIdHex, value.enabled);
+    }
+    if (value.type === "streamseed-control-open") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed control stream is blocked");
+      if (value.nodeSessionId) bitfsWebRtc.expectNodeOnControl(value.sessionId, value.nodeSessionId);
+      return bitfsWebRtc.createControlOffer({
+        sessionId: value.sessionId,
+        requestMessageId: value.requestMessageId,
+        webrtcSessionId: value.webrtcSessionId,
+        peerPublicKeyHex: value.publicKeyHex,
+        firstFrame: value.firstFrame,
+        ownerSessionEpoch: this.bitfsOwnerSessionEpoch(),
+        signal,
+      });
+    }
+    if (value.type === "streamseed-control-send") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed control stream is blocked");
+      await bitfsWebRtc.sendControl(value.sessionId, value.frame);
+      return null;
+    }
+    if (value.type === "streamseed-control-close") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed control stream is blocked");
+      await bitfsWebRtc.close(value.sessionId, value.reason ?? "worker_closed");
+      return null;
+    }
+    if (value.type === "streamseed-control-fail") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed control stream is blocked");
+      await bitfsWebRtc.failControl(value.sessionId, value.reason ?? "malformed_control");
+      return null;
+    }
+    if (value.type === "streamseed-node-expect") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed node stream is blocked");
+      bitfsWebRtc.expectNodeOnControl(value.controlSessionId, value.nodeSessionId);
+      return null;
+    }
+    if (value.type === "streamseed-node-open") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed node stream is blocked");
+      await bitfsWebRtc.openNodeOnControl(value.controlSessionId, { sessionId: value.sessionId, firstFrame: value.firstFrame, signal });
+      return null;
+    }
+    if (value.type === "streamseed-node-send") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed node stream is blocked");
+      await bitfsWebRtc.sendNode(value.sessionId, value.frame);
+      return null;
+    }
+    if (value.type === "streamseed-node-close") {
+      const bitfsWebRtc = this.bitfsWebRtc;
+      if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached; StreamSeed node stream is blocked");
+      await bitfsWebRtc.closeNode(value.sessionId, value.reason ?? "worker_closed");
       return null;
     }
     if (!runtime) throw new Error("MSFile lane is not attached");

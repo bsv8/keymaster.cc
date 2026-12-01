@@ -246,6 +246,7 @@ function parseSettingFile(bytes: Uint8Array): StoredSettingSnapshot {
       "seedPriceSatoshis",
       "fullBlockPriceSatoshis",
       "maxBlocksPerBatch",
+      "streamSeedMaxBlocksPerBatch",
       "quoteLifetimeSeconds",
       "paymentTimeoutSeconds",
       "supportedArbiterPublicKeys",

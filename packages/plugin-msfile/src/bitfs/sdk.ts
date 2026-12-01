@@ -2,6 +2,7 @@
 // SDK 只负责协议计算与验证；存储、时钟、网络、广播均由上层显式注入。
 
 import type { ActiveKeyCrypto } from "@keymaster/contracts";
+import { newChannelPublicKey, type ControlSigner } from "streamseed";
 import {
   MultisigPoolEngine,
   WireError,
@@ -70,7 +71,8 @@ export function createBitfsVaultSigner(cryptoPort: ActiveKeyCrypto): Signer {
            if(result.format!=="der"||result.publicKeyHex!==identity.publicKeyHex||cryptoPort.getIdentity().publicKeyHex!==identity.publicKeyHex)throw new WireError("unauthorized",request.wireKind,"signer","签名期间 active Key 已变化");
            return new Uint8Array(result.signature);
          }
-         const result = await cryptoPort.signDigest({ digest: new Uint8Array(request.digest).buffer, format: "der" });
+         const result = await signVaultDigest(cryptoPort, identity, request.digest, signal, () =>
+           new WireError("unauthorized", request.wireKind, "signer", "签名期间 active Key 已变化"));
          if (result.format !== "der") throw new TypeError("Vault 返回了错误的签名格式");
          return new Uint8Array(result.signature).slice();
        } catch (error) {
@@ -79,6 +81,40 @@ export function createBitfsVaultSigner(cryptoPort: ActiveKeyCrypto): Signer {
        }
     },
   };
+}
+
+/** 把同一 Vault 的 32 字节摘要/DER 签名能力适配为 StreamSeed ControlSigner。 */
+export function createStreamSeedControlSigner(cryptoPort: ActiveKeyCrypto): ControlSigner {
+  const identity = cryptoPort.getIdentity();
+  const publicKey = newChannelPublicKey(hexToBytes(identity.publicKeyHex));
+  return {
+    publicKey: () => newChannelPublicKey(publicKey),
+    async signDigest(digest, signal) {
+      const result = await signVaultDigest(cryptoPort, identity, digest, signal, () =>
+        new Error("StreamSeed 签名期间 active Key 已变化"));
+      if (result.format !== "der" || result.publicKeyHex.toLowerCase() !== identity.publicKeyHex.toLowerCase()) {
+        throw new Error("StreamSeed Vault 签名身份或格式不匹配");
+      }
+      return new Uint8Array(result.signature).slice();
+    },
+  };
+}
+
+async function signVaultDigest(
+  cryptoPort: ActiveKeyCrypto,
+  identity: ReturnType<ActiveKeyCrypto["getIdentity"]>,
+  digest: Uint8Array,
+  signal: AbortSignal | undefined,
+  identityChanged: () => Error,
+): Promise<Awaited<ReturnType<ActiveKeyCrypto["signDigest"]>>> {
+  if (signal?.aborted) throw new DOMException("Vault 摘要签名已取消", "AbortError");
+  if (!(digest instanceof Uint8Array) || digest.byteLength !== 32) throw new TypeError("Vault 摘要签名需要 32 字节摘要");
+  if (cryptoPort.getIdentity().publicKeyHex.toLowerCase() !== identity.publicKeyHex.toLowerCase()) throw identityChanged();
+  const result = await cryptoPort.signDigest({ digest: new Uint8Array(digest).buffer, format: "der" });
+  if (signal?.aborted) throw new DOMException("Vault 摘要签名已取消", "AbortError");
+  if (result.format !== "der" || result.publicKeyHex.toLowerCase() !== identity.publicKeyHex.toLowerCase()
+    || cryptoPort.getIdentity().publicKeyHex.toLowerCase() !== identity.publicKeyHex.toLowerCase()) throw identityChanged();
+  return result;
 }
 
 /** 从三方已验证公钥推导规范池脚本；只返回副本，不构造协议状态或持久化 SDK 对象。 */

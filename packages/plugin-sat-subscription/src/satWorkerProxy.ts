@@ -191,6 +191,16 @@ export function createSatWorkerChannelRuntime(
         content: input.content
       }, "Channel publish", signal);
     },
+    publishPublic: (input, signal) => {
+      const owner = ownerForRequest();
+      return callChannel(coordinator, {
+        type: "publish",
+        ownerPublicKeyHex: owner,
+        caller,
+        channel: input.channel,
+        content: input.content
+      }, "Channel public notification", signal);
+    },
     publishHashRequest: (input, signal) => {
       const owner = ownerForRequest();
       return callChannel(coordinator, {

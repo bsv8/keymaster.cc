@@ -640,6 +640,7 @@ export class ConnectServiceImpl implements ConnectService {
   /** 协议绑定/在途关联只由独立 Receiver 持有；本类只保存业务执行记录。 */
   private readonly receiver: KeymasterConnectReceiver;
   private readonly directRequests = new Set<ReceiverRequest>();
+  private readonly streamFollows = new Map<string, { streamId: string; mode: "live" | "replay" }>();
 
   private assertWalletGeneration(rec: RequestRecord): void {
     const lifecycle = this.deps.walletState.snapshot();
@@ -856,6 +857,7 @@ export class ConnectServiceImpl implements ConnectService {
    *   - 不发 `closing`（closing 由 pageUnloading 路径负责）。
    */
   endSession(): void {
+    this.releaseStreamFollows();
     this.sessionRevision++;
     this.receiver.clear();
     this.releaseAllChannelSessions();
@@ -1321,6 +1323,7 @@ export class ConnectServiceImpl implements ConnectService {
    * ProtocolPopupPage 调用。
    */
   pageUnloading(): void {
+    this.releaseStreamFollows();
     const sessionIds = new Set<string>();
     for (const rec of this.requestsByRecordId.values()) {
       if (rec.walletPublicKeyHex) sessionIds.add(rec.walletPublicKeyHex);
@@ -2057,7 +2060,8 @@ export class ConnectServiceImpl implements ConnectService {
       errorCode: "",
       errorMessage: ""
     };
-    if (method === "msfile.content.status" || method === "msfile.content.range" || method === "msfile.content.price") {
+    if (method === "msfile.content.status" || method === "msfile.content.range" || method === "msfile.content.price"
+      || method === "msfile.streamseed.read" || (method === "msfile.streamseed.follow" && (rec.params as MethodParams<"msfile.streamseed.follow">).enabled === false)) {
       const context = rec.protocol;
       this.directRequests.add(context);
       try {
@@ -2266,7 +2270,7 @@ export class ConnectServiceImpl implements ConnectService {
       return;
     }
     // Payment must first obtain a real frozen preview; its external approval is requested before submit, not at the internal wallet signer.
-    if (method === "payment.pay" || method === "payment.commit" || method === "application.sign_payment" || method === "application.sign_message" || method === "msfile.import" || method === "msfile.content.read" || method === "msfile.content.open") {
+    if (method === "payment.pay" || method === "payment.commit" || method === "application.sign_payment" || method === "application.sign_message" || method === "msfile.import" || method === "msfile.content.read" || method === "msfile.content.open" || method === "msfile.streamseed.follow") {
       rec.autoExecuteAfterUnlock = true;
       this.applyManualPhaseDecision(recordId, origin, true);
       return;
@@ -3153,6 +3157,8 @@ export class ConnectServiceImpl implements ConnectService {
     "msfile.content.open": rec => this.executeMsfileReadOperation(rec, true),
     "msfile.content.price": rec => this.executeMsfileDownloadPrice(rec),
     "msfile.content.range": rec => this.executeMsfileContentRange(rec),
+    "msfile.streamseed.follow": rec => this.executeStreamFollow(rec),
+    "msfile.streamseed.read": rec => this.executeStreamRead(rec),
     "msfile.stat": rec => this.executeMsfileStat(rec),
     "msfile.seed.read": rec => this.executeMsfileSeedRead(rec),
     "msfile.block.read": rec => this.executeMsfileBlockRead(rec),
@@ -3325,6 +3331,60 @@ export class ConnectServiceImpl implements ConnectService {
     const { clientRequestId } = rec.params as MethodParams<"msfile.content.status">;
     const key = await this.msfileReadKey(rec, clientRequestId);
     return toPublicMsFileReadStatus(await this.projectMsfileReadStatus(rec, key, await this.getMsfileRead(key)));
+  }
+
+  private releaseStreamFollows(): void {
+    const ids = new Set([...this.streamFollows.values()].map(follow => follow.streamId));
+    this.streamFollows.clear();
+    const stream = this.currentMsfileService()?.connectStream;
+    for (const id of ids) {
+      void Promise.resolve().then(() => stream?.follow(id, false)).catch(error => {
+        traceDev("connect.lifecycle", "streamseed.stop.failed", () => ({ error }));
+      });
+    }
+  }
+
+  private async requireConnectStream(rec: RequestRecord) {
+    const { service } = await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
+    this.receiver.assertCurrent(rec.protocol);
+    if (!service.connectStream) throw protocolError("msfile_unavailable", "StreamSeed service is unavailable");
+    return service.connectStream;
+  }
+
+  private async executeStreamFollow(rec: RequestRecord): Promise<ConnectPublic.MethodResult<"msfile.streamseed.follow">> {
+    const { clientRequestId, streamId, enabled, mode } = rec.params as MethodParams<"msfile.streamseed.follow">;
+    const key = await this.msfileReadKey(rec, clientRequestId);
+    const prior = this.streamFollows.get(key);
+    if (prior && (prior.streamId !== streamId || prior.mode !== mode)) {
+      throw protocolError("id_conflict", "StreamSeed request is already bound to a different stream or mode");
+    }
+    const stream = await this.requireConnectStream(rec);
+    if (!enabled) {
+      if (prior) {
+        this.streamFollows.delete(key);
+        if (![...this.streamFollows.values()].some(follow => follow.streamId === streamId)) await stream.follow(streamId, false);
+      }
+      return { followed: false, firstNodeId: "0" };
+    }
+    if (prior) return { followed: true, firstNodeId: "0" };
+    const policy = await this.currentMsfileService()?.getBitfsBuyerSettings?.();
+    if (!policy) throw protocolError("msfile_unavailable", "StreamSeed spending policy is unavailable");
+    rec.approvalSummary = `获取直播媒体 ${streamId}，每完整块最高 ${policy.maxFullBlockPriceSatoshis} 聪。`;
+    await this.askForExecutionApproval(rec);
+    const allowed = await this.requireConnectStream(rec);
+    const result = await allowed.follow(streamId, true);
+    if (result.followed) this.streamFollows.set(key, { streamId, mode });
+    return { followed: result.followed, firstNodeId: "0" };
+  }
+
+  private async executeStreamRead(rec: RequestRecord): Promise<ConnectPublic.MethodResult<"msfile.streamseed.read">> {
+    const { clientRequestId, nodeId, blockOffset, length } = rec.params as MethodParams<"msfile.streamseed.read">;
+    const key = await this.msfileReadKey(rec, clientRequestId);
+    const follow = this.streamFollows.get(key);
+    if (!follow) return { status: "stopped" };
+    const stream = await this.requireConnectStream(rec);
+    const result = await stream.read(follow.streamId, nodeId, blockOffset, length, rec.protocol.signal);
+    return result.status === "available" ? { ...result, content: toBinaryField(result.content) } : result;
   }
 
   private msfileWalletBlockPriceMax(rec: RequestRecord): string {
@@ -4242,6 +4302,7 @@ export class ConnectServiceImpl implements ConnectService {
     // 这一步不依赖 vault.lock 成功与否：session 一旦 logout，旧 owner
     // capability 就不应继续常驻内存。
     this.clearSessionRuntimeBootstrap(result.walletPublicKeyHex, "logout");
+    this.releaseStreamFollows();
     await this.currentMsfileService()?.abortSession(result.walletPublicKeyHex);
     // 清掉 popup 当前 unlock runtime。**同步** await：施工单 4.4 + 5.1.3
     // 要求 logout 同时"吊销 session + 清 popup unlock runtime"——

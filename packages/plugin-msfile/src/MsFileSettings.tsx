@@ -52,10 +52,11 @@ export interface MsFileStatusResourceSnapshot {
 type AmountDraft = { text: string; unlimited: boolean };
 type ConcurrencyField = keyof MsFileReadConcurrencySettings;
 type ConcurrencyDraft = Record<ConcurrencyField, string>;
-type BitfsBuyerSettingsDraft = Omit<MsFileBitfsBuyerSettings, "maxConcurrentDownloads" | "refundDelayBlocks" | "poolBlocks" | "schedulerTotalSeats" | "schedulerSeatsPerSeller" | "schedulerFloatingSeats"> & {
+type BitfsBuyerSettingsDraft = Omit<MsFileBitfsBuyerSettings, "maxConcurrentDownloads" | "refundDelayBlocks" | "poolBlocks" | "streamSeedPoolBlocks" | "schedulerTotalSeats" | "schedulerSeatsPerSeller" | "schedulerFloatingSeats"> & {
   maxConcurrentDownloads: string;
   refundDelayBlocks: string;
   poolBlocks: string;
+  streamSeedPoolBlocks: string;
   schedulerTotalSeats: string;
   schedulerSeatsPerSeller: string;
   schedulerFloatingSeats: string;
@@ -155,6 +156,7 @@ function MsFileSettingsInner({ service }: { service: MsFileService }) {
     maxConcurrentDownloads: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.maxConcurrentDownloads),
     refundDelayBlocks: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.refundDelayBlocks),
     poolBlocks: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.poolBlocks),
+    streamSeedPoolBlocks: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.streamSeedPoolBlocks),
     schedulerTotalSeats: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerTotalSeats),
     schedulerSeatsPerSeller: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerSeatsPerSeller),
     schedulerFloatingSeats: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerFloatingSeats),
@@ -177,6 +179,7 @@ function MsFileSettingsInner({ service }: { service: MsFileService }) {
         maxConcurrentDownloads: String(buyerSettings.maxConcurrentDownloads),
         refundDelayBlocks: String(buyerSettings.refundDelayBlocks),
         poolBlocks: String(buyerSettings.poolBlocks),
+        streamSeedPoolBlocks: String(buyerSettings.streamSeedPoolBlocks),
         schedulerTotalSeats: String(buyerSettings.schedulerTotalSeats),
         schedulerSeatsPerSeller: String(buyerSettings.schedulerSeatsPerSeller),
         schedulerFloatingSeats: String(buyerSettings.schedulerFloatingSeats),
@@ -269,6 +272,7 @@ function MsFileSettingsInner({ service }: { service: MsFileService }) {
       maxConcurrentDownloads: Number(bitfsBuyerDraft.maxConcurrentDownloads),
       refundDelayBlocks: Number(bitfsBuyerDraft.refundDelayBlocks),
       poolBlocks: Number(bitfsBuyerDraft.poolBlocks),
+      streamSeedPoolBlocks: Number(bitfsBuyerDraft.streamSeedPoolBlocks),
       schedulerTotalSeats: Number(bitfsBuyerDraft.schedulerTotalSeats),
       schedulerSeatsPerSeller: Number(bitfsBuyerDraft.schedulerSeatsPerSeller),
       schedulerFloatingSeats: Number(bitfsBuyerDraft.schedulerFloatingSeats),
@@ -288,6 +292,7 @@ function MsFileSettingsInner({ service }: { service: MsFileService }) {
         maxConcurrentDownloads: String(candidate.maxConcurrentDownloads),
         refundDelayBlocks: String(candidate.refundDelayBlocks),
         poolBlocks: String(candidate.poolBlocks),
+        streamSeedPoolBlocks: String(candidate.streamSeedPoolBlocks),
         schedulerTotalSeats: String(candidate.schedulerTotalSeats),
         schedulerSeatsPerSeller: String(candidate.schedulerSeatsPerSeller),
         schedulerFloatingSeats: String(candidate.schedulerFloatingSeats),
@@ -726,10 +731,16 @@ function MsFileSettingsInner({ service }: { service: MsFileService }) {
             />
           </div>
           <div className="msfile-settings__field">
-            <label htmlFor="msfile-seller-max-blocks">{t("msfile.settings.seller.maxBlocksPerBatch", { defaultValue: "每批最多接受的 Block 数（1–64）" })}</label>
+            <label htmlFor="msfile-seller-max-blocks">{t("msfile.settings.seller.maxBlocksPerBatch", { defaultValue: "静态文件每批最多出售的块数（1–64）" })}</label>
             <input id="msfile-seller-max-blocks" className="msfile-settings__control" type="number" min={1} max={64}
               value={sellerDraft.maxBlocksPerBatch}
               onChange={(event) => setSellerDraft((current) => ({ ...current, maxBlocksPerBatch: Number(event.target.value) }))} />
+          </div>
+          <div className="msfile-settings__field">
+            <label htmlFor="msfile-seller-streamseed-max-blocks">{t("msfile.settings.seller.streamSeedMaxBlocksPerBatch", { defaultValue: "StreamSeed 每批最多出售的块数（1–64）" })}</label>
+            <input id="msfile-seller-streamseed-max-blocks" className="msfile-settings__control" type="number" min={1} max={64}
+              value={sellerDraft.streamSeedMaxBlocksPerBatch}
+              onChange={(event) => setSellerDraft((current) => ({ ...current, streamSeedMaxBlocksPerBatch: Number(event.target.value) }))} />
           </div>
           <div className="msfile-settings__field">
             <label htmlFor="msfile-seller-quote-lifetime">{t("msfile.settings.seller.quoteLifetime", { defaultValue: "报价有效时间（秒，30–86400）" })}</label>
@@ -840,7 +851,7 @@ function MsFileSettingsInner({ service }: { service: MsFileService }) {
             />
           </div>
           <div className="msfile-settings__field">
-            <label htmlFor="msfile-buyer-poolBlocks">{t("msfile.settings.bitfsBuyer.poolBlocks", { defaultValue: "调度器：一个费用池的批次块数（1–64）" })}</label>
+            <label htmlFor="msfile-buyer-poolBlocks">{t("msfile.settings.bitfsBuyer.poolBlocks", { defaultValue: "静态文件每批最多购买的块数（1–64）" })}</label>
             <input
               id="msfile-buyer-poolBlocks"
               className="msfile-settings__control"
@@ -850,6 +861,12 @@ function MsFileSettingsInner({ service }: { service: MsFileService }) {
               value={bitfsBuyerDraft.poolBlocks}
               onChange={(event) => setBitfsBuyerDraft((current) => ({ ...current, poolBlocks: event.target.value }))}
             />
+          </div>
+          <div className="msfile-settings__field">
+            <label htmlFor="msfile-buyer-streamSeedPoolBlocks">{t("msfile.settings.bitfsBuyer.streamSeedPoolBlocks", { defaultValue: "StreamSeed 每批最多购买的块数（1–64）" })}</label>
+            <input id="msfile-buyer-streamSeedPoolBlocks" className="msfile-settings__control" type="number" min={1}
+              max={MSFILE_BITFS_BUYER_LIMITS.poolBlocks} value={bitfsBuyerDraft.streamSeedPoolBlocks}
+              onChange={(event) => setBitfsBuyerDraft((current) => ({ ...current, streamSeedPoolBlocks: event.target.value }))} />
           </div>
           <div className="msfile-settings__field">
             <label htmlFor="msfile-buyer-seatsPerSeller">{t("msfile.settings.bitfsBuyer.schedulerSeatsPerSeller", { defaultValue: "调度器：每个卖家的并行下载席位（1–16）" })}</label>

@@ -224,13 +224,14 @@ export type CoordinatorClientRequestWithInternalStorage =
 
 /** MSFile 设置/App 策略真值在 Coordinator；页面只通过 control RPC 读写。 */
 /** Wallet operations needed by the page-owned BitFS protocol. Content frames stay in the page. */
-export type CoordinatorBitfsBuyerWalletOperation =
+export type CoordinatorBitfsBuyerWalletOperation = (
   | { type: "sign"; digest: ArrayBuffer; kind: number; document?: ArrayBuffer }
   | { type: "prepare-opening"; sessionId: string; openingAmountSatoshis: string; expiryLockTime: number; minerFeeRateSatoshisPerKilobyte: string; arbiterPublicKeyHex: string }
   | { type: "accept-opening"; sessionId: string; response: ArrayBuffer }
   | { type: "fund-opening"; sessionId: string }
   | { type: "settle-close"; sessionId: string }
-  | { type: "cancel-opening"; sessionId: string };
+  | { type: "cancel-opening"; sessionId: string }
+) & { /** StreamSeed 节点资金操作绑定节目级请求，不再发布节点 Hash 需求。 */ programStreamIdHex?: string };
 
 export type CoordinatorMsFileControl =
   | { type: "settings.get" }
@@ -265,6 +266,16 @@ export type CoordinatorMsFileControl =
   | { type: "bitfs.arbitration.operate"; sessionId: string; action: "submit" | "retrieve" | "check" }
   /** 停止本地接收该需求的新报价并关闭其待处理 WebRTC 连接。 */
   | { type: "bitfs.demand.cancel"; seedHashHex: string; requestMessageId?: string }
+  /** 节目级 StreamSeed follow；只发布/复用 ProgramInfo 的一个 Hash 需求。 */
+  | { type: "streamseed.program.follow"; streamIdHex: string; enabled: boolean; /** 仅在本节目报价过期且仍有任务时强制刷新。 */ force?: boolean }
+  /** 从已验证的连续媒体链读取节点内的字节范围。 */
+  | { type: "streamseed.node.read"; streamIdHex: string; nodeId: string; offset: number; length: number }
+  /** 用当前 Vault 的受限摘要签名能力签署 StreamSeed 控制消息。 */
+  | { type: "streamseed.control.sign"; streamIdHex: string; digest: ArrayBuffer }
+  /** 复用未过期 ProgramQuote 和 exact NodeRequest，主动重连原卖家控制流。 */
+  | { type: "streamseed.control.connect"; streamIdHex: string; sellerPublicKeyHex: string; requestMessageId: string; sessionId: string; webrtcSessionId: string; firstFrame: Uint8Array }
+  /** 节点完整入库后刷新 StreamSeed 索引并扩展 refs/END 缺口。 */
+  | { type: "streamseed.node.stored"; streamIdHex: string; nodeId: string; nodeSeedHashHex: string; sellerPublicKeyHex: string }
   | { type: "bitfs.file.stored"; seedHashHex: string }
   | { type: "supplier.upsert"; supplier: MsFileSupplierConfig; expectedGeneration: number | null }
   | { type: "supplier.delete"; supplierPublicKeyHex: string; expectedGeneration: number | null }

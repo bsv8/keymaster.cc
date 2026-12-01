@@ -49,6 +49,22 @@ export type MsFileP2pLaneOperation =
   | { type: "bitfs-seller-send"; /** 会话编号。 */ sessionId: string; /** exact Artifact 字节。 */ frame: Uint8Array }
   /** BitFS 卖方会话：关闭连接。 */
   | { type: "bitfs-seller-close"; /** 会话编号。 */ sessionId: string; /** 稳定关闭原因。 */ reason?: string }
+  /** StreamSeed 控制流：在同一已认证 WebRTC connection 上发送已持久化控制首帧。 */
+  | { type: "streamseed-control-open"; sessionId: string; requestMessageId: string; webrtcSessionId: string; publicKeyHex: string; firstFrame: Uint8Array; nodeSessionId?: string }
+  | { type: "streamseed-control-buyer-offer"; streamIdHex: string; sessionId: string; requestMessageId: string; webrtcSessionId: string; publicKeyHex: string; offerSdp: string }
+  | { type: "streamseed-control-accept"; sessionId: string; requestMessageId: string; webrtcSessionId: string; publicKeyHex: string; offerSdp: string }
+  | { type: "streamseed-control-send"; sessionId: string; frame: Uint8Array }
+  | { type: "streamseed-control-close"; sessionId: string; reason?: string }
+  | { type: "streamseed-control-fail"; sessionId: string; reason?: string }
+  /** StreamSeed 节点文件流：复用控制流所在 connection，另开普通 BitFS stream。 */
+  | { type: "streamseed-node-expect"; controlSessionId: string; nodeSessionId: string }
+  | { type: "streamseed-node-open"; controlSessionId: string; sessionId: string; firstFrame: Uint8Array }
+  | { type: "streamseed-node-send"; sessionId: string; frame: Uint8Array }
+  | { type: "streamseed-node-close"; sessionId: string; reason?: string }
+  /** Worker 通知买方页面补取已验签通知或 refs/END 缺口。 */
+  | { type: "streamseed-node-task"; streamIdHex: string; nodeId: string; nodeSeedHashHex: string; sellerPublicKeyHex: string }
+  | { type: "streamseed-follow-stopped"; streamIdHex: string }
+  | { type: "streamseed-connect-follow"; streamIdHex: string; enabled: boolean }
   /** BitFS 专款交易：只通过 P2PKH 受控 signer 准备原文，不广播。 */
   | { type: "bitfs-funding-prepare"; /** 已验证的 P2PKH 交易计划。 */ input: ProtocolSpendPrepareInput }
   /** BitFS 专款交易：释放尚未广播的签名预览与输入占用。 */

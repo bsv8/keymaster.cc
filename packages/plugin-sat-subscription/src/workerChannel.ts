@@ -1,5 +1,5 @@
 import { defineWorkerRequestRoute } from "@keymaster/contracts";
-import { type CoordinatorClientRequest, type CoordinatorResponse, type ChannelSubscriptionStatus, type ChannelPrivateMessageEvent } from "@keymaster/contracts";
+import { type CoordinatorClientRequest, type CoordinatorResponse, type ChannelSubscriptionStatus, type ChannelPrivateMessageEvent, type ChannelMessageReceivedEventData, type ChannelPublishResult } from "@keymaster/contracts";
 import { inboxChannel, parsePublicKey } from "bsv8-channel-protocol";
 import { HASH_REQUEST_CHANNEL } from "bsv8-channel-protocol/hash-request";
 import {
@@ -43,7 +43,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
 
   let channelSubscriptionMuxGeneration = 0;
 
-  const channelPublicSubscribers = new Set<(event: { channel: string; publisherPublicKeyHex: string; messageId: string; content: import("@keymaster/contracts").JSONValue }) => void>();
+  const channelPublicSubscribers = new Set<(event: ChannelMessageReceivedEventData) => void>();
 
   const channelPrivateSubscribers = new Set<(event: ChannelPrivateMessageEvent) => void>();
 
@@ -130,13 +130,35 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
   }
 
   async function ensureMsfileBitfsBuyerSubscriptions(runtime: SatWorkerRuntimeState): Promise<void> {
+    runtime.publishPublic = (input, signal) => publishChannelPublicMessage(runtime, input.channel, input.content, signal);
     const mux = await ensureChannelSubscriptionMux(runtime);
     const ownerInbox = inboxChannel(parsePublicKey(runtime.ownerPublicKeyHex));
     const callerId = channelCallerId({ kind: "plugin", pluginId: "msfile" }, "bitfs-buyer-runtime");
     await mux.set(callerId, [ownerInbox], runtime.signal);
   }
 
+  const msfileStreamSeedChannels = new Set<string>();
+  const msfileStreamSeedCallerSuffix = "streamseed-buyer-runtime";
+  async function setMsfileStreamSeedSubscriptions(runtime: SatWorkerRuntimeState, channels: readonly string[]): Promise<void> {
+    runtime.publishPublic = (input, signal) => publishChannelPublicMessage(runtime, input.channel, input.content, signal);
+    const mux = await ensureChannelSubscriptionMux(runtime);
+    msfileStreamSeedChannels.clear();
+    for (const channel of channels) {
+      validateExactChannel(channel);
+      if (!channel.startsWith("bsv8.streamseed.v1.")) throw new Error("MSFile StreamSeed subscription channel is invalid");
+      msfileStreamSeedChannels.add(channel);
+    }
+    const callerId = channelCallerId({ kind: "plugin", pluginId: "msfile" }, msfileStreamSeedCallerSuffix);
+    await mux.set(callerId, [...msfileStreamSeedChannels], runtime.signal);
+  }
+
+  function subscribeMsfileStreamSeedNotifications(handler: (event: ChannelMessageReceivedEventData) => void): () => void {
+    channelPublicSubscribers.add(handler);
+    return () => { channelPublicSubscribers.delete(handler); };
+  }
+
   async function ensureMsfileBitfsSellerSubscriptions(runtime: SatWorkerRuntimeState): Promise<void> {
+    runtime.publishPublic = (input, signal) => publishChannelPublicMessage(runtime, input.channel, input.content, signal);
     const mux = await ensureChannelSubscriptionMux(runtime);
     const ownerInbox = inboxChannel(parsePublicKey(runtime.ownerPublicKeyHex));
     const callerId = channelCallerId({ kind: "plugin", pluginId: "msfile" }, "bitfs-seller-runtime");
@@ -220,8 +242,8 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     runtime: SatWorkerRuntimeState,
     input: { hash: string; locator: "webrtc-sdp" },
     signal?: AbortSignal,
-    onPrepared?: (messageId: string) => void,
-  ): Promise<{ messageId: string }> {
+    onPrepared?: (messageId: string, digest: string) => void,
+  ): Promise<{ messageId: string; digest: string }> {
     // 签名和随后不可逆的网络 Publish 必须属于同一个最终 lease；只保护
     // sign() 会在接管发生后留下“旧 owner 已签名但仍可发布”的窗口。
     return ports.io.run(
@@ -239,7 +261,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     channel: string,
     content: import("@keymaster/contracts").JSONValue,
     signal?: AbortSignal,
-  ): Promise<{ messageId: string }> {
+  ): Promise<ChannelPublishResult> {
     validateExactChannel(channel);
     if (channel.startsWith("bsv8.inbox.")) throw new Error("bsv8.inbox.* is a reserved private channel");
     if (channel === HASH_REQUEST_CHANNEL) throw new Error("bsv8.hash.request.v1 is reserved for the trusted WebRTC Hash request publisher");
@@ -271,7 +293,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     });
   }
 
-  function emitChannelPublicMessage(message: { channel: string; publisherPublicKeyHex: string; messageId: string; content: import("@keymaster/contracts").JSONValue }): void {
+  function emitChannelPublicMessage(message: ChannelMessageReceivedEventData): void {
     for (const subscriber of channelPublicSubscribers) {
       try { subscriber(message); } catch { /* 单个内部消费者不能打断 Channel 路由。 */ }
     }
@@ -281,7 +303,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     });
   }
 
-  function emitChannelPrivateMessage(message: { channel: string; publisherPublicKeyHex: string; messageId: string; protocol: string; content: import("@keymaster/contracts").JSONValue; rawEnvelope?: Uint8Array }): void {
+  function emitChannelPrivateMessage(message: ChannelPrivateMessageEvent): void {
     for (const subscriber of channelPrivateSubscribers) {
       try { subscriber(message); } catch { /* 单个内部消费者不能打断 Channel 路由。 */ }
     }
@@ -404,6 +426,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     channelSubscriptionMux = undefined; channelMuxOwnerPublicKeyHex = undefined;
     channelSubscriptionMuxGeneration += 1; channelSubscriptionMuxStarting = undefined; channelSubscriptionMuxStartOwner = undefined;
     channelCallersByClient.clear(); channelProtocolRelations.clear();
+    msfileStreamSeedChannels.clear();
     const settled = starting?.catch(() => undefined);
     let current: typeof mux;
     return [
@@ -468,6 +491,8 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     channelPublicMessageTimes,
     channelMonotonicNow,
     ensureMsfileBitfsBuyerSubscriptions,
+    setMsfileStreamSeedSubscriptions,
+    subscribeMsfileStreamSeedNotifications,
     ensureMsfileBitfsSellerSubscriptions,
     clearMsfileBitfsSellerSubscriptions,
     ensureChannelSubscriptionMux,

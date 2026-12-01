@@ -1,10 +1,12 @@
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import type { BorrowedModuleFileStore, ChannelPublishParams, ChannelPublishResult } from "@keymaster/contracts";
 import { createSatWorkerServices } from "./satWorkerServices.js";
 
 type Services = Awaited<ReturnType<typeof createSatWorkerServices>>;
 export type SatWorkerRuntimeState = Services & {
   ownerPublicKeyHex: string; ownerGeneration: number; signal: AbortSignal; offIncoming(): void;
+  /** MSFile StreamSeed 公开通知窄端口，由 Channel worker 在卖方装配时绑定。 */
+  publishPublic?(input: ChannelPublishParams, signal?: AbortSignal): Promise<ChannelPublishResult>;
 };
 export interface SatCleanupPhase { label: string; run(): Promise<void>; pending?: Promise<void>; done?: boolean }
 export interface SatWorkerLifecyclePorts {

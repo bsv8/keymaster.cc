@@ -5,7 +5,7 @@ import { isValidMsFileHashHex, traceDev } from "@keymaster/contracts";
 import { hexToBytes } from "bitcoin-libp2p/identity";
 import {
   createBitfsBuyer, createBitfsBuyerDownloadPlan, createBitfsSessionJournal, downloadIntentPath,
-  type BitfsBuyerFunding, type BitfsBuyerSnapshot, type BitfsBuyerTransportEvent,
+  type BitfsBuyerFunding, type BitfsBuyerOptions, type BitfsBuyerSnapshot, type BitfsBuyerTransportEvent,
 } from "keymaster-bitfs";
 import type { MsFileP2pLaneOperation } from "../executorTransport.js";
 import type { MsFileServiceProxy } from "../msfileServiceProxy.js";
@@ -20,16 +20,20 @@ import { readSchedulerTaskState, schedulerTaskFields } from "./schedulerHost/tas
 type Offer = Extract<MsFileP2pLaneOperation, { type: "bitfs-webrtc-buyer-offer" }>;
 type WireEvent = { type?: string; sessionId?: unknown; frame?: unknown; bytesIn?: unknown; reason?: unknown };
 
-export function createBitfsBuyerWindowRuntime(options: {
+export interface BitfsBuyerWindowRuntimeOptions {
   coordinator: MsFileCoordinatorControl;
   service: MsFileServiceProxy;
   content: BorrowedModuleFileStore;
   journal: BorrowedModuleFileStore;
   lifecycle: AbortSignal;
   lane(operation: MsFileP2pLaneOperation, signal: AbortSignal): Promise<unknown>;
-}) {
+  /** StreamSeed 节点 Seed 到节目级请求的绑定；普通 BitFS 不提供。 */
+  programStreamId?(seedHashHex: string): string | undefined;
+}
+
+/** 普通 BitFS 与 StreamSeed 节点购买共用的身份、钱包、资金和入库端口。 */
+export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOptions) {
   const { coordinator, service, content, journal, lifecycle, lane } = options;
-  const journalSessions = createBitfsSessionJournal(journal);
   const localSource = createMsFileLocalContentSource(content);
   let identityKey: string | undefined;
   let generation = Date.now();
@@ -48,14 +52,18 @@ export function createBitfsBuyerWindowRuntime(options: {
     return { owner: key.publicKeyHex.toLowerCase(), network: key.bsvNetwork, generation };
   }
 
-  async function wallet<T>(seed: string, signal: AbortSignal, operation: CoordinatorBitfsBuyerWalletOperation): Promise<T> {
+  async function wallet<T>(seed: string, signal: AbortSignal, operation: CoordinatorBitfsBuyerWalletOperation, programStreamIdHex?: string): Promise<T> {
     signal.throwIfAborted();
     traceDev("keymaster.bitfs.buyer-window", "wallet.start", () => ({
       seedHashHex: seed, operation: operation.type,
       sessionId: "sessionId" in operation ? operation.sessionId : undefined,
     }));
     try {
-      const result = await coordinator.msfileControl({ type: "bitfs.buyer.wallet", seedHashHex: seed, operation }, signal);
+      const result = await coordinator.msfileControl({
+        type: "bitfs.buyer.wallet", seedHashHex: seed,
+        operation: programStreamIdHex === undefined && options.programStreamId?.(seed) === undefined
+          ? operation : { ...operation, programStreamIdHex: programStreamIdHex ?? options.programStreamId?.(seed) },
+      }, signal);
       signal.throwIfAborted();
       traceDev("keymaster.bitfs.buyer-window", "wallet.finish", () => ({
         seedHashHex: seed, operation: operation.type,
@@ -76,7 +84,7 @@ export function createBitfsBuyerWindowRuntime(options: {
   }
 
   const bytes = (value: Uint8Array): ArrayBuffer => Uint8Array.from(value).buffer;
-  const buyer = createBitfsBuyer({
+  const buyerOptions: Omit<BitfsBuyerOptions, "publishDemand" | "withdrawDemand" | "commit" | "onStopped" | "onError"> = {
     identity, content, journal, lifecycle,
     settings: async () => ({ ...await service.getBitfsBuyerSettings(), schedulerRequestTimeoutMs: 5_000 }),
     signer(seed, taskSignal) {
@@ -115,18 +123,7 @@ export function createBitfsBuyerWindowRuntime(options: {
       const download = /^bitfs:download:([^:]+):(?:main|test):([^:]+)$/u.exec(key);
       return tryBitfsDownloadLock(download ? bitfsDownloadLockName(download[1]!, download[2]!) : key);
     },
-    // Coordinator admits the offer to this page only after authenticating its request ID.
     acceptOfferBeforePublishResult: true,
-    async publishDemand(seedHashHex, signal, onPrepared) {
-      const result = await coordinator.msfileControl({ type: "bitfs.demand.publish", seedHashHex }, signal);
-      if (result.status !== "ok") throw new Error("message" in result ? result.message : "发布 BitFS 需求失败");
-      const demand = result.value as MsFileBitfsDemandSnapshot;
-      if (!demand.requestMessageId || demand.expiresAtMs === null) throw new Error("BitFS 需求缺少编号或有效期");
-      onPrepared(demand.requestMessageId);
-      return { requestMessageId: demand.requestMessageId, expiresAtMs: demand.expiresAtMs };
-    },
-    withdrawDemand: (seedHashHex, requestMessageId) =>
-      coordinator.msfileControl({ type: "bitfs.demand.cancel", seedHashHex, requestMessageId }),
     arbitrationServices: async () => (await service.getSettingsSnapshot()).arbitrationServices,
     async arbitrationPrices(arbiter, signal) {
       const info = await lane({ type: "bitfs-arbitration-info", endpoint: arbiter }, signal) as BitfsArbitrationInfo;
@@ -142,6 +139,26 @@ export function createBitfsBuyerWindowRuntime(options: {
       return snapshot.height;
     },
     feeRate: () => BigInt(coordinator.getChainFeeSnapshots()[identity().network].effectiveSatoshisPerKb),
+  };
+  return { identity, wallet, buyerOptions, localSource, failures };
+}
+
+export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOptions) {
+  const { coordinator, service, content, journal, lifecycle, lane } = options;
+  const journalSessions = createBitfsSessionJournal(journal);
+  const { identity, buyerOptions, localSource, failures } = createBitfsBuyerWindowSupport(options);
+  const buyer = createBitfsBuyer({
+    ...buyerOptions,
+    async publishDemand(seedHashHex, signal, onPrepared) {
+      const result = await coordinator.msfileControl({ type: "bitfs.demand.publish", seedHashHex }, signal);
+      if (result.status !== "ok") throw new Error("message" in result ? result.message : "发布 BitFS 需求失败");
+      const demand = result.value as MsFileBitfsDemandSnapshot;
+      if (!demand.requestMessageId || demand.expiresAtMs === null) throw new Error("BitFS 需求缺少编号或有效期");
+      onPrepared(demand.requestMessageId);
+      return { requestMessageId: demand.requestMessageId, expiresAtMs: demand.expiresAtMs };
+    },
+    withdrawDemand: (seedHashHex, requestMessageId) =>
+      coordinator.msfileControl({ type: "bitfs.demand.cancel", seedHashHex, requestMessageId }),
     async commit(verified, signal) {
       const { seedHashHex, sessionId, blockHashes, manifest } = verified;
       const details = () => ({ seedHashHex, sessionId, blockCount: blockHashes.length, fileSizeBytes: manifest.fileSizeBytes });

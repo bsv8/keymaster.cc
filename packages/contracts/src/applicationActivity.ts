@@ -16,6 +16,8 @@ export const APPLICATION_OPERATION_LABELS: Record<ProtocolMethod, string> = {
   "msfile.content.open": "打开文件读取任务",
   "msfile.content.price": "查询或调整下载任务块价",
   "msfile.content.range": "读取文件范围",
+  "msfile.streamseed.follow": "获取直播媒体",
+  "msfile.streamseed.read": "读取直播媒体",
 };
 export function applicationCommandTerminal(command: ProtocolCommandRecord): boolean {
   return ["approved", "rejected", "failed", "timed_out"].includes(command.phase);

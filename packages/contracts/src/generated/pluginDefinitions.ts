@@ -536,7 +536,9 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "msfile.content.status",
             "msfile.content.open",
             "msfile.content.price",
-            "msfile.content.range"
+            "msfile.content.range",
+            "msfile.streamseed.follow",
+            "msfile.streamseed.read"
           ]
         },
         "permissions": [],

@@ -2,11 +2,12 @@ import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
 import {
   defineBuiltinWorkerPlugin, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY,
   STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, MSFILE_SERVICE_CAPABILITY,
-  type BorrowedModuleFileStore, type WocWorkerChainPort,
+  type BorrowedModuleFileStore, type WocWorkerChainPort, type MsFileStreamSeedProgramSnapshot, type MsFileStreamSeedReadResult,
 } from "@keymaster/contracts";
 import { createMsFileWorkerBitfsService } from "./msfileWorkerBitfsService.js";
 import { createConnectContent } from "./connectContent.js";
 import type { MsFileServiceImpl } from "./msfileService.js";
+import type { MsFileP2pLaneOperation } from "./executorTransport.js";
 
 export function createMsfileWorkerPlugin(ports: {
   bridge: WindowP2pExecutorBridge;
@@ -14,8 +15,8 @@ export function createMsfileWorkerPlugin(ports: {
   bindBridge(bridge: () => WindowP2pExecutorBridge | undefined): () => void;
   bindChain(access: () => WocWorkerChainPort | undefined): () => void;
   start(instanceId: string, stores: { ownerPublicKeyHex: string; settings: BorrowedModuleFileStore; appSettings: BorrowedModuleFileStore }, assertActive: () => void): Promise<{ service: MsFileServiceImpl; revoke(): void; dispose(): Promise<void> }>;
-  control(control: Parameters<typeof createMsFileWorkerBitfsService>[1] extends (control: infer C) => unknown ? C : never,
-    identity: { instanceId: string; sessionEpoch: string }, signal: AbortSignal): ReturnType<Parameters<typeof createMsFileWorkerBitfsService>[1]>;
+  control(control: Extract<import("@keymaster/contracts").CoordinatorMsFileControl, { type: "bitfs.demand.snapshot" | "streamseed.node.read" }>,
+    identity: { instanceId: string; sessionEpoch: string }, signal: AbortSignal): Promise<unknown>;
 }) {
   return defineBuiltinWorkerPlugin("msfile", [MSFILE_SERVICE_CAPABILITY], async context => {
     const offBridge = ports.bindBridge(() => { context.scope.assertActive(); return ports.bridge; });
@@ -49,8 +50,25 @@ export function createMsfileWorkerPlugin(ports: {
       assertOwner();
       const result = await ports.control(control, { instanceId: context.instanceId, sessionEpoch: identity.sessionEpoch }, context.scope.signal);
       assertOwner();
-      return result;
-    }, assertOwner, connectContent);
+      return result as import("@keymaster/contracts").MsFileBitfsDemandSnapshot | undefined;
+    }, assertOwner, connectContent, {
+      async follow(streamIdHex, enabled) {
+        assertOwner();
+        const result = await ports.bridge.request({ type: "lane", laneId: "msfile",
+          operation: { type: "streamseed-connect-follow", streamIdHex, enabled } satisfies MsFileP2pLaneOperation,
+        }, context.scope.signal) as MsFileStreamSeedProgramSnapshot;
+        assertOwner();
+        return result;
+      },
+      async read(streamIdHex, nodeId, offset, length, signal) {
+        assertOwner();
+        const result = await ports.control({ type: "streamseed.node.read", streamIdHex, nodeId, offset, length },
+          { instanceId: context.instanceId, sessionEpoch: identity.sessionEpoch },
+          signal ? AbortSignal.any([signal, context.scope.signal]) : context.scope.signal) as MsFileStreamSeedReadResult;
+        assertOwner();
+        return result;
+      },
+    });
     context.provide(MSFILE_SERVICE_CAPABILITY, service);
   });
 }
