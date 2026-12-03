@@ -13,10 +13,8 @@ export {
 export type { SatDefaultNetwork } from "./defaults.js";
 export type { SatSubscriptionStateStore, SatSubscriptionStateSnapshot, SatSubscriptionStatePersistence } from "./satState.js";
 export { createSatSubscriptionProvider, SatSubscriptionProvider, SatSubscriptionError, SatTransportError } from "./satProvider.js";
-export type { SatSubscriptionProviderConfig, SatSubscriptionTransport, SatSupplierConnection, SatSubscriptionSpiRuntime } from "./satProvider.js";
+export type { SatSubscriptionProviderConfig, SatSubscriptionTransport, SatSupplierConnection } from "./satProvider.js";
 export { SatSubscriptionHandle } from "./satProvider.js";
-export { createSatSpiService, SatSpiService, mapSpiBsvNetwork } from "./satSpi.js";
-export type { SatSpiServiceConfig, SatP2pkhService } from "./satSpi.js";
 export { createSatWorkerServices } from "./satWorkerServices.js";
 export { createChannelProtocolRelations } from "./channelProtocolRelations.js";
 export { ChannelSubscriptionMux, validateExactChannel } from "./channelSubscriptionMux.js";

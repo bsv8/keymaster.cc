@@ -408,7 +408,7 @@ export class WindowP2pExecutor {
       const operation = request.operation;
       if (operation.laneId !== this.lane.laneId || !this.laneStarted) throw new Error("Window network operation is unavailable");
       const result = await this.lane.handle(operation.operation, controller.signal);
-      // Sat lane 的 requestSsp/requestSpi 返回裸 Uint8Array；必须先复制成
+      // Sat lane 的 requestSsp 返回裸 Uint8Array；必须先复制成
       // 精确长度的 buffer 再 transfer，不能让 structured clone 复制大底层
       // ArrayBuffer，也不能把调用方的窄视图连同无关尾部带过 bridge。
       if (result instanceof Uint8Array) {

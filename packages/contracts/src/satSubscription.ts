@@ -1,4 +1,4 @@
-// SatSubscription / Channel / SPI 的平台内部契约。
+// SatSubscription / Channel 的平台内部契约。
 import { defineCapability } from "webloom-framework";
 //
 // 重要边界：这些类型只给受信任的系统插件使用，不加入 Connect public
@@ -12,27 +12,16 @@ export const SAT_SUBSCRIPTION_SERVICE_CAPABILITY = defineCapability<SatSubscript
   id: "sat-subscription.service",
   version: "1",
 });
-/** SPI 管理 trusted capability。 */
-export const SAT_SUBSCRIPTION_SPI_SERVICE_CAPABILITY = defineCapability<SatSubscriptionSpiService>({
-  kind: "local",
-  id: "sat-subscription.spi.service",
-  version: "1",
-});
 /** Channel 消息协议名。 */
 export const BSV8_MESSAGE_PROTOCOL = "bsv8.message.v1";
 /** 当前 owner 私密 inbox 的 SSP channel 前缀。 */
 export const BSV8_INBOX_CHANNEL_PREFIX = "bsv8.inbox.";
 /** SSP libp2p stream 协议名。 */
 export const SSP_LIBP2P_PROTOCOL = "/ssp/1.0.0";
-/** SPI libp2p stream 协议名。 */
-export const SPI_LIBP2P_PROTOCOL = "/spi/1.0.0";
-
 /** Sat Window/Worker 业务层资源上限；超过后必须 fail closed。 */
 export const SAT_SUBSCRIPTION_RESOURCE_LIMITS = Object.freeze({
   /** 每供应商等待响应的 SSP 请求数。 */
   maxPendingSspPerSupplier: 64,
-  /** 每供应商等待响应的 SPI 请求数。 */
-  maxPendingSpiPerSupplier: 16,
   /** 单 writer 等待写入的 Frame 数。 */
   maxWriterQueuedFrames: 128,
   /** 单 writer 排队总字节（含 uvarint framing）。 */
@@ -96,13 +85,13 @@ export type SatSubscriptionState =
   | "unsubscribed"
   | "unknown_result";
 
-/** SSP/SPI/Channel 统一的稳定错误分类。 */
+/** SSP/Channel 统一的稳定错误分类。 */
 export type SatErrorCode =
   | "config"
   | "connect"
   | "identity"
   | "protocol"
-  | "balance"
+  | "rejected"
   | "unknown_result"
   | "validation"
   | "unavailable"
@@ -118,8 +107,6 @@ export interface SatActionResult {
   channel: string;
   /** 本次 SSP request id 的小写 hex。 */
   requestIdHex: string;
-  /** 供应商返回的精确十进制扣费字符串。 */
-  chargedAmount: string;
   /** 稳定错误分类；成功时省略。 */
   errorCode?: SatErrorCode;
   /** 脱敏后的可展示错误说明；不得包含完整 wire 或私密材料。 */
@@ -138,8 +125,6 @@ export interface SatIncomingPublish {
   requestIdHex: string;
   /** 完整合法 JSON UTF-8 字节；仍是 Channel 密文 envelope。 */
   contentJson: Uint8Array;
-  /** 供应商返回的精确十进制扣费字符串。 */
-  chargedAmount: string;
   /** Keymaster 首次观察该 Publish 的时间。 */
   receivedAtMs: number;
 }
@@ -157,7 +142,7 @@ export interface SatSubscriptionService {
     channel: string;
     /** 完整合法 JSON UTF-8 原始字节。 */
     contentJson: Uint8Array;
-  }, signal?: AbortSignal): Promise<{ requestIdHex: string; chargedAmount: string }>;
+  }, signal?: AbortSignal): Promise<{ requestIdHex: string }>;
   /** 聚合所有 receive Supplier 的入站 Publish。 */
   subscribeEvents(handler: SatIncomingPublishHandler): () => void;
 }
@@ -176,39 +161,6 @@ export interface SatSubscriptionSettingsSnapshot {
   supplierViews: SatSupplierRuntimeView[];
 }
 
-/** SS server 返回的一条实际账单记录；账单不是本地设置或 Worker 快照。 */
-export interface SatBillingRecord {
-  /** 本地查询所用的 Supplier 编号。 */
-  supplierId: string;
-  /** SS server 账单记录编号。 */
-  chargeId: string;
-  /** 实际扣费时间，Unix 毫秒；使用 bigint 保持精确。 */
-  occurredAtMs: bigint;
-  /** 产生扣费的 SSP 动作。 */
-  action: string;
-  /** 产生扣费的频道；订阅动作可能是 `*`。 */
-  channel: string;
-  /** 产生扣费的 SSP request id，小写 hex。 */
-  sourceRequestIdHex: string;
-  /** 精确十进制扣费金额。 */
-  chargedAmount: string;
-}
-
-/** SS server 账单分页结果。 */
-export interface SatBillingPage {
-  /** 查询使用的 Supplier 编号。 */
-  supplierId: string;
-  /** 账单货币。 */
-  currency: string;
-  /** 账单所属网络。 */
-  network: string;
-  /** 本页账单记录。 */
-  records: SatBillingRecord[];
-  /** 下一页不透明游标；空字符串表示没有下一页。 */
-  nextCursor: string;
-}
-
-/** SatSubscription 设置页需要的额外受信任管理操作。 */
 export interface SatSubscriptionAdminService {
   /** 读取当前 owner 的本地供应商设置与运行摘要。 */
   getSettingsSnapshot(): Promise<SatSubscriptionSettingsSnapshot>;
@@ -221,120 +173,9 @@ export interface SatSubscriptionAdminService {
   /** 修改当前 owner 的默认发布和接收选择。 */
   setOwnerSettings(settings: SatOwnerSupplierSettingsV1): Promise<void>;
   /** 只读查询指定 Supplier 的远端订阅集合；不接受单频道收费变更。 */
-  refreshSubscriptions(input: { supplierId: string }): Promise<{ channels: string[]; chargedAmount: string }>;
-  /** 直接查询 SS server 账单；不把结果写入 setting.json。 */
-  getBilling(input: { supplierId: string; fromMs: bigint; toMs: bigint; limit: number; cursor: string }): Promise<SatBillingPage>;
+  refreshSubscriptions(input: { supplierId: string }): Promise<{ channels: string[] }>;
 }
 
-/** SPI Information 中单个 currency 的余额。 */
-export interface SatSpiCurrencyBalance {
-  /** 货币名称，例如 BSV。 */
-  currency: string;
-  /** SPI 返回的链网络名称，例如 mainnet 或 testnet。 */
-  network: string;
-  /** 供应商充值地址。 */
-  paymentAddress: string;
-  /** SPI 最小单位整数；禁止用 JS number 表示。 */
-  balance: bigint;
-}
-
-/** SPI 与 P2PKH 共用的 BSV 网络正式名称；不能与 P2PKH 的 main/test 混用。 */
-export type SupportedSpiBsvNetwork = "mainnet" | "testnet";
-
-/** 某供应商某 owner 的 SPI Information 缓存。 */
-export interface SatSpiInformation {
-  /** 本地供应商编号。 */
-  supplierId: string;
-  /** 当前 authenticated owner 公钥 hex。 */
-  ownerPublicKeyHex: string;
-  /** 供应商返回的货币余额集合。 */
-  currencies: readonly SatSpiCurrencyBalance[];
-  /** SPI project type。 */
-  projectType: string;
-  /** 受控诊断用 project_info CBOR 原始字节。 */
-  projectInfoCbor: Uint8Array;
-  /** 本地缓存时间。 */
-  observedAtMs: number;
-}
-
-/** P2PKH 充值的内部预览；P2PKH 具体 preview 不进入 Connect。 */
-export interface SatTopUpPreview {
-  /** 预览关联供应商。 */
-  supplierId: string;
-  /** 供应商充值地址。 */
-  paymentAddress: string;
-  /** 供应商 SPI 返回的 BSV 网络；P2PKH 网络需通过映射转换。 */
-  network: SupportedSpiBsvNetwork;
-  /** 精确 satoshis 金额。 */
-  amountSatoshis: bigint;
-  /** P2PKH service 生成的最终预览对象。 */
-  p2pkhPreview: unknown;
-}
-
-/** 充值广播结果。 */
-export interface SatTopUpResult {
-  /** 预览中的 txid；未知时为空。 */
-  txid?: string;
-  /** P2PKH 广播最终状态。 */
-  status: string;
-}
-
-/** SPI Collect 的请求状态。 */
-export type SatCollectState = "pending" | "unknown_result" | "succeeded" | "failed";
-
-/** Collect 请求的持久化终态摘要。 */
-export interface SatCollectResult {
-  /** 本次 Collect request id 的小写 hex。 */
-  requestIdHex: string;
-  /** 创建该请求时绑定的 owner；重试时不得切换 owner。 */
-  ownerPublicKeyHex?: string;
-  /** 创建该请求时的 owner 会话世代；重试时必须仍匹配。 */
-  ownerGeneration?: number;
-  /** 创建该请求时的 Supplier catalog 世代；重试时必须仍匹配。 */
-  supplierGeneration?: number;
-  /** 本地供应商编号。 */
-  supplierId: string;
-  /** 货币名称。 */
-  currency: string;
-  /** 链网络。 */
-  network: string;
-  /** 回收金额；SPI 最小单位整数。 */
-  amount: bigint;
-  /** 本次请求提交时使用的 owner payment address。 */
-  paymentAddress: string;
-  /** 为允许未知结果显式恢复而保存的原始 Collect wire。 */
-  requestWire?: Uint8Array;
-  /** 旧记录缺少安全恢复字段时置为 true；只能人工核对，禁止自动重试。 */
-  recoveryBlocked?: boolean;
-  /** 终态。 */
-  state: SatCollectState;
-  /** 明确失败时的稳定错误分类。 */
-  errorCode?: SatErrorCode;
-}
-
-/** trusted SPI 管理 capability。 */
-export interface SatSubscriptionSpiService {
-  /** 查询并缓存某供应商的 SPI Information。 */
-  getInformation(input: { supplierId: string }): Promise<SatSpiInformation>;
-  /**
-   * 生成需要用户确认的 P2PKH 充值预览。
-   *
-   * 只有一个 BSV SPI 账户时可省略 currency/network，由服务按 Information
-   * 中唯一账户自动选择；需要显式选择账户时必须同时传入这两个字段。
-   */
-  prepareTopUp(input:
-    | { supplierId: string; amountSatoshis: bigint }
-    | { supplierId: string; currency: string; network: string; amountSatoshis: bigint }
-  ): Promise<SatTopUpPreview>;
-  /** 广播已确认且仍与当前配置匹配的充值预览。 */
-  submitTopUp(preview: SatTopUpPreview): Promise<SatTopUpResult>;
-  /** 每次用户主动回收都创建新的 request_id；不会复用历史终态。 */
-  collectNew(input: { supplierId: string; currency: string; network: string; amount: bigint }): Promise<SatCollectResult>;
-  /** 只重发持久化的完全相同 Collect Wire，不重新检查当前余额。 */
-  retryCollect(input: { requestIdHex: string; requestWire?: Uint8Array }): Promise<SatCollectResult>;
-}
-
-/** 设置/诊断页使用的供应商运行摘要。 */
 export interface SatSupplierRuntimeView {
   /** 本地供应商编号。 */
   supplierId: string;
@@ -350,8 +191,6 @@ export interface SatSupplierRuntimeView {
   desiredChannels: string[];
   /** 最近一次远端 observed 订阅频道。 */
   observedChannels: string[];
-  /** 最近一次 SSP 扣费字符串。 */
-  lastChargedAmount: string | null;
   /** 最近一次稳定错误。 */
   lastErrorCode: SatErrorCode | null;
 }
@@ -359,7 +198,7 @@ export interface SatSupplierRuntimeView {
 /**
  * SharedWorker 内部 Sat RPC 操作。
  *
- * 页面只传语义化操作；SSP/SPI wire、owner 私钥和网络连接均留在
+ * 页面只传语义化操作；SSP wire、owner 私钥和网络连接均留在
  * Coordinator/Window executor 内。字段说明保持中文，避免调用方猜测
  * `type` 对应的真实业务含义。
  */
@@ -371,13 +210,7 @@ export type CoordinatorSatOperation =
   | { type: "admin.deleteSupplier"; supplierId: string }
   | { type: "admin.setOwnerSettings"; settings: SatOwnerSupplierSettingsV1 }
   | { type: "service.publish"; input: Parameters<SatSubscriptionService["publish"]>[0] }
-  | { type: "admin.refreshSubscriptions"; input: Parameters<SatSubscriptionAdminService["refreshSubscriptions"]>[0] }
-  | { type: "admin.getBilling"; input: Parameters<SatSubscriptionAdminService["getBilling"]>[0] }
-  | { type: "spi.getInformation"; input: Parameters<SatSubscriptionSpiService["getInformation"]>[0] }
-  | { type: "spi.prepareTopUp"; input: Parameters<SatSubscriptionSpiService["prepareTopUp"]>[0] }
-  | { type: "spi.submitTopUp"; preview: SatTopUpPreview }
-  | { type: "spi.collectNew"; input: Parameters<SatSubscriptionSpiService["collectNew"]>[0] }
-  | { type: "spi.retryCollect"; input: Parameters<SatSubscriptionSpiService["retryCollect"]>[0] };
+  | { type: "admin.refreshSubscriptions"; input: Parameters<SatSubscriptionAdminService["refreshSubscriptions"]>[0] };
 
 /** Coordinator 推送给各页面的 Sat 事件。`noop` 只用于 baseline。 */
 export type CoordinatorSatEvent =
@@ -410,7 +243,6 @@ export interface SatWindowConnectionFence {
 export type SatWindowLaneOperation =
   | ({ type: "connect"; supplierPublicKeyHex: string; multiaddrs: string[]; requestTimeoutMs?: number } & SatWindowConnectionFence)
   | ({ type: "requestSsp"; wire: Uint8Array } & SatWindowConnectionFence)
-  | ({ type: "requestSpi"; wire: Uint8Array } & SatWindowConnectionFence)
   | ({ type: "respondSsp"; eventId: string; wire: Uint8Array } & SatWindowConnectionFence)
   | ({ type: "close" } & SatWindowConnectionFence);
 

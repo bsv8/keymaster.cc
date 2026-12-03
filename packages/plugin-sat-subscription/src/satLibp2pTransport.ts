@@ -1,4 +1,4 @@
-// SatSubscription 在自己的 libp2p Host 上建立 SSP 和 SPI stream。
+// SatSubscription 在自己的 libp2p Host 上建立 SSP 长流。
 
 import type { Connection, Libp2p, Stream } from "@libp2p/interface";
 import { multiaddr, type Multiaddr } from "@multiformats/multiaddr";
@@ -9,13 +9,11 @@ import {
   DEFAULT_MAX_BUFFERED_FRAMES,
   DEFAULT_MAX_INBOUND_FRAME_BYTES,
   encodeUvarintFrame,
-  readStreamToEnd,
   readUvarintFrames,
   writeUvarintFrame
 } from "bitcoin-libp2p/stream";
 import {
   parseActionResult,
-  parseBillingResponse,
   parsePublish,
   parseSubscriptionsResponse
 } from "sat-subscription-protocol/client";
@@ -24,8 +22,6 @@ import { MAX_WIRE_BYTES } from "sat-subscription-protocol/protocol";
 
 /** SSP V1 固定 libp2p 协议名。 */
 export const SSP_PROTOCOL = "/ssp/1.0.0" as const;
-/** SPI V1 当前是一问一答、无 SSP frame 的 Stream。 */
-export const SPI_PROTOCOL = "/spi/1.0.0" as const;
 
 export type SatTransportSentBoundary = "not-sent" | "unknown";
 
@@ -52,8 +48,6 @@ export class SatTransportError extends Error {
 export interface SatTransportResourceLimits {
   /** 每供应商等待响应的 SSP 请求数。 */
   maxPendingSspPerSupplier: number;
-  /** 每供应商等待响应的 SPI 请求数。 */
-  maxPendingSpiPerSupplier: number;
   /** 单 writer 等待写入的 Frame 数。 */
   maxWriterQueuedFrames: number;
   /** 单 writer 排队的 framing 后总字节。 */
@@ -71,7 +65,6 @@ export interface SatTransportResourceLimits {
 /** 集中默认值；业务代码不得再散落同类 magic number。 */
 export const DEFAULT_SAT_TRANSPORT_RESOURCE_LIMITS: Readonly<SatTransportResourceLimits> = Object.freeze({
   maxPendingSspPerSupplier: 64,
-  maxPendingSpiPerSupplier: 16,
   maxWriterQueuedFrames: 128,
   maxWriterQueuedBytes: 2 * 1024 * 1024,
   maxInboundHandlersPerSupplier: 32,
@@ -90,7 +83,7 @@ export interface SatLibp2pTransportOptions {
   /** 浏览器传输层资源硬上限。 */
   resourceLimits?: Partial<SatTransportResourceLimits>;
   /**
-   * 空闲保活间隔毫秒；默认 30_000。空闲（无任何 SSP/SPI 收发）达到该
+   * 空闲保活间隔毫秒；默认 30_000。空闲（无任何 SSP 收发）达到该
    * 间隔时打一次标准 libp2p Ping（`/ipfs/ping/1.0.0`），产生双向流量
    * 防止 Cloudflare / nginx 杀掉空闲 WSS 长连接；不动 SSP 协议。
    * 小于等于 0 表示关闭保活。
@@ -194,7 +187,6 @@ function operationSignal(timeoutMs: number, parent?: AbortSignal): { signal: Abo
 
 function transportFailure(error: unknown, sentBoundary: SatTransportSentBoundary): SatTransportError {
   // 调用方掌握实际发送边界。adapter 内部 timeout signal 可能先创建了一个
-  // `unknown` 错误，但若 SPI 尚未调用 send，仍必须按 not-sent 结算。
   if (error instanceof SatTransportError && error.sentBoundary === "not-sent") return error;
   return new SatTransportError(error instanceof Error ? error.message : "libp2p transport failed", { sentBoundary, cause: error });
 }
@@ -229,8 +221,6 @@ export class SatLibp2pConnection {
   /** adapter connect 返回前已经到达的 Publish；避免注册 handler 的窗口丢消息。 */
   private readonly queuedIncoming = new Array<QueuedIncoming>();
   private incomingInFlight = 0;
-  /** SPI 是一请求一 Stream，不进入 SSP pending map，单独计数避免 reset 误删占用。 */
-  private spiInFlight = 0;
   private writerQueuedFrames = 0;
   private writerQueuedBytes = 0;
   private writeTail: Promise<void> = Promise.resolve();
@@ -327,31 +317,7 @@ export class SatLibp2pConnection {
     });
   }
 
-  /** SPI V1 仍沿用一请求一 Stream 的无 frame 传输，和 SPI Go/TS adapter 对齐。 */
-  async requestSpi(wire: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
-    this.assertOpen();
-    const request = validateWire(wire, this.maxWireBytes);
-    if (this.spiInFlight >= this.limits.maxPendingSpiPerSupplier) throw new SatTransportError("SPI pending request limit reached", { sentBoundary: "not-sent" });
-    const operation = operationSignal(this.requestTimeoutMs, signal);
-    this.spiInFlight += 1;
-    let stream: Stream | undefined;
-    let sendStarted = false;
-    try {
-      stream = await this.connection.newStream(SPI_PROTOCOL, { signal: operation.signal }) as Stream;
-      const responsePromise = readStreamToEnd(stream, { maxBytes: this.maxWireBytes, timeoutMs: this.requestTimeoutMs, signal: operation.signal });
-      await this.sendUnframed(stream, request, operation.signal, () => { sendStarted = true; });
-      const response = await responsePromise;
-      this.noteActivity();
-      return response;
-    } catch (error) {
-      try { stream?.abort(error instanceof Error ? error : new Error("SPI stream failed")); } catch { /* stream 已经关闭 */ }
-      throw transportFailure(error, sendStarted ? "unknown" : "not-sent");
-    } finally {
-      this.spiInFlight = Math.max(0, this.spiInFlight - 1);
-      operation.dispose();
-      try { await stream?.close(); } catch { /* best effort */ }
-    }
-  }
+
 
   /** 注册入站 Publish handler；所有返回 Wire 经过同一个 writer。 */
   subscribeSspRequests(handler: (wire: Uint8Array) => Promise<Uint8Array>): () => void {
@@ -449,21 +415,6 @@ export class SatLibp2pConnection {
     });
   }
 
-  private async sendUnframed(stream: Stream, payload: Uint8Array, signal: AbortSignal, onSend: () => void): Promise<void> {
-    const write = this.writeTail.then(async () => {
-      if (this.closed) throw new SatTransportError("connection is closed", { sentBoundary: "not-sent" });
-      try {
-        onSend();
-        if (!stream.send(payload)) await this.waitDrain(stream);
-        await stream.close({ signal });
-      } catch (error) {
-        throw transportFailure(error, "unknown");
-      }
-    });
-    this.writeTail = write.then(() => undefined, () => undefined);
-    await write;
-  }
-
   private async readSsp(stream: Stream): Promise<void> {
     const frames = readUvarintFrames(stream, {
       maxInboundFrameBytes: this.maxWireBytes,
@@ -491,11 +442,6 @@ export class SatLibp2pConnection {
     try {
       const subscriptions = parseSubscriptionsResponse(wire);
       this.resolvePending(subscriptions.requestId, wire, stream);
-      return;
-    } catch { /* 继续尝试 BillingResponse */ }
-    try {
-      const billing = parseBillingResponse(wire);
-      this.resolvePending(billing.requestId, wire, stream);
       return;
     } catch { /* 继续尝试入站 Publish */ }
     // 合法入站 Publish 才算活动信号；解析失败说明这是未知帧，直接升级成

@@ -15,8 +15,6 @@ export interface SatWorkerLifecyclePorts {
   transport(): Parameters<typeof createSatWorkerServices>[0]["transport"];
   network(): Parameters<typeof createSatWorkerServices>[0]["network"];
   devSupplierJson?(): string | undefined;
-  getP2pkh: Parameters<typeof createSatWorkerServices>[0]["getP2pkh"];
-  deriveAddress(owner: string, network: "main" | "test", epoch: string): Promise<string>;
   incoming: Parameters<Services["service"]["subscribeEvents"]>[0];
   onConnectionChanged?(): void;
   releaseRelated(reason: string): SatCleanupPhase[];
@@ -27,8 +25,6 @@ export function createSatWorkerLifecycle(ports: SatWorkerLifecyclePorts) {
   let bridge: (() => WindowP2pExecutorBridge | undefined) | undefined;
   function bindBridge(value: () => WindowP2pExecutorBridge | undefined) { bridge = value; return () => { if (bridge === value) bridge = undefined; }; }
   function executor(...args: Parameters<WindowP2pExecutorBridge["request"]>) { const current = bridge?.(); if (!current) throw new Error("Sat Worker bridge is unavailable"); return current.request(...args); }
-  let p2pkhAccess: SatWorkerLifecyclePorts["getP2pkh"] | undefined;
-  function bindP2pkh(access: SatWorkerLifecyclePorts["getP2pkh"]) { p2pkhAccess = access; return () => { if (p2pkhAccess === access) p2pkhAccess = undefined; }; }
   let current: SatWorkerRuntimeState | undefined;
   let starting: Promise<SatWorkerRuntimeState> | undefined;
   let startingGeneration: number | undefined;
@@ -71,14 +67,6 @@ export function createSatWorkerLifecycle(ports: SatWorkerLifecyclePorts) {
         storage, ownerPublicKeyHex: owner, ownerGeneration, ownerSessionEpoch: identity.epoch,
         signal: controller.signal, network: ports.network(), devSupplierJson: ports.devSupplierJson?.(), transport: ports.transport(), assertFresh,
         onConnectionChanged: () => { if (current?.ownerGeneration === ownerGeneration && !controller.signal.aborted) ports.onConnectionChanged?.(); },
-        getOwnerPublicKeyHex: () => ports.session().owner ?? null,
-        getOwnerGeneration: () => ports.session().owner === owner ? Math.max(1, generation + 1) : null,
-        getP2pkh: () => p2pkhAccess ? p2pkhAccess() : ports.getP2pkh(),
-        deriveP2pkhAddress: async (requestedOwner, network) => {
-          assertFresh();
-          if (requestedOwner !== owner) throw new Error("SPI owner changed before address derivation");
-          return ports.deriveAddress(owner, network, identity.epoch);
-        },
       });
       try {
         assertFresh();
@@ -143,7 +131,7 @@ export function createSatWorkerLifecycle(ports: SatWorkerLifecyclePorts) {
     released = cleanup.catch(() => undefined);
     return cleanup;
   }
-  return { bindBridge, executor, bindP2pkh, ensure, release, current: () => current, waitReleased: () => released, retryCleanup: () => retryCleanup?.(), resetRetry: () => { retryCleanup = undefined; } };
+  return { bindBridge, executor, ensure, release, current: () => current, waitReleased: () => released, retryCleanup: () => retryCleanup?.(), resetRetry: () => { retryCleanup = undefined; } };
 }
 
 async function waitForCleanup(operation: Promise<void>, label: string): Promise<void> {

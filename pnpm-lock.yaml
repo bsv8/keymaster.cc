@@ -118,8 +118,8 @@ importers:
         specifier: ^7.17.0
         version: 7.18.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       sat-subscription-protocol:
-        specifier: 0.3.0
-        version: 0.3.0
+        specifier: 0.4.1
+        version: 0.4.1
       webloom-framework:
         specifier: 0.6.3
         version: 0.6.3(react@18.3.1)
@@ -477,11 +477,8 @@ importers:
         specifier: 0.6.0
         version: 0.6.0
       sat-subscription-protocol:
-        specifier: 0.3.0
-        version: 0.3.0
-      satoshi-payment-interface:
-        specifier: 0.1.0
-        version: 0.1.0(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1)))
+        specifier: 0.4.1
+        version: 0.4.1
       webloom-framework:
         specifier: 0.6.3
         version: 0.6.3(react@18.3.1)
@@ -601,8 +598,8 @@ importers:
         specifier: 0.3.2
         version: 0.3.2(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1)))
       sat-subscription-protocol:
-        specifier: 0.3.0
-        version: 0.3.0
+        specifier: 0.4.1
+        version: 0.4.1
 
 packages:
 
@@ -2541,8 +2538,9 @@ packages:
     resolution: {integrity: sha512-tjRA2+VomvmPtjyIf/prHxpFTJWmi235KYO505u6l+R5m3SaffJFEEzrH+NjwEIfPf2AQEJfLsZleDYgDGEysw==}
     engines: {node: '>=18'}
 
-  satoshi-payment-interface@0.1.0:
-    resolution: {integrity: sha512-tLIR+pA2jvEdvqCbIcFFGKxXHfH2NaGAq3fu93kSVsVltWXKwPP30Fw/ZzBzD5uju+EoKlnBOa+7h+moPeFoRA==}
+  sat-subscription-protocol@0.4.1:
+    resolution: {integrity: sha512-0uGg/AE433UVxlY0gxEbJGXAvxuYJGja2aYIULKQeFQFKt4jMvuTIjK84p7KoMvh7FYn9F4Uuxwb/C6qvhsiFA==}
+    engines: {node: '>=18'}
 
   scheduler@0.23.2:
     resolution: {integrity: sha512-UOShsPwz7NrMUqhR6t0hWjFduvOzbtv7toDH1/hIrfRNIDBnnBWd0CwJTGvTpngVlmwGCdP9/Zl/tVrDqcuYzQ==}
@@ -5692,16 +5690,7 @@ snapshots:
 
   sat-subscription-protocol@0.3.0: {}
 
-  satoshi-payment-interface@0.1.0(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1))):
-    dependencies:
-      '@libp2p/interface': 3.3.0
-      '@noble/curves': 2.0.1
-      '@noble/hashes': 2.0.1
-      bitcoin-libp2p: 0.3.2(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1)))
-    transitivePeerDependencies:
-      - bufferutil
-      - react-native-webrtc
-      - utf-8-validate
+  sat-subscription-protocol@0.4.1: {}
 
   scheduler@0.23.2:
     dependencies:

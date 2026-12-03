@@ -1,7 +1,7 @@
 // SatSubscription owner 文件仓储。
 //
 // 物理布局：`<owner>/sat-subscription/setting.json`。
-// 本仓储只保存本地供应商设置；远端订阅、账单、连接和 SPI 结果都不属于
+// 本仓储只保存本地供应商设置；远端订阅和连接都不属于
 // setting.json。旧的 `.keymaster` K-V snapshot 不再读取、迁移或删除。
 
 import type {
@@ -139,10 +139,7 @@ function emptySnapshot(ownerPublicKeyHex: string): SatSubscriptionStateSnapshot 
     suppliers: [],
     ownerSettings: null,
     subscriptions: [],
-    feeAudit: [],
     channelDedup: [],
-    spiInformation: [],
-    collectResults: [],
   };
 }
 

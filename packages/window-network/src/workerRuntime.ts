@@ -539,7 +539,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
   function windowP2pExecutorBridgeBytesForOperation(operation: WindowP2pExecutorOperation): number {
     if (operation.type !== "lane" || !operation.operation || typeof operation.operation !== "object") return 0;
     const laneOperation = operation.operation as { type?: unknown; kind?: unknown; wire?: unknown; frame?: unknown; length?: unknown };
-    if ((laneOperation.type === "requestSsp" || laneOperation.type === "requestSpi") && laneOperation.wire instanceof Uint8Array) {
+    if (laneOperation.type === "requestSsp" && laneOperation.wire instanceof Uint8Array) {
       return laneOperation.wire.byteLength + MAX_WIRE_BYTES;
     }
     if (laneOperation.wire instanceof Uint8Array) return laneOperation.wire.byteLength;

@@ -67,10 +67,6 @@ export function createSatWorkerTransport(ports: SatWorkerTransportPorts) {
           if (connectionState === "closed") throw new Error("Sat supplier connection is closed");
           return await ports.operation({ type: "requestSsp", ...fence, wire: wire.slice() }, signal) as Uint8Array;
         },
-        requestSpi: async (wire, signal) => {
-          if (connectionState === "closed") throw new Error("Sat supplier connection is closed");
-          return await ports.operation({ type: "requestSpi", ...fence, wire: wire.slice() }, signal) as Uint8Array;
-        },
         subscribeSspRequests: (handler) => {
           satIncomingHandlers.set(connectionId, { supplierId: input.supplier.supplierId, ownerSessionEpoch: input.ownerSessionEpoch, supplierGeneration: input.supplierGeneration, handler });
           return () => {

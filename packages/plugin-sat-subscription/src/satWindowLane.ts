@@ -1,6 +1,6 @@
 // SatSubscription 的 Window P2P lane。
 //
-// 这里只有公共 P2P Host 和 SSP/SPI stream；owner 私钥、Sat 文件和业务状态都
+// 这里只有公共 P2P Host 和 SSP stream；owner 私钥、Sat 文件和业务状态都
 // 在 SharedWorker。每个连接操作/事件都携带 supplier、connection、owner epoch
 // 和 supplier generation 四元组，防止旧连接的迟到结果污染新连接。
 
@@ -56,7 +56,7 @@ function sameFence(left: SatWindowConnectionFence, right: SatWindowConnectionFen
     && left.supplierGeneration === right.supplierGeneration;
 }
 
-/** 唯一 Host 上的 Sat SSP/SPI 网络 lane。 */
+/** 唯一 Host 上的 Sat SSP 网络 lane。 */
 export class SatWindowP2pLane implements WindowP2pExecutorLane {
   readonly laneId = SAT_LANE_ID;
   private context?: WindowP2pExecutorLaneContext;
@@ -101,7 +101,6 @@ export class SatWindowP2pLane implements WindowP2pExecutorLane {
     switch (operation.type) {
       case "connect": return this.connect(operation, signal);
       case "requestSsp": return this.getConnection(operation).requestSsp(copyBoundedWire(operation.wire, "requestSsp.wire"), signal);
-      case "requestSpi": return this.getConnection(operation).requestSpi(copyBoundedWire(operation.wire, "requestSpi.wire"), signal);
       case "respondSsp": return this.respond(operation);
       case "close": this.closeSupplier(operation); return null;
       default: throw laneError("ERR_INVALID_OPERATION", "Sat Window lane operation type is unsupported");
@@ -224,7 +223,7 @@ export class SatWindowP2pLane implements WindowP2pExecutorLane {
     return null;
   }
 
-  private getConnection(operation: Extract<SatWindowLaneOperation, { type: "requestSsp" | "requestSpi" }>): SatLibp2pConnection {
+  private getConnection(operation: Extract<SatWindowLaneOperation, { type: "requestSsp" }>): SatLibp2pConnection {
     const active = this.connections.get(operation.supplierId);
     if (!active || !sameFence(active, operation) || this.context?.ownerSessionEpoch !== operation.ownerSessionEpoch) throw laneError("ERR_STALE_CONNECTION", `Sat supplier connection is unavailable or stale: ${operation.supplierId}`);
     return active.connection;

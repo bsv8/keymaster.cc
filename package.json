@@ -78,7 +78,7 @@
     "bitfs-protocol": "0.6.0",
     "buffer": "^6.0.3",
     "keyhold": "2.1.0",
-    "sat-subscription-protocol": "0.3.0",
+    "sat-subscription-protocol": "0.4.1",
     "webloom-framework": "0.6.3",
     "@keymaster/plugin-page": "*",
     "@keymaster/plugin-scan": "workspace:*"

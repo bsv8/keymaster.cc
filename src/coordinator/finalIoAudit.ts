@@ -23,7 +23,6 @@ export type FinalIoAuditOperation =
   | "storage.retired-plugin-intent.cleanup"
   | "msfile.data"
   | "msfile.control"
-  | "sat.address.derive"
   | "sat.operation"
   | "channel.subscribe"
   | "channel.unsubscribe"

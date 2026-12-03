@@ -664,11 +664,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           },
           {
             "kind": "local",
-            "id": "sat-subscription.spi.service",
-            "version": "1"
-          },
-          {
-            "kind": "local",
             "id": "channel.runtime",
             "version": "1"
           },
@@ -744,11 +739,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "kind": "local",
             "id": "sat-subscription.service",
             "version": "1"
-          },
-          {
-            "kind": "local",
-            "id": "sat-subscription.spi.service",
-            "version": "1"
           }
         ],
         "privateProvides": [],
@@ -770,16 +760,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "shared-worker",
             "reason": "供应商会话所属身份"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "p2pkh.worker-transfer",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "首次充值才解析 P2PKH 的受控 Worker 转账服务",
-            "optional": true
           }
         ],
         "permissions": [],

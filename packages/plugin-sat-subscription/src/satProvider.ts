@@ -1,4 +1,4 @@
-// SatSubscription 的 SSP/SPI 传输实现。
+// SatSubscription 的 SSP 传输实现。
 //
 // 本模块只负责 Supplier 连接、SSP action 和原始入站 Publish。Channel
 // 的签名、加密、解密和固定 inbox 路由全部由 Coordinator runtime 负责。
@@ -9,7 +9,6 @@ import type {
   SatSubscriptionAdminService,
   SatSubscriptionSettingsSnapshot,
   SatActionResult,
-  SatBillingPage,
   SatErrorCode,
   SatSupplierConfigV1,
   SatIncomingPublishHandler
@@ -24,11 +23,9 @@ import {
   newSubscribe,
   newUnsubscribe,
   newSubscriptionsRequest,
-  newBillingRequest,
   parseActionResult,
   parsePublish,
   parseSubscriptionsResponse,
-  parseBillingResponse,
   newRequestId
 } from "sat-subscription-protocol/client";
 import { parseRequestEnvelope } from "sat-subscription-protocol/wire";
@@ -78,8 +75,6 @@ export interface SatSupplierConnection {
   onStateChange?(handler: (state: "online" | "degraded" | "closed") => void): () => void;
   /** 在一条 SSP 长 Stream 上发送一个 Wire request。 */
   requestSsp(wire: Uint8Array, signal?: AbortSignal): Promise<Uint8Array>;
-  /** 在独立 SPI Stream 上发送一个 Wire request。 */
-  requestSpi(wire: Uint8Array, signal?: AbortSignal): Promise<Uint8Array>;
   /**
    * 订阅 SSP 长 Stream 上的入站请求，并返回同一 request_id 的响应 Wire。
    * 实现必须让所有响应经过同一个 writer，以保证 frame 不交错。
@@ -109,19 +104,7 @@ export interface SatSubscriptionTransport {
   }): Promise<SatSupplierConnection>;
 }
 
-/** SPI 复用当前 provider 连接所需的最小运行时视图。 */
-export interface SatSubscriptionSpiRuntime {
-  /** 当前已认证 owner 公钥。 */
-  readonly ownerPublicKeyHex: string;
-  /** 当前 owner 的状态存储。 */
-  readonly stateStore: SatSubscriptionStateStore;
-  /** 当前 owner 的会话世代；key 切换/锁定后必须变化。 */
-  readonly ownerGeneration?: number;
-  /** 当前 Supplier catalog 世代；配置变化后必须变化。 */
-  readonly supplierGeneration?: number;
-  /** 通过当前已认证连接发送一个 SPI request。 */
-  requestSpi(supplierId: string, wire: Uint8Array, signal?: AbortSignal): Promise<Uint8Array>;
-}
+
 
 /** owner 状态加载器；每次 bind 只加载当前 active owner namespace。 */
 export type SatStateForOwner = (ownerPublicKeyHex: string) => Promise<SatSubscriptionStateStore>;
@@ -228,7 +211,7 @@ function isSatTransportErrorLike(error: unknown): error is {
 }
 
 function actionErrorCode(errorCode: string): SatErrorCode {
-  if (errorCode === "REJECTED") return "balance";
+  if (errorCode === "REJECTED") return "rejected";
   if (errorCode === "INVALID_REQUEST") return "validation";
   return "protocol";
 }
@@ -546,7 +529,7 @@ export class SatSubscriptionHandle {
   /**
    * 在线连接与订阅收敛是两个独立状态机：连接成功不等于 owner inbox
    * 已经在远端生效。刷新或物理对账失败时，只重试收敛，不重复拨号；
-   * 每次重试仍先查询远端列表，unknown_result 不会直接重放收费动作。
+   * 每次重试仍先查询远端列表，unknown_result 不会直接重放动作。
    */
   private async reconcileAfterReconnect(supplierId: string, generation: number): Promise<void> {
     if (!this.isCurrentSupplierGeneration(supplierId, generation) || this.subscriptionReconcileInFlight.has(supplierId)) return;
@@ -631,16 +614,7 @@ export class SatSubscriptionHandle {
     return connection;
   }
 
-  /** 给 SPI trusted service 使用；不暴露连接对象或底层 libp2p 能力。 */
-  spiRuntime(): SatSubscriptionSpiRuntime {
-    return {
-      ownerPublicKeyHex: this.ownerPublicKeyHex,
-      stateStore: this.stateStore,
-      ownerGeneration: this.cfg.ownerGeneration,
-      supplierGeneration: this.generation,
-      requestSpi: (supplierId, wire, signal) => this.connectionFor(supplierId).requestSpi(wire, signal)
-    };
-  }
+
 
   /** 已知远端真值时返回本地确认，绝不再发一笔 SSP 收费请求。 */
   private observedActionResult(input: {
@@ -653,7 +627,6 @@ export class SatSubscriptionHandle {
       supplierId: input.supplierId,
       channel: input.channel,
       requestIdHex: bytesToHex(newRequestId()),
-      chargedAmount: "0"
     };
   }
 
@@ -702,7 +675,6 @@ export class SatSubscriptionHandle {
         supplierId: input.supplierId,
         channel: input.channel,
         requestIdHex: bytesToHex(newRequestId()),
-        chargedAmount: "",
         errorCode: code === "unknown_result" ? "unknown_result" : "conflict",
         errorMessage: "远端订阅真值查询失败，已阻止重复收费请求"
       };
@@ -720,7 +692,6 @@ export class SatSubscriptionHandle {
         supplierId: input.supplierId,
         channel: input.channel,
         requestIdHex: bytesToHex(newRequestId()),
-        chargedAmount: "",
         errorCode: "unknown_result",
         errorMessage: "远端订阅状态仍不确定，已阻止重复收费请求"
       };
@@ -747,7 +718,6 @@ export class SatSubscriptionHandle {
     if (observedResult) return observedResult;
     const requestId = newRequestId();
     let response: Uint8Array;
-    let feeRecorded = false;
     let requestGeneration = this.generation;
     let requestConnection: SatSupplierConnection | undefined;
     try {
@@ -765,7 +735,6 @@ export class SatSubscriptionHandle {
         this.stopSupplier(input.supplierId, false);
         this.scheduleReconnect(input.supplierId, requestGeneration);
       }
-      const unknown = code === "unknown_result";
       if (this.isCurrentSupplierGeneration(input.supplierId, requestGeneration)) {
         try {
           await this.stateStore.setDesiredSubscription({
@@ -780,9 +749,7 @@ export class SatSubscriptionHandle {
           // 配置不存在或本地状态不可写时，网络错误仍按稳定结果返回。
         }
       }
-      await this.recordFee({ action: input.action, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: "", result: unknown ? "unknown_result" : "error", errorCode: code });
-      feeRecorded = true;
-      return { ok: false, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: "", errorCode: code, errorMessage: error instanceof Error ? error.message : String(error) };
+      return { ok: false, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), errorCode: code, errorMessage: error instanceof Error ? error.message : String(error) };
     }
     try {
       const result = parseActionResult(response);
@@ -797,9 +764,7 @@ export class SatSubscriptionHandle {
           errorCode: code
         });
         await this.stateStore.setObservedSubscription({ supplierId: input.supplierId, channel: input.channel, state: "unknown", source: "action", errorCode: code });
-        await this.recordFee({ action: input.action, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: result.chargedAmount, result: "error", errorCode: code });
-        feeRecorded = true;
-        return { ok: false, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: result.chargedAmount, errorCode: code, errorMessage: result.errorCode };
+        return { ok: false, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), errorCode: code, errorMessage: result.errorCode };
       }
       const next = input.action === "subscribe" ? "subscribed" : "unsubscribed";
       this.assertCurrentSupplierGeneration(input.supplierId, requestGeneration);
@@ -807,9 +772,7 @@ export class SatSubscriptionHandle {
       this.assertCurrentSupplierGeneration(input.supplierId, requestGeneration);
       await this.stateStore.setObservedSubscription({ supplierId: input.supplierId, channel: input.channel, state: next, source: "action", errorCode: null });
       this.supplierRefreshStatus.set(input.supplierId, { generation: requestGeneration, ok: true });
-      await this.recordFee({ action: input.action, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: result.chargedAmount, result: "ok" });
-      feeRecorded = true;
-      return { ok: true, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: result.chargedAmount };
+      return { ok: true, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId) };
     } catch (error) {
       const code = stableErrorCode(error);
       if (this.isCurrentSupplierGeneration(input.supplierId, requestGeneration)) {
@@ -824,38 +787,31 @@ export class SatSubscriptionHandle {
           // 配置已删除或本地状态不可写时，仍返回稳定结果。
         }
       }
-      if (!feeRecorded) {
-        await this.recordFee({ action: input.action, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: "", result: "error", errorCode: code });
-      }
-      return { ok: false, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: "", errorCode: code, errorMessage: error instanceof Error ? error.message : String(error) };
+      return { ok: false, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), errorCode: code, errorMessage: error instanceof Error ? error.message : String(error) };
     }
   }
 
-  private async recordFee(input: Parameters<SatSubscriptionStateStore["recordFee"]>[0]): Promise<void> {
-    try { await this.stateStore.recordFee(input); } catch (error) { this.cfg.logger?.warn?.("sat.state.fee_audit.failed", { error: error instanceof Error ? error.message : String(error) }); }
-  }
-
-  async publishRaw(input: { supplierId: string; channel: string; contentJson: Uint8Array; action: "publish" | "ack" }, signal?: AbortSignal): Promise<{ requestIdHex: string; chargedAmount: string }> {
+  async publish(input: { channel: string; contentJson: Uint8Array }, signal?: AbortSignal): Promise<{ requestIdHex: string }> {
     this.assertOpen();
     throwIfSatOperationAborted(signal, "not-sent");
     if (input.contentJson.byteLength > MAX_WIRE_BYTES) throw new SatSubscriptionError("validation", "contentJson exceeds SSP MaxWireBytes");
+    const supplierId = this.defaultSupplierId();
     const contentJson = input.contentJson.slice();
     const requestId = newRequestId();
     let response: Uint8Array;
     const requestGeneration = this.generation;
     let requestConnection: SatSupplierConnection | undefined;
     try {
-      requestConnection = this.connectionFor(input.supplierId);
+      requestConnection = this.connectionFor(supplierId);
       response = await requestConnection.requestSsp(newPublish(requestId, input.channel, contentJson), signal);
-      this.assertCurrentSupplierGeneration(input.supplierId, requestGeneration);
+      this.assertCurrentSupplierGeneration(supplierId, requestGeneration);
     } catch (error) {
       const code = stableErrorCode(error);
-      if (this.isCurrentSupplierGeneration(input.supplierId, requestGeneration)
-        && requestConnection && this.connections.get(input.supplierId) === requestConnection && requestConnection.state !== "online") {
-        this.stopSupplier(input.supplierId, false);
-        this.scheduleReconnect(input.supplierId, requestGeneration);
+      if (this.isCurrentSupplierGeneration(supplierId, requestGeneration)
+        && requestConnection && this.connections.get(supplierId) === requestConnection && requestConnection.state !== "online") {
+        this.stopSupplier(supplierId, false);
+        this.scheduleReconnect(supplierId, requestGeneration);
       }
-      await this.recordFee({ action: input.action, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: "", result: code === "unknown_result" ? "unknown_result" : "error", errorCode: code });
       throw new SatSubscriptionError(code, error instanceof Error ? error.message : String(error));
     }
     try {
@@ -863,19 +819,13 @@ export class SatSubscriptionHandle {
       if (!equalBytes(result.requestId, requestId)) throw new SatSubscriptionError("protocol", "SSP Publish request_id mismatch");
       if (!result.success) {
         const code = actionErrorCode(result.errorCode);
-        await this.recordFee({ action: input.action, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: result.chargedAmount, result: "error", errorCode: code });
         throw new SatSubscriptionError(code, `SSP Publish rejected: ${result.errorCode}`);
       }
-      await this.recordFee({ action: input.action, supplierId: input.supplierId, channel: input.channel, requestIdHex: bytesToHex(requestId), chargedAmount: result.chargedAmount, result: "ok" });
-      return { requestIdHex: bytesToHex(requestId), chargedAmount: result.chargedAmount };
+      return { requestIdHex: bytesToHex(requestId) };
     } catch (error) {
       if (error instanceof SatSubscriptionError) throw error;
       throw new SatSubscriptionError("protocol", error instanceof Error ? error.message : String(error));
     }
-  }
-
-  async publish(input: { channel: string; contentJson: Uint8Array }, signal?: AbortSignal): Promise<{ requestIdHex: string; chargedAmount: string }> {
-    return this.publishRaw({ supplierId: this.defaultSupplierId(), channel: input.channel, contentJson: input.contentJson, action: "publish" }, signal);
   }
 
   private defaultSupplierId(): string {
@@ -912,7 +862,7 @@ export class SatSubscriptionHandle {
   /**
    * 按 owner 的 receiveSupplierIds × 逻辑频道并集逐个对账。
    * 每个 Supplier/频道独立更新和处理；某个 Supplier 失败不会回滚已经成功
-   * 的其它 Supplier，也不会让下一次重试再次收费成功项。
+   * 的其它 Supplier，也不会让下一次重试重复执行成功项。
    */
   private async reconcilePhysicalSubscriptions(requireReceiver = false, signal?: AbortSignal): Promise<void> {
     const settings = this.stateStore.getOwnerSettings();
@@ -952,7 +902,6 @@ export class SatSubscriptionHandle {
               supplierId: "",
               channel,
               requestIdHex: bytesToHex(newRequestId()),
-              chargedAmount: "",
               errorCode: "config",
               errorMessage: "No receive Supplier is configured"
             }
@@ -1100,12 +1049,12 @@ export class SatSubscriptionHandle {
    * 否则设置页的“刷新远端订阅”可能在 Mux 已读取旧 observed、但还没
    * 更新运行态的窗口内并发执行，导致两条操作都认为远端缺少频道并重复收费。
    */
-  async refreshSubscriptions(input: { supplierId: string }, signal?: AbortSignal): Promise<{ channels: string[]; chargedAmount: string }> {
+  async refreshSubscriptions(input: { supplierId: string }, signal?: AbortSignal): Promise<{ channels: string[] }> {
     this.assertOpen();
     return this.enqueueMutation(() => this.refreshSubscriptionsNow(input, signal));
   }
 
-  private async refreshSubscriptionsNow(input: { supplierId: string }, signal?: AbortSignal): Promise<{ channels: string[]; chargedAmount: string }> {
+  private async refreshSubscriptionsNow(input: { supplierId: string }, signal?: AbortSignal): Promise<{ channels: string[] }> {
     this.assertOpen();
     throwIfSatOperationAborted(signal, "not-sent");
     const requestId = newRequestId();
@@ -1124,10 +1073,8 @@ export class SatSubscriptionHandle {
         this.scheduleReconnect(input.supplierId, requestGeneration);
       }
       this.supplierRefreshStatus.set(input.supplierId, { generation: requestGeneration, ok: false });
-      await this.recordFee({ action: "subscriptions", supplierId: input.supplierId, channel: "", requestIdHex: bytesToHex(requestId), chargedAmount: "", result: code === "unknown_result" ? "unknown_result" : "error", errorCode: code });
       throw new SatSubscriptionError(code, error instanceof Error ? error.message : String(error));
     }
-    let feeRecorded = false;
     try {
       const result = parseSubscriptionsResponse(response);
       if (!equalBytes(result.requestId, requestId)) throw new SatSubscriptionError("protocol", "SSP SubscriptionsResponse request_id mismatch");
@@ -1145,82 +1092,20 @@ export class SatSubscriptionHandle {
         await this.stateStore.setObservedSubscription({ supplierId: input.supplierId, channel, state: "unsubscribed", source: "refresh" });
       }
       this.supplierRefreshStatus.set(input.supplierId, { generation: requestGeneration, ok: true });
-      await this.recordFee({ action: "subscriptions", supplierId: input.supplierId, channel: "", requestIdHex: bytesToHex(requestId), chargedAmount: result.chargedAmount, result: "ok" });
-      feeRecorded = true;
-      return { channels, chargedAmount: result.chargedAmount };
+      return { channels };
     } catch (error) {
       const code = stableErrorCode(error);
       this.supplierRefreshStatus.set(input.supplierId, { generation: requestGeneration, ok: false });
-      if (!feeRecorded) await this.recordFee({ action: "subscriptions", supplierId: input.supplierId, channel: "", requestIdHex: bytesToHex(requestId), chargedAmount: "", result: code === "unknown_result" ? "unknown_result" : "error", errorCode: code });
       if (error instanceof SatSubscriptionError) throw error;
       throw new SatSubscriptionError(code, error instanceof Error ? error.message : String(error));
     }
   }
 
   /** 直接向 SS server 查询账单；结果只返回调用方，不写入本地状态。 */
-  async getBilling(input: { supplierId: string; fromMs: bigint; toMs: bigint; limit: number; cursor: string }, signal?: AbortSignal): Promise<SatBillingPage> {
-    this.assertOpen();
-    if (input.fromMs < 0n || input.toMs < input.fromMs) {
-      throw new SatSubscriptionError("validation", "Billing time range is invalid");
-    }
-    if (input.limit < 1 || input.limit > 100) {
-      throw new SatSubscriptionError("validation", "Billing limit must be between 1 and 100");
-    }
-    throwIfSatOperationAborted(signal, "not-sent");
-    const requestId = newRequestId();
-    const requestGeneration = this.generation;
-    let requestConnection: SatSupplierConnection | undefined;
-    let response: Uint8Array;
-    try {
-      requestConnection = this.connectionFor(input.supplierId);
-      response = await requestConnection.requestSsp(
-        newBillingRequest(requestId, input.fromMs, input.toMs, input.limit, input.cursor),
-        signal,
-      );
-      this.assertCurrentSupplierGeneration(input.supplierId, requestGeneration);
-    } catch (error) {
-      const code = stableErrorCode(error);
-      if (this.isCurrentSupplierGeneration(input.supplierId, requestGeneration)
-        && requestConnection && this.connections.get(input.supplierId) === requestConnection && requestConnection.state !== "online") {
-        this.stopSupplier(input.supplierId, false);
-        this.scheduleReconnect(input.supplierId, requestGeneration);
-      }
-      throw new SatSubscriptionError(code, error instanceof Error ? error.message : String(error));
-    }
-    try {
-      const result = parseBillingResponse(response);
-      if (!equalBytes(result.requestId, requestId)) throw new SatSubscriptionError("protocol", "SSP BillingResponse request_id mismatch");
-      if (!result.success) {
-        throw new SatSubscriptionError(actionErrorCode(result.errorCode), `SSP BillingResponse failed: ${result.errorCode}`);
-      }
-      const records = result.records.map((record) => {
-        return {
-          supplierId: input.supplierId,
-          chargeId: record.chargeId,
-          occurredAtMs: record.occurredAtMs,
-          action: record.action,
-          channel: record.channel,
-          sourceRequestIdHex: bytesToHex(record.sourceRequestId),
-          chargedAmount: record.chargedAmount,
-        };
-      });
-      return {
-        supplierId: input.supplierId,
-        currency: result.currency,
-        network: result.network,
-        records,
-        nextCursor: result.nextCursor,
-      };
-    } catch (error) {
-      if (error instanceof SatSubscriptionError) throw error;
-      throw new SatSubscriptionError("protocol", error instanceof Error ? error.message : String(error));
-    }
-  }
-
   /** 旧连接迟到事件只返回同 request_id 的安全拒绝，不进入新连接 handler。 */
   private async staleIncomingResponse(wire: Uint8Array): Promise<Uint8Array> {
     try {
-      return newActionResult({ requestId: parsePublish(wire).requestId, success: false, chargedAmount: "0", errorCode: "INVALID_REQUEST" });
+      return newActionResult({ requestId: parsePublish(wire).requestId, success: false, errorCode: "INVALID_REQUEST" });
     } catch {
       throw new SatSubscriptionError("protocol", "stale inbound SSP request has no valid request_id");
     }
@@ -1244,7 +1129,6 @@ export class SatSubscriptionHandle {
       channel: "",
       requestIdHex: bytesToHex(requestId),
       contentJson: new Uint8Array(),
-      chargedAmount: "0",
       receivedAtMs: this.now()
     };
     try {
@@ -1274,12 +1158,12 @@ export class SatSubscriptionHandle {
       } else {
         this.pendingIncoming.push(event);
       }
-      return newActionResult({ requestId: publish.requestId, success: true, chargedAmount: "0", errorCode: "" });
+      return newActionResult({ requestId: publish.requestId, success: true, errorCode: "" });
     } catch (error) {
       this.connectionErrors.set(supplierId, error instanceof Error ? error.message : String(error));
       this.cfg.logger?.warn?.("sat.incoming.rejected", { supplierId, code: stableErrorCode(error) });
-      const code = error instanceof SatSubscriptionError && error.code === "balance" ? "REJECTED" : "INVALID_REQUEST";
-      return newActionResult({ requestId, success: false, chargedAmount: "0", errorCode: code });
+      const code = error instanceof SatSubscriptionError && error.code === "rejected" ? "REJECTED" : "INVALID_REQUEST";
+      return newActionResult({ requestId, success: false, errorCode: code });
     }
   }
 
@@ -1479,7 +1363,6 @@ export class SatSubscriptionProvider {
       deleteSupplier: (supplierId) => handle.deleteSupplier(supplierId),
       setOwnerSettings: (settings) => handle.setOwnerSettings(settings),
       refreshSubscriptions: (value) => handle.refreshSubscriptions(value),
-      getBilling: (value) => handle.getBilling(value)
     };
     return handle;
   }
@@ -1498,8 +1381,6 @@ export class SatSubscriptionProvider {
   /** 当前 owner 的 settings/admin service；未 bind 时返回 null。 */
   adminService(): SatSubscriptionAdminService | null { return this.currentAdmin; }
 
-  /** 当前 owner 的 SPI 运行时；未 bind 时返回 null。 */
-  spiRuntime(): SatSubscriptionSpiRuntime | null { return this.currentHandle?.spiRuntime() ?? null; }
 }
 
 export function createSatSubscriptionProvider(cfg: SatSubscriptionProviderConfig): SatSubscriptionProvider {

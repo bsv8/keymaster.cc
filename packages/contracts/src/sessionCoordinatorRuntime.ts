@@ -23,7 +23,7 @@ import type {
   MsFileStreamSeedProgramSnapshot, MsFileStreamSeedReadResult,
 } from "./msfile.js";
 import type { CoordinatorMsFileStateEvent } from "./sessionCoordinator.js";
-import type { CoordinatorSatOperation, SatSubscriptionSettingsSnapshot, SatBillingPage, SatSpiInformation, SatTopUpPreview, SatTopUpResult, SatCollectResult } from "./satSubscription.js";
+import type { CoordinatorSatOperation, SatSubscriptionSettingsSnapshot } from "./satSubscription.js";
 import type { P2pkhBroadcastResult, P2pkhUtxoSnapshotResult, P2pkhTransferPreviewPayload, P2pkhTransferResultPayload } from "./bsvP2pkhProviders.js";
 import { projectP2pkhPaymentLookupResult, type P2pkhPaymentLookupResult } from "./p2pkhPaymentLookup.js";
 import type { P2pkhProtocolCommandResult } from "./protocolSpendRpc.js";
@@ -75,13 +75,11 @@ export type CoordinatorMsFileCollectorResultFor<C extends CoordinatorMsFileContr
 export type CoordinatorMsFileControlResult = MsFileServiceStatus | CoordinatorMsFileControlResultFor<CoordinatorMsFileControl> | undefined;
 export type CoordinatorMsFileDataResultFor<D extends CoordinatorMsFileData> = D extends { type: "stat" } ? MsFileStatResult : D extends { type: "read-seed" | "read-block" } ? MsFileReadResult : never;
 export type CoordinatorMsFileDataResult = CoordinatorMsFileDataResultFor<CoordinatorMsFileData> | undefined;
-export type CoordinatorSatPublishResult = { requestIdHex: string; chargedAmount: string };
-export type CoordinatorSatRefreshSubscriptionsResult = { channels: string[]; chargedAmount: string };
+export type CoordinatorSatPublishResult = { requestIdHex: string };
+export type CoordinatorSatRefreshSubscriptionsResult = { channels: string[] };
 export type CoordinatorSatOperationResultFor<O extends CoordinatorSatOperation> =
   O extends { type: "admin.getSettings" } ? SatSubscriptionSettingsSnapshot : O extends { type: "admin.refreshSubscriptions" } ? CoordinatorSatRefreshSubscriptionsResult :
-  O extends { type: "admin.getBilling" } ? SatBillingPage : O extends { type: "service.publish" } ? CoordinatorSatPublishResult :
-  O extends { type: "spi.getInformation" } ? SatSpiInformation : O extends { type: "spi.prepareTopUp" } ? SatTopUpPreview :
-  O extends { type: "spi.submitTopUp" } ? SatTopUpResult : O extends { type: "spi.collectNew" | "spi.retryCollect" } ? SatCollectResult : null;
+  O extends { type: "service.publish" } ? CoordinatorSatPublishResult : null;
 export type CoordinatorSatOperationResult = CoordinatorSatOperationResultFor<CoordinatorSatOperation>;
 export type CoordinatorChannelOperationResultFor<O extends CoordinatorChannelOperation> =
   O extends { type: "publish" | "hash-request-publish" | "private-publish" } ? ChannelPublishResult :
@@ -265,21 +263,13 @@ function msStatSource(value: unknown): unknown {
 }
 const satSupplier = (value: unknown) => fields(value, "supplierId name supplierPublicKeyHex enabled", { multiaddrs: copy });
 const satOwner = (value: unknown) => fields(value, "ownerPublicKeyHex defaultPublishSupplierId", { receiveSupplierIds: copy });
-const satSupplierView = (value: unknown) => fields(value, "supplierId name supplierPublicKeyHex connectionState inboxChannel lastChargedAmount lastErrorCode", { desiredChannels: copy, observedChannels: copy });
+const satSupplierView = (value: unknown) => fields(value, "supplierId name supplierPublicKeyHex connectionState inboxChannel lastErrorCode", { desiredChannels: copy, observedChannels: copy });
 const satSettings = (value: unknown) => fields(value, "ownerPublicKeyHex supplierGeneration", { suppliers: each(satSupplier), ownerSettings: satOwner, supplierViews: each(satSupplierView) });
-const satBilling = (value: unknown) => fields(value, "supplierId currency network nextCursor", { records: each(value => fields(value, "supplierId chargeId occurredAtMs action channel sourceRequestIdHex chargedAmount")) });
-const satInformation = (value: unknown) => fields(value, "supplierId ownerPublicKeyHex projectType observedAtMs", { projectInfoCbor: copy, currencies: each(value => fields(value, "currency network paymentAddress balance")) });
-const satCollect = (value: unknown) => fields(value, "requestIdHex ownerPublicKeyHex ownerGeneration supplierGeneration supplierId currency network amount paymentAddress recoveryBlocked state errorCode", { requestWire: copy });
 function satResult(operation: CoordinatorSatOperation, value: unknown): unknown {
   switch (operation.type) {
     case "admin.getSettings": return satSettings(value);
-    case "admin.refreshSubscriptions": return fields(value, "chargedAmount", { channels: copy });
-    case "admin.getBilling": return satBilling(value);
-    case "service.publish": return fields(value, "requestIdHex chargedAmount");
-    case "spi.getInformation": return satInformation(value);
-    case "spi.prepareTopUp": return fields(value, "supplierId paymentAddress network amountSatoshis", { p2pkhPreview: copy });
-    case "spi.submitTopUp": return fields(value, "status txid");
-    case "spi.collectNew": case "spi.retryCollect": return satCollect(value);
+    case "admin.refreshSubscriptions": return fields(value, "", { channels: copy });
+    case "service.publish": return fields(value, "requestIdHex");
     default: return null;
   }
 }
@@ -382,7 +372,7 @@ function topicEvent(value: unknown): CoordinatorTopicEvent {
     case "asset.data-changed": payload = fields(source, "providerId publicKeyHex assetDataRevision", { kinds: copy, utxoSeqs: value => fields(value, "main test") }); break;
     case "storage.state": payload = fields(source, "storageRevision status walletGeneration", { authorityRecovery: recovery, summary: storageSummary, activity: value => fields(value, "reads writes") }); break;
     case "msfile.state": payload = fields(source, `msfileRevision status supplierGeneration sellerRuntimeStatus ${concurrencyFields}`, { globalSettings: price, sellerSettings, pendingApprovals: each(pendingApproval) }); break;
-    case "sat.events": payload = fields(source, "satRevision", { event: value => fields(value, "type", { event: value => fields(value, "deliveryId ingressSupplierId channel requestIdHex chargedAmount receivedAtMs", { contentJson: copy }) }) }); break;
+    case "sat.events": payload = fields(source, "satRevision", { event: value => fields(value, "type", { event: value => fields(value, "deliveryId ingressSupplierId channel requestIdHex receivedAtMs", { contentJson: copy }) }) }); break;
     case "channel.events": payload = fields(source, "channelRevision", { publicMessage: channelMessage, privateMessage: privateChannelMessage, subscriptionStatus, subscriptionStatuses: each(subscriptionStatus) }); break;
     case "chain.height": payload = fields(source, "chainHeightRevision", { chainHeight: value => fields(value, "height blockHash network available updatedAtMs revision") }); break;
     case "chain.fees": payload = fields(source, "chainFeeRevision", { chainFees: value => fields(value, "", { main: feeSnapshot, test: feeSnapshot }) }); break;

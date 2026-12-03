@@ -26,7 +26,6 @@ import { SAT_SUBSCRIPTION_RESOURCE_LIMITS } from "@keymaster/contracts";
 import { createVaultWorkerRuntime } from "@keymaster/plugin-vault/worker";
 import { createStorageWorkerPlugin } from "@keymaster/platform-storage/worker";
 import { createSatSubscriptionWorkerPlugin, createSatWorkerLifecycle, type SatWorkerRuntimeState } from "@keymaster/plugin-sat-subscription/worker";
-import type { SatP2pkhService } from "@keymaster/plugin-sat-subscription";
 import { createMsfileWorkerPlugin, createMsFileWorkerLifecycle, productArbitrationServices } from "@keymaster/plugin-msfile/worker";
 import { createP2pkhWorkerRuntime, createP2pkhWorkerOperations } from "@keymaster/plugin-p2pkh/worker";
 import { createWocWorkerRuntime } from "@keymaster/plugin-woc/worker";
@@ -1103,16 +1102,8 @@ const satWorkerLifecycle = createSatWorkerLifecycle({
   session: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.sessionEpoch }),
   transport: () => satSubscriptionTransport, network: satDefaultNetwork,
   devSupplierJson: () => devServicesEnabled ? import.meta.env.VITE_KEYMASTER_DEV_SAT_SUPPLIER : undefined,
-  getP2pkh: () => testDomainUnitReadiness ? ensureSatP2pkhService() : null,
   incoming: event => channelWorkerRuntime.handleIncomingChannelPublish(event),
   onConnectionChanged: () => emitSatState({ type: "connection-changed" }),
-  async deriveAddress(owner, network, epoch) {
-    const result = await withCoordinatorFinalIoLease("write", undefined,
-      () => { vaultWorkerKeys.assertActiveWalletIdentity(owner, epoch); return vaultWorkerKeys.executeActiveWalletCrypto({ type: "deriveP2pkhAddress", network }); },
-      { auditOperation: "sat.address.derive" });
-    if (result.type !== "deriveP2pkhAddress") throw new Error("Failed to derive the owner payment address");
-    return result.address;
-  },
   releaseRelated: releaseSatRelatedResources,
 });
 let satRevision = 0;
@@ -2249,15 +2240,6 @@ const p2pkhWorkerRuntime = createP2pkhWorkerRuntime({
   },
 });
 const workerTransferRuntime = p2pkhWorkerRuntime.transfer;
-const ensureSatP2pkhService: () => Promise<SatP2pkhService> = async () => {
-  const service = await workerTransferRuntime.ensure();
-  const identity = workerTransferRuntime.identityFor(service);
-  return {
-    identity,
-    prepareTransfer(input) { return service.prepareTransfer(input); },
-    submitTransfer(preview) { return service.submitTransfer(preview as Parameters<typeof service.submitTransfer>[0]); },
-  };
-};
 
 /**
  * 快照 store 的 WoC 数据源包装。
@@ -3499,7 +3481,6 @@ const coordinatorRuntimePlugins = [
   createSatSubscriptionWorkerPlugin({
     bridge: { get available() { return satNetwork.windowP2pExecutorLease?.transportReady === true; }, request: satNetwork.requestWindowP2pExecutorOperation },
     bindBridge: satWorkerLifecycle.bindBridge,
-    bindP2pkh: satWorkerLifecycle.bindP2pkh,
     async start(instanceId, storage, assertActive) {
       const runtime = await ensureSatRuntime(instanceId, storage, assertActive);
       let cleanup: Promise<void> | undefined;
@@ -3511,7 +3492,7 @@ const coordinatorRuntimePlugins = [
         }
       };
       return {
-        admin: runtime.admin, spi: runtime.spi, revoke,
+        admin: runtime.admin, revoke,
         async dispose() { revoke(); await cleanup; },
       };
     },
@@ -3842,7 +3823,6 @@ export function coordinatorTestingPorts(): CoordinatorTestingPorts {
     get ensureCoordinatorAuthorityClaim() { return ensureCoordinatorAuthorityClaim; },
     get ensureCoordinatorTasksRegistered() { return ensureCoordinatorTasksRegistered; },
     get ensureCoordinatorUpgradeSession() { return ensureCoordinatorUpgradeSession; },
-    get ensureSatP2pkhService() { return ensureSatP2pkhService; },
     get ensureSatRuntime() { return ensureSatRuntime; },
     get ensureStorageRuntime() { return ensureStorageRuntime; },
     get executeTask() { return executeTask; },
@@ -3988,7 +3968,6 @@ export interface CoordinatorTestingPorts {
   ensureCoordinatorAuthorityClaim: typeof ensureCoordinatorAuthorityClaim;
   ensureCoordinatorTasksRegistered: typeof ensureCoordinatorTasksRegistered;
   ensureCoordinatorUpgradeSession: typeof ensureCoordinatorUpgradeSession;
-  ensureSatP2pkhService: typeof ensureSatP2pkhService;
   ensureSatRuntime: typeof ensureSatRuntime;
   ensureStorageRuntime: typeof ensureStorageRuntime;
   executeTask: typeof executeTask;

@@ -4,51 +4,20 @@
 // “已观察到”的结果；desired 与 observed 永远分开，避免把本地意图误当远端真值。
 
 import type {
-  SatCollectResult,
   SatErrorCode,
   SatOwnerSupplierSettingsV1,
-  SatSpiInformation,
   SatSubscriptionState,
   SatSupplierConfigV1,
   SatSupplierRuntimeView
 } from "@keymaster/contracts";
 
-const MAX_AUDIT_ENTRIES = 256;
 const MAX_DEDUP_ENTRIES = 2048;
 const MAX_ACK_SUPPLIERS_PER_MESSAGE = 16;
-const MAX_STATE_WIRE_BYTES = 1024 * 1024;
-const MAX_UINT64 = 0xffffffffffffffffn;
 
 function nextSupplierGeneration(current: number): number {
   const next = current + 1;
   if (!Number.isSafeInteger(next)) throw new Error("supplierGeneration exhausted");
   return next;
-}
-
-function assertBoundedWire(value: Uint8Array, field: string): void {
-  if (value.byteLength > MAX_STATE_WIRE_BYTES) throw new Error(`${field} exceeds the local limit`);
-}
-
-/** SSP 扣费或未知结果的有界审计记录。 */
-export interface SatFeeAuditEntry {
-  /** 本地递增审计编号。 */
-  auditId: string;
-  /** 动作类型。 */
-  action: "publish" | "subscribe" | "unsubscribe" | "subscriptions" | "ack";
-  /** 本地供应商编号。 */
-  supplierId: string;
-  /** SSP 精确 channel；ACK 也记录实际 channel。 */
-  channel: string;
-  /** SSP request id 的小写 hex。 */
-  requestIdHex: string;
-  /** 供应商返回的精确扣费字符串。 */
-  chargedAmount: string;
-  /** 结果分类。 */
-  result: "ok" | "error" | "unknown_result";
-  /** 稳定错误码。 */
-  errorCode?: SatErrorCode;
-  /** 创建时间。 */
-  createdAtMs: number;
 }
 
 /** Channel 去重关系；只保存密文摘要，不保存 App 明文或完整密文。 */
@@ -119,14 +88,8 @@ export interface SatSubscriptionStateSnapshot {
   ownerSettings: SatOwnerSupplierSettingsV1 | null;
   /** owner 的订阅状态。 */
   subscriptions: SatSubscriptionRecord[];
-  /** 有界扣费审计。 */
-  feeAudit: SatFeeAuditEntry[];
   /** 有界 Channel 去重关系。 */
   channelDedup: SatChannelDedupEntry[];
-  /** 有界 SPI 信息缓存。 */
-  spiInformation: SatSpiInformation[];
-  /** Collect 终态摘要。 */
-  collectResults: SatCollectResult[];
 }
 
 /** 允许状态存储接入 owner setting 文件 Repository；纯测试可省略。 */
@@ -148,15 +111,9 @@ export interface SatSubscriptionStateStore {
   setDesiredSubscription(input: { supplierId: string; channel: string; state: SatSubscriptionState; errorCode?: SatErrorCode | null }): Promise<void>;
   setObservedSubscription(input: { supplierId: string; channel: string; state: SatSubscriptionState; source: "action" | "refresh"; errorCode?: SatErrorCode | null; observedAtMs?: number }): Promise<void>;
   listSubscriptions(supplierId?: string): SatSubscriptionRecord[];
-  recordFee(input: Omit<SatFeeAuditEntry, "auditId" | "createdAtMs"> & { createdAtMs?: number }): Promise<void>;
-  listFeeAudit(limit?: number): SatFeeAuditEntry[];
   rememberChannel(input: Omit<SatChannelDedupEntry, "firstPersistedAtMs" | "ackState"> & { firstPersistedAtMs?: number }): Promise<"new" | "duplicate" | "conflict">;
   updateChannelAck(input: { dedupKey: string; supplierId?: string; state: SatChannelDedupEntry["ackState"]; errorCode?: SatErrorCode }): Promise<void>;
   getChannel(dedupKey: string): SatChannelDedupEntry | undefined;
-  putSpiInformation(value: SatSpiInformation): Promise<void>;
-  getSpiInformation(supplierId: string): SatSpiInformation | undefined;
-  putCollectResult(value: SatCollectResult): Promise<void>;
-  getCollectResult(requestIdHex: string): SatCollectResult | undefined;
   supplierViews(): SatSupplierRuntimeView[];
 }
 
@@ -198,10 +155,6 @@ function applyStatePolicies(input: SatSubscriptionStateSnapshot, ownerPublicKeyH
     if (uniqueSubscriptions.has(key)) throw new Error("subscription collection contains duplicate channels");
     uniqueSubscriptions.set(key, item);
   }
-  const feeAudit = input.feeAudit.slice(-MAX_AUDIT_ENTRIES).map((item) => {
-    if (item.action === "subscriptions" && item.channel !== "") throw new Error("subscriptions audit channel must be empty");
-    return { ...item };
-  });
   const channelDedup = input.channelDedup.slice(-MAX_DEDUP_ENTRIES).map((item) => {
     const rawAckBySupplier = item.ackBySupplier ?? [{ supplierId: item.ingressSupplierId, state: item.ackState, errorCode: item.ackErrorCode, updatedAtMs: item.firstPersistedAtMs }];
     if (rawAckBySupplier.length === 0 || rawAckBySupplier.length > MAX_ACK_SUPPLIERS_PER_MESSAGE) throw new Error("channel dedup ACK supplier capacity exceeded");
@@ -216,56 +169,13 @@ function applyStatePolicies(input: SatSubscriptionStateSnapshot, ownerPublicKeyH
     if (channelKeys.has(item.dedupKey)) throw new Error("channel dedup collection contains duplicate keys");
     channelKeys.add(item.dedupKey);
   }
-  const spiInformation = input.spiInformation.slice(-64).map((item) => {
-    if (item.ownerPublicKeyHex !== ownerPublicKeyHex || !supplierIds.has(item.supplierId)) throw new Error("SPI information owner or supplier is unavailable");
-    assertBoundedWire(item.projectInfoCbor, "SPI projectInfoCbor");
-    for (const currency of item.currencies) {
-      if (currency.balance < 0n || currency.balance > MAX_UINT64) throw new Error("SPI currency balance is out of range");
-    }
-    return { ...item, currencies: item.currencies.map((currency) => ({ ...currency })), projectInfoCbor: item.projectInfoCbor.slice() };
-  });
-  const spiSupplierIds = new Set<string>();
-  for (const item of spiInformation) {
-    if (spiSupplierIds.has(item.supplierId)) throw new Error("SPI information contains duplicate suppliers");
-    spiSupplierIds.add(item.supplierId);
-  }
-  const collectResults = input.collectResults.slice(-64).map((item) => {
-    if (item.ownerPublicKeyHex !== undefined && item.ownerPublicKeyHex !== ownerPublicKeyHex) throw new Error("Collect owner does not match active owner");
-    if (item.amount <= 0n || item.amount > MAX_UINT64) throw new Error("Collect amount is out of range");
-    if (item.requestWire !== undefined && item.requestWire.byteLength === 0) throw new Error("Collect request wire is unavailable");
-    if (item.requestWire) assertBoundedWire(item.requestWire, "Collect request wire");
-    const unresolved = item.state === "pending" || item.state === "unknown_result";
-    const hasRecoveryFields = item.ownerPublicKeyHex !== undefined
-      && item.ownerGeneration !== undefined
-      && item.supplierGeneration !== undefined
-      && item.requestWire !== undefined;
-    // 不完整的运行态恢复字段只能封存为 unknown_result；不能用当前会话值
-    // 补齐，否则可能把未知扣费请求发给错误的 owner。
-    const recoveryBlocked = unresolved && (!hasRecoveryFields || item.recoveryBlocked === true);
-    return {
-      ...item,
-      ...(item.ownerPublicKeyHex ? { ownerPublicKeyHex: item.ownerPublicKeyHex } : {}),
-      ...(item.ownerGeneration === undefined ? {} : { ownerGeneration: item.ownerGeneration }),
-      ...(item.supplierGeneration === undefined ? {} : { supplierGeneration: item.supplierGeneration }),
-      ...(item.requestWire ? { requestWire: item.requestWire.slice() } : {}),
-      ...(recoveryBlocked ? { state: "unknown_result" as const, recoveryBlocked: true, errorCode: "unknown_result" as const } : {})
-    };
-  });
-  const collectRequestIds = new Set<string>();
-  for (const item of collectResults) {
-    if (collectRequestIds.has(item.requestIdHex)) throw new Error("Collect results contain duplicate request ids");
-    collectRequestIds.add(item.requestIdHex);
-  }
   return {
     ownerPublicKeyHex,
     supplierGeneration,
     suppliers,
     ownerSettings,
     subscriptions: [...uniqueSubscriptions.values()],
-    feeAudit,
     channelDedup,
-    spiInformation,
-    collectResults
   };
 }
 
@@ -281,10 +191,7 @@ export function createSatSubscriptionState(input: {
     suppliers: input.initial?.suppliers ?? [],
     ownerSettings: input.initial?.ownerSettings ?? null,
     subscriptions: input.initial?.subscriptions ?? [],
-    feeAudit: input.initial?.feeAudit ?? [],
     channelDedup: input.initial?.channelDedup ?? [],
-    spiInformation: input.initial?.spiInformation ?? [],
-    collectResults: input.initial?.collectResults ?? []
   }, input.ownerPublicKeyHex);
 
   let mutationTail: Promise<void> = Promise.resolve();
@@ -330,7 +237,6 @@ export function createSatSubscriptionState(input: {
     deleteSupplier: async (supplierId) => mutate(state => {
       state.suppliers = state.suppliers.filter((item) => item.supplierId !== supplierId);
       state.subscriptions = state.subscriptions.filter((item) => item.supplierId !== supplierId);
-      state.spiInformation = state.spiInformation.filter((item) => item.supplierId !== supplierId);
       state.supplierGeneration = nextSupplierGeneration(state.supplierGeneration);
       if (state.ownerSettings) {
         state.ownerSettings = {
@@ -367,11 +273,6 @@ export function createSatSubscriptionState(input: {
       }
     }),
     listSubscriptions: (supplierId) => state.subscriptions.filter((item) => supplierId === undefined || item.supplierId === supplierId).map((item) => ({ ...item })),
-    recordFee: async (value) => mutate(state => {
-      state.feeAudit.push({ ...value, auditId: `fee-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, createdAtMs: value.createdAtMs ?? Date.now() });
-      state.feeAudit = state.feeAudit.slice(-MAX_AUDIT_ENTRIES);
-    }),
-    listFeeAudit: (limit = MAX_AUDIT_ENTRIES) => state.feeAudit.slice(-Math.max(0, Math.min(MAX_AUDIT_ENTRIES, limit))).map((item) => ({ ...item })),
     rememberChannel: (value) => mutate(state => {
       const existing = state.channelDedup.find((item) => item.dedupKey === value.dedupKey);
       if (existing) {
@@ -432,25 +333,8 @@ export function createSatSubscriptionState(input: {
       const item = state.channelDedup.find((value) => value.dedupKey === dedupKey);
       return item ? clone(item) : undefined;
     },
-    putSpiInformation: async (value) => mutate(state => {
-      const index = state.spiInformation.findIndex((item) => item.supplierId === value.supplierId);
-      if (index < 0) state.spiInformation.push(clone(value)); else state.spiInformation[index] = clone(value);
-    }),
-    getSpiInformation: (supplierId) => {
-      const item = state.spiInformation.find((value) => value.supplierId === supplierId);
-      return item ? clone(item) : undefined;
-    },
-    putCollectResult: async (value) => mutate(state => {
-      const index = state.collectResults.findIndex((item) => item.requestIdHex === value.requestIdHex);
-      if (index < 0) state.collectResults.push(clone(value)); else state.collectResults[index] = clone(value);
-    }),
-    getCollectResult: (requestIdHex) => {
-      const item = state.collectResults.find((value) => value.requestIdHex === requestIdHex);
-      return item ? clone(item) : undefined;
-    },
     supplierViews: () => state.suppliers.map((supplier) => {
       const records = state.subscriptions.filter((item) => item.supplierId === supplier.supplierId);
-      const info = state.spiInformation.find((item) => item.supplierId === supplier.supplierId);
       return {
         supplierId: supplier.supplierId,
         name: supplier.name,
@@ -459,8 +343,7 @@ export function createSatSubscriptionState(input: {
         inboxChannel: input.ownerPublicKeyHex ? `bsv8.inbox.${input.ownerPublicKeyHex}` : null,
         desiredChannels: records.filter((item) => item.desired === "subscribed" || item.desired === "subscribing").map((item) => item.channel),
         observedChannels: records.filter((item) => item.observed === "subscribed").map((item) => item.channel),
-        lastChargedAmount: lastMatching(state.feeAudit, (item) => item.supplierId === supplier.supplierId)?.chargedAmount ?? null,
-        lastErrorCode: lastMatching(state.feeAudit, (item) => item.supplierId === supplier.supplierId && item.errorCode !== undefined)?.errorCode ?? null
+        lastErrorCode: lastMatching(records, item => item.errorCode != null)?.errorCode ?? null,
       } satisfies SatSupplierRuntimeView;
     })
   };

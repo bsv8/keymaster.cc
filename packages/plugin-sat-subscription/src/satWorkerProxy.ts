@@ -16,15 +16,9 @@ import type {
   SatIncomingPublish,
   SatIncomingPublishHandler,
   SatOwnerSupplierSettingsV1,
-  SatBillingPage,
   SatSubscriptionAdminService,
   SatSubscriptionSettingsSnapshot,
-  SatSubscriptionSpiService,
-  SatSpiInformation,
   SatSupplierConfigV1,
-  SatTopUpPreview,
-  SatTopUpResult,
-  SatCollectResult,
   SatCoordinatorControl
 } from "@keymaster/contracts";
 
@@ -72,7 +66,6 @@ export function subscribeSatIncoming(
         channel: incoming.channel,
         requestIdHex: incoming.requestIdHex,
         contentJson: incoming.contentJson.slice(),
-        chargedAmount: incoming.chargedAmount,
         receivedAtMs: incoming.receivedAtMs
       }))
       .catch(() => undefined); // 页面诊断消费者不能打断 Coordinator。
@@ -326,17 +319,5 @@ export function createSatWorkerAdminService(coordinator: SatCoordinatorControl):
     deleteSupplier: (supplierId: string) => callSat<void>(coordinator, { type: "admin.deleteSupplier", supplierId }, "Sat supplier delete"),
     setOwnerSettings: (settings: SatOwnerSupplierSettingsV1) => callSat<void>(coordinator, { type: "admin.setOwnerSettings", settings }, "Sat owner settings"),
     refreshSubscriptions: (input) => callSat(coordinator, { type: "admin.refreshSubscriptions", input }, "Sat subscription refresh"),
-    getBilling: (input) => callSat<SatBillingPage>(coordinator, { type: "admin.getBilling", input }, "Sat billing query")
-  };
-}
-
-/** 页面 SPI facade；BigInt/Uint8Array 由 structured clone 原样传输。 */
-export function createSatWorkerSpiService(coordinator: SatCoordinatorControl): SatSubscriptionSpiService {
-  return {
-    getInformation: (input) => callSat<SatSpiInformation>(coordinator, { type: "spi.getInformation", input }, "SPI Information"),
-    prepareTopUp: (input) => callSat<SatTopUpPreview>(coordinator, { type: "spi.prepareTopUp", input }, "SPI top-up preview"),
-    submitTopUp: (preview) => callSat<SatTopUpResult>(coordinator, { type: "spi.submitTopUp", preview }, "SPI top-up submit"),
-    collectNew: (input) => callSat<SatCollectResult>(coordinator, { type: "spi.collectNew", input }, "SPI Collect"),
-    retryCollect: (input) => callSat<SatCollectResult>(coordinator, { type: "spi.retryCollect", input }, "SPI Collect retry")
   };
 }
