@@ -226,6 +226,10 @@ textarea.msfile-settings__control {
   gap: 8px;
 }
 
+.msfile-settings__arbitration-service code {
+  overflow-wrap: anywhere;
+}
+
 .msfile-settings__status,
 .msfile-settings__badge {
   display: inline-flex;

@@ -18,7 +18,7 @@ import type {
   MsFileCollectorConfig,
   MsFileCollectorStatus,
   MsFileSettingsSnapshot, MsFileBitfsBuyerSettings, MsFileReadConcurrencySettings, MsFileBitfsDemandSnapshot,
-  MsFileArbitrationTask, MsFileDemandMonitorSnapshot, MsFileBitfsTaskSnapshot, MsFileBitfsFundingPoolSnapshot,
+  MsFileArbitrationFeeInfo, MsFileArbitrationTask, MsFileDemandMonitorSnapshot, MsFileBitfsTaskSnapshot, MsFileBitfsFundingPoolSnapshot,
   MsFileSupplierProbeResult, MsFileAppAuthorizationView, MsFileServiceStatus, MsFileStatResult, MsFileReadResult,
   MsFileStreamSeedProgramSnapshot, MsFileStreamSeedReadResult,
 } from "./msfile.js";
@@ -62,6 +62,7 @@ export type CoordinatorMsFileControlResultFor<C extends CoordinatorMsFileControl
   C extends { type: "streamseed.control.sign" } ? ArrayBuffer :
   C extends { type: "settings.readConcurrency.get" } ? MsFileReadConcurrencySettings :
   C extends { type: "bitfs.demand.publish" | "bitfs.demand.snapshot" } ? MsFileBitfsDemandSnapshot :
+  C extends { type: "bitfs.arbitration.test" } ? MsFileArbitrationFeeInfo :
   C extends { type: "bitfs.arbitration.list" } ? MsFileArbitrationTask[] : C extends { type: "bitfs.demands.monitor" } ? MsFileDemandMonitorSnapshot :
   C extends { type: "bitfs.purchase.tasks.list" } ? MsFileBitfsTaskSnapshot[] : C extends { type: "bitfs.funding.pools.list" } ? MsFileBitfsFundingPoolSnapshot[] :
   C extends { type: "supplier.probe" } ? MsFileSupplierProbeResult : C extends { type: "app-authorizations.list" } ? MsFileAppAuthorizationView[] :
@@ -244,6 +245,7 @@ function msControlResult(control: CoordinatorMsFileControl, value: unknown): unk
     case "streamseed.node.stored": return null;
     case "bitfs.demand.publish": case "bitfs.demand.snapshot": return demand(value);
     case "bitfs.buyer.wallet": return value;
+    case "bitfs.arbitration.test": return fields(value, "unit baseSat perItemSat retentionSeconds");
     case "bitfs.arbitration.list": return (value as unknown[]).map(arbitrationTask);
     case "bitfs.demands.monitor": return demandMonitor(value);
     case "bitfs.funding.pools.list": return (value as unknown[]).map(fundingPool);

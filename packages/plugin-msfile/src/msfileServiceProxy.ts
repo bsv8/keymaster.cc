@@ -169,8 +169,8 @@ export class MsFileServiceProxy implements MsFileService {
     this.#statCache.clear();
   }
 
-  #control<T>(control: CoordinatorMsFileControl): Promise<T> {
-    return this.#coordinator.msfileControl(control).then((result) => unwrap<T>(result));
+  #control<T>(control: CoordinatorMsFileControl, signal?: AbortSignal): Promise<T> {
+    return this.#coordinator.msfileControl(control, signal).then((result) => unwrap<T>(result));
   }
 
   /**
@@ -231,6 +231,10 @@ export class MsFileServiceProxy implements MsFileService {
     const grantId = await this.#grantFor(ctx);
     if (signal?.aborted) throw new MsFileServiceError("msfile_unavailable");
     return this.#coordinator.msfileData(build(grantId), transfer, signal).then((result) => unwrap<T>(result));
+  }
+
+  testArbitrationService({ publicKeyHex, address }: Pick<import("@keymaster/contracts").MsFileArbitrationService, "publicKeyHex" | "address">, signal?: AbortSignal): Promise<import("@keymaster/contracts").MsFileArbitrationFeeInfo> {
+    return this.#control({ type: "bitfs.arbitration.test", publicKeyHex, address }, signal);
   }
 
   listBitfsArbitrations(): Promise<import("@keymaster/contracts").MsFileArbitrationTask[]> { return this.#control({ type: "bitfs.arbitration.list" }); }

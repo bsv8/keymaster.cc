@@ -2481,6 +2481,13 @@ async function executeMsfileControlNow(
       }
       break;
     }
+    case "bitfs.arbitration.test": {
+      const { arbitrationServices } = await service.getSettingsSnapshot();
+      const endpoint = arbitrationServices.find(item => item.publicKeyHex === control.publicKeyHex && item.address === control.address);
+      if (!endpoint) throw new Error("当前钱包未配置此仲裁服务");
+      value = await deps.executor({ type: "lane", laneId: "msfile", operation: { type: "bitfs-arbitration-info", endpoint } }, signal);
+      break;
+    }
     case "bitfs.arbitration.list": {
       value = await (await arbitrationWorkflow(service)).list(); break;
     }

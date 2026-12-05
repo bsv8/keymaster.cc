@@ -804,6 +804,13 @@ export interface MsFileArbitrationService {
   address: string;
 }
 
+export interface MsFileArbitrationFeeInfo {
+  unit: "content-item";
+  baseSat: number;
+  perItemSat: number;
+  retentionSeconds: number;
+}
+
 export interface MsFileSettingsSnapshot {
   arbitrationServices: MsFileArbitrationService[];
   /** 当前网络的缺省价格；未注入钱包网络的独立测试服务可省略。 */
@@ -953,6 +960,7 @@ export interface MsFileConnectGateway {
 /* ============== Service ============== */
 
 export interface MsFileService {
+  testArbitrationService?(endpoint: Pick<MsFileArbitrationService, "publicKeyHex" | "address">, signal?: AbortSignal): Promise<MsFileArbitrationFeeInfo>;
   listBitfsArbitrations?(): Promise<MsFileArbitrationTask[]>;
   operateBitfsArbitration?(sessionId: string, action: "submit" | "retrieve" | "check"): Promise<void>;
   status(): MsFileServiceStatus;

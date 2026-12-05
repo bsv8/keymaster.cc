@@ -261,6 +261,7 @@ export type CoordinatorMsFileControl =
   | { type: "bitfs.demands.monitor" }
   | { type: "bitfs.purchase.reconcile"; seedHashHex: string; sessionId: string }
   /** 只读历史仲裁进度；不自动续跑。 */
+  | { type: "bitfs.arbitration.test"; publicKeyHex: string; address: string }
   | { type: "bitfs.arbitration.list" }
   /** 用户显式申请、取回或查询结算。 */
   | { type: "bitfs.arbitration.operate"; sessionId: string; action: "submit" | "retrieve" | "check" }

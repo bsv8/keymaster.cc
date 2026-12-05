@@ -1,5 +1,6 @@
 // 仲裁网络客户端。只复用 Window executor 的 Host；不创建第二个 Host。
 // exact Kind 8/10 由调用方在发送前持久化，发送失败后只能重放同一请求。
+import type { MsFileArbitrationFeeInfo } from "@keymaster/contracts";
 import { decode, encode } from "cborg";
 import { MAX_WIRE_FRAME_BYTES, parse, parseAs } from "bitfs-protocol";
 import { readUvarintFrames, writeUvarintFrame } from "bitcoin-libp2p/stream";
@@ -13,13 +14,7 @@ export interface BitfsArbitrationEndpoint {
   address: string;
 }
 
-export interface BitfsArbitrationInfo {
-  /** 计费单位固定为内容条目，Seed、尾块、完整块均计一个。 */
-  unit: "content-item";
-  baseSat: number;
-  perItemSat: number;
-  retentionSeconds: number;
-}
+export type BitfsArbitrationInfo = MsFileArbitrationFeeInfo;
 
 export interface BitfsArbitrationTransport {
   info?(input: { endpoint: BitfsArbitrationEndpoint; signal?: AbortSignal }): Promise<BitfsArbitrationInfo>;

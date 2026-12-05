@@ -5,13 +5,15 @@ import { useMsFileResources } from "./MsFileResourceContext.js";
 // 页面只在 Vault unlocked 时通过设置菜单进入。
 // 所有读写都通过 `msfile.service`；本组件不接触 platform K-V repository。
 
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   MsFileAppAuthorizationView,
   MsFileBitfsBuyerSettings,
   MsFileCollectorConfig,
   MsFileCollectorStatus,
   MsFilePendingApprovalView,
+  MsFileArbitrationFeeInfo,
+  MsFileArbitrationService,
   MsFileReadConcurrencySettings,
   MsFileSatoshiAmount,
   MsFileSellerRuntimeStatus,
@@ -114,6 +116,57 @@ export function MsFileSettings() {
       )}
     </div>
   );
+}
+
+function ArbitrationServiceRow({ endpoint, service }: { endpoint: MsFileArbitrationService; service: MsFileService }) {
+  const { t } = usePluginI18n();
+  const request = useRef<AbortController>();
+  const [info, setInfo] = useState<MsFileArbitrationFeeInfo>();
+  const [error, setError] = useState("");
+  const [testing, setTesting] = useState(false);
+
+  useEffect(() => {
+    setTesting(false);
+    setInfo(undefined);
+    setError("");
+    return () => {
+      request.current?.abort();
+      request.current = undefined;
+    };
+  }, [service]);
+
+  async function test() {
+    if (request.current || !service.testArbitrationService) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setTesting(true);
+    setInfo(undefined);
+    setError("");
+    try {
+      const result = await service.testArbitrationService(endpoint, controller.signal);
+      if (!controller.signal.aborted) setInfo(result);
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (request.current === controller) {
+        request.current = undefined;
+        setTesting(false);
+      }
+    }
+  }
+
+  return <div className="msfile-settings__arbitration-service">
+    <div className="msfile-settings__section-actions">
+      <strong>{endpoint.name}</strong>
+      <Button variant="secondary" size="sm" type="button" disabled={testing || !service.testArbitrationService} onClick={() => void test()}>
+        {t(testing ? "msfile.settings.arbitration.testing" : "msfile.settings.arbitration.test")}
+      </Button>
+    </div>
+    <p><code>{endpoint.publicKeyHex}</code></p>
+    <p><code>{endpoint.address}</code></p>
+    {info && <p role="status">{t("msfile.settings.arbitration.success", { base: info.baseSat, perItem: info.perItemSat })}</p>}
+    {error && <p role="alert">{t("msfile.settings.arbitration.failure", { error })}</p>}
+  </div>;
 }
 
 function MsFileSettingsInner({ service }: { service: MsFileService }) {
@@ -788,9 +841,9 @@ function MsFileSettingsInner({ service }: { service: MsFileService }) {
           </div>
           <div className="msfile-settings__field is-wide">
             <strong>固定仲裁服务（不可删除或修改）</strong>
-            {(snapshot?.arbitrationServices ?? []).map(service => <div key={service.address}>
-              <p>{service.name}</p><p><code>{service.publicKeyHex}</code></p><p><code>{service.address}</code></p>
-            </div>)}
+            {(snapshot?.arbitrationServices ?? []).map(endpoint => (
+              <ArbitrationServiceRow key={JSON.stringify([endpoint.publicKeyHex, endpoint.address])} endpoint={endpoint} service={service} />
+            ))}
             {snapshot?.arbitrationServices.length === 0 && <p>尚未配置仲裁服务。</p>}
           </div>
           <div className="msfile-settings__field is-wide">

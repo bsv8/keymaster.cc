@@ -11,6 +11,10 @@ export function createPublicMsFileService(service: MsFileService, assertActive: 
   return Object.freeze(Object.assign(Object.create(null), {
     status: (...args: Parameters<MsFileService["status"]>) => call(() => service.status(...args)),
     subscribe: (...args: Parameters<MsFileService["subscribe"]>) => call(() => service.subscribe(...args)),
+    ...(service.testArbitrationService ? {
+      testArbitrationService: (...args: Parameters<NonNullable<MsFileService["testArbitrationService"]>>) =>
+        call(() => service.testArbitrationService!(...args)),
+    } : {}),
     ...(service.listBitfsArbitrations ? { listBitfsArbitrations: () => call(() => service.listBitfsArbitrations!()) } : {}),
     ...(service.operateBitfsArbitration ? { operateBitfsArbitration: (sessionId: string, action: "submit" | "retrieve" | "check") => call(() => service.operateBitfsArbitration!(sessionId, action)) } : {}),
     getSettingsSnapshot: (...args: Parameters<MsFileService["getSettingsSnapshot"]>) => call(() => service.getSettingsSnapshot(...args)),
