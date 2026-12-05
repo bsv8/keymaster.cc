@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import { coordinatorReleasePlugin } from "./scripts/vite-coordinator-release";
 
 const bitfsSource = realpathSync(new URL("./packages/plugin-msfile/node_modules/keymaster-bitfs", import.meta.url));
 const appVersion = appPackage.version;
@@ -56,6 +57,7 @@ export default defineConfig({
   base: "/",
   plugins: [
     react(),
+    coordinatorReleasePlugin(),
     injectAppVersionMeta(),
     msFilePreviewHeaders(),
   ],

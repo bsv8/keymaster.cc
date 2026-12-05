@@ -28,6 +28,7 @@ import { App } from "./App.js";
 import { AppCrashBoundary } from "./AppCrashBoundary.js";
 import { bootstrapPhaseForContext, bootstrapPlugins, getBootstrapErrorContext } from "./bootstrapPlugins.js";
 import { renderFatalCrashPage } from "./fatalCrashPage.js";
+import { observeCoordinatorRelease, prepareCoordinatorRelease } from "./coordinator/windowRelease.js";
 import { formatStartupErrorSummary } from "./startupErrorSummary.js";
 import { installGlobalFatalHandlers } from "./installGlobalFatalHandlers.js";
 import { prepareMsFileMediaServiceWorker } from "./msfileMediaServiceWorkerClient.js";
@@ -50,6 +51,7 @@ normalizeLegacyHashRoute();
 // 接管者严格幂等:重复接管只重渲染同一份崩溃页。
 let currentRoot: Root | null = null;
 let lastRenderedFatalId: string | null = null;
+let releaseChecked = false;
 
 function takeOverFatalPage(snapshot: FatalErrorSnapshot): void {
   if (typeof document === "undefined") return;
@@ -125,6 +127,38 @@ async function start(resetFailed = false) {
   }
 
   try {
+    if (!releaseChecked) {
+      const showReleaseStatus = (message: string, retry = false) => {
+        const container = document.getElementById("root");
+        if (!container) return;
+        const status = document.createElement("p");
+        status.setAttribute("role", "status");
+        status.textContent = message;
+        container.replaceChildren(status);
+        if (retry) {
+          const button = document.createElement("button");
+          button.textContent = "重新检查";
+          button.addEventListener("click", () => { window.location.reload(); });
+          container.append(button);
+        }
+      };
+      const release = await prepareCoordinatorRelease(() => showReleaseStatus("正在等待钱包后台完成当前操作并更新…"));
+      if (release === "reload") {
+        window.location.reload();
+        return;
+      }
+      if (release !== "ready") {
+        const message = release === "legacy"
+          ? "上一版钱包后台仍在运行。请关闭所有钱包标签页，再重新打开钱包。"
+          : release === "stale-page"
+            ? "当前页面版本与发布版本不一致，请重新检查。"
+            : "钱包后台还在等待完成当前操作。请稍后重新检查。";
+        showReleaseStatus(message, true);
+        return;
+      }
+      releaseChecked = true;
+      observeCoordinatorRelease();
+    }
     // Service Worker 只提供媒体虚拟 URL 的根作用域 HTTP 外壳；注册失败不应
     // 阻断钱包启动，媒体组件会把它明确降级为独立下载。
     await prepareMsFileMediaServiceWorker().catch(() => undefined);

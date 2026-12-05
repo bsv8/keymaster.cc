@@ -603,6 +603,7 @@ function normalizedCoordinatorOwner(): string | null {
 
 let screenMasked = false;
 let walletResetting = false;
+const coordinatorUpgradePeers = new Set<PeerController>();
 let resetExitScheduled = false;
 let terminateResetWorker: (() => void) | undefined;
 
@@ -2068,6 +2069,7 @@ function isCoordinatorProductRegistered(pluginId: string): boolean {
 }
 
 function coordinatorTaskBlockedReason(runtime: TaskRuntime): string | undefined {
+  if (coordinatorAuthority.retiringForUpgrade) return "Coordinator release is changing";
   const unit = getCoordinatorWorkerUnitForTask(runtime.id);
   if (!unit) return undefined;
   // 调度/懒构造之前只检查真实依赖与作用域，不能要求自身已经 ready。
@@ -2561,6 +2563,9 @@ async function processRequestCore(request: CoordinatorClientRequest, actualClien
   if (walletResetting) return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "error", code: "storage_unavailable", message: "Wallet runtime is restarting after reset" } };
   if (revokedCoordinatorPeerIds.has(actualClientId) || requestSignal?.aborted) return disconnectedClientResponse(requestId);
   const policy = coordinatorRequestRoutes.get(request.kind)?.policy(request);
+  if (coordinatorAuthority.retiringForUpgrade && !policy?.cleanupOnly) {
+    return storageErrorResponse(requestId, coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing"));
+  }
   // 清理声明允许本地 fail-closed 撤权，其余请求必须经过 origin authority。
   if (!policy?.cleanupOnly && storageWorkerRoot.root && storageWorkerRoot.ready) {
     try { await assertCoordinatorAuthorityCurrent(); }
@@ -3270,6 +3275,9 @@ async function openCoordinatorSession(
         assertCoordinatorSessionOpenFresh(attempt);
         await startCoordinatorInitialization(undefined, attempt.peerId);
         assertCoordinatorSessionOpenFresh(attempt);
+        if (coordinatorAuthority.retiringForUpgrade) {
+          throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
+        }
 
         // No await is allowed between this check and exposeGroup. The group
         // publish is itself transactional; sessionOpen and physical I/O owner
@@ -3324,6 +3332,9 @@ async function handleCoordinatorRpc(
 ): Promise<CoordinatorRpcResponse> {
   const state = requireCoordinatorPeer(call);
   const peerId = state.peer.peerId;
+  if (coordinatorAuthority.retiringForUpgrade && request.kind !== "session.close") {
+    throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
+  }
   if (request.kind === "session.open") {
     return coordinatorRpcResponse(request, await openCoordinatorSession(state, request, call));
   }
@@ -3350,6 +3361,7 @@ function coordinatorTopicStream(
   call: HandlerCallContext,
 ): AsyncIterable<CoordinatorTopicEvent> {
   const state = requireCoordinatorPeer(call);
+  if (coordinatorAuthority.retiringForUpgrade) throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
   const previous = state.topicStream;
   if (previous) closeCoordinatorTopicStreamQueue(previous, new Error("Coordinator topic subscription replaced"));
   const queue = createCoordinatorTopicStreamQueue(state.peer.peerId, request.topics);
@@ -3571,6 +3583,48 @@ export function coordinatorHostOptions() {
       };
     },
   };
+}
+
+export async function hasCoordinatorUpgradeAuthority(): Promise<boolean> {
+  return !walletResetting && !!(await readCoordinatorAuthorityRecord());
+}
+
+export async function retireCoordinatorForUpgrade(
+  app: ReturnType<typeof startSharedWorkerApp>,
+  stopIdleRetirement: () => void,
+): Promise<boolean> {
+  if (walletResetting || !(await readCoordinatorAuthorityRecord())) return false;
+  stopIdleRetirement();
+  traceDev("coordinator.release", "drain.started");
+  if (!await coordinatorAuthority.drainForUpgrade(8000)) {
+    traceDev("coordinator.release", "drain.pending-final-io");
+    return false;
+  }
+
+  for (const state of coordinatorPeers.values()) {
+    if (state.topicStream) closeCoordinatorTopicStreamQueue(state.topicStream);
+    coordinatorUpgradePeers.add(state.peer);
+    state.peer.beginClose("Coordinator release is changing");
+  }
+  const drains = await Promise.all([...coordinatorUpgradePeers].map(async peer => {
+    const result = await peer.drain(5000);
+    if (result.drained) coordinatorUpgradePeers.delete(peer);
+    return result;
+  }));
+  if (coordinatorUpgradePeers.size > 0) {
+    traceDev("coordinator.release", "drain.pending-peers", () => ({ drains }));
+    return false;
+  }
+
+  await coordinatorInitialization?.catch(() => undefined);
+  await closeWalletRuntime("Coordinator release is changing");
+  const disposed = await app.dispose("Coordinator release is changing");
+  if (disposed.cleanupIncomplete || disposed.errors.length > 0) {
+    throw new Error("Coordinator cleanup failed during release handover");
+  }
+  await coordinatorAuthority.releaseAfterUpgrade();
+  traceDev("coordinator.release", "drain.retired");
+  return true;
 }
 
 export function attachCoordinatorHost(app: ReturnType<typeof startSharedWorkerApp>) {

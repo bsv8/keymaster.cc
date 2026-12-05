@@ -75,6 +75,33 @@ export function createCoordinatorWorkerAuthority(ports: CoordinatorWorkerAuthori
   let coordinatorUpgradeGate: UpgradeGate | undefined;
 
   let coordinatorUpgradeSession: UpgradeSession | undefined;
+  let retiringForUpgrade = false;
+  const runningFinalIo = new Set<Promise<void>>();
+
+  async function drainForUpgrade(timeoutMs: number): Promise<boolean> {
+    retiringForUpgrade = true;
+    coordinatorUpgradeGate?.beginDrain("Coordinator release is changing");
+    if (runningFinalIo.size === 0) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.all(runningFinalIo).then(() => true),
+        new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function releaseAfterUpgrade(): Promise<void> {
+    if (!retiringForUpgrade || runningFinalIo.size !== 0) {
+      throw coordinatorUpgradeError("upgrade.drain_incomplete", "Coordinator still has active final I/O");
+    }
+    const lock = coordinatorAuthorityLock;
+    coordinatorAuthorityRecord = undefined;
+    coordinatorAuthorityLock = undefined;
+    await lock?.release();
+  }
 
   function coordinatorUpgradeError(code: string, message: string): Error & { code: string } {
     return Object.assign(new Error(message), { code });
@@ -88,6 +115,7 @@ export function createCoordinatorWorkerAuthority(ports: CoordinatorWorkerAuthori
   }
 
   async function claimCoordinatorAuthority(): Promise<void> {
+    if (retiringForUpgrade) throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
     if (!coordinatorAuthorityLock) {
       coordinatorAuthorityLock = await acquireCoordinatorAuthorityLock();
     }
@@ -270,8 +298,10 @@ export function createCoordinatorWorkerAuthority(ports: CoordinatorWorkerAuthori
   }
 
   async function ensureCoordinatorUpgradeSession(): Promise<void> {
+    if (retiringForUpgrade) throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
     if (ports.retired?.()) throw coordinatorUpgradeError("upgrade.authority_stale", "Coordinator runtime was retired by reset");
     await ensureCoordinatorAuthorityClaim();
+    if (retiringForUpgrade) throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
     if (
       coordinatorUpgradeGate
       && coordinatorUpgradeSession
@@ -338,7 +368,11 @@ export function createCoordinatorWorkerAuthority(ports: CoordinatorWorkerAuthori
     if (!gate || !session) throw coordinatorUpgradeError("upgrade.gate_unavailable", "Coordinator upgrade gate is unavailable");
     const initialSessionEpoch = ports.session().sessionEpoch;
     const initialRunGeneration = ports.session().runGeneration;
+    if (retiringForUpgrade) throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
     const lease: UpgradeIoLease = gate.admit({ session, operation, signal });
+    let finish!: () => void;
+    const completion = new Promise<void>(resolve => { finish = resolve; });
+    runningFinalIo.add(completion);
     let ioLease: CoordinatorFinalIoLease | undefined;
     let audit: ReturnType<ReturnType<typeof createFinalIoAudit>["begin"]> | undefined;
     let operationError: unknown;
@@ -387,6 +421,8 @@ export function createCoordinatorWorkerAuthority(ports: CoordinatorWorkerAuthori
         releaseError = error;
       }
       lease.release();
+      runningFinalIo.delete(completion);
+      finish();
       if (releaseError && operationError === undefined) throw releaseError;
       if (releaseError) {
         console.error("[coordinator] final I/O lease release failed", releaseError);
@@ -427,6 +463,9 @@ export function createCoordinatorWorkerAuthority(ports: CoordinatorWorkerAuthori
     hasCurrentCoordinatorSharedReadLease,
     acquireCoordinatorFinalIoLease,
     ensureCoordinatorUpgradeSession,
+    get retiringForUpgrade() { return retiringForUpgrade; },
+    drainForUpgrade,
+    releaseAfterUpgrade,
     withCoordinatorFinalIoLease,
     withCoordinatorFinalIoLeaseAdmitted,
     closeCoordinatorUpgradeSession,

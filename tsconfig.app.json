@@ -5,6 +5,8 @@
   },
   "include": [
     "src",
-    "vite.config.ts"
+    "vite.config.ts",
+    "scripts/vite-coordinator-release.ts",
+    "packages/contracts/src/keymasterLifecycle.ts"
   ]
 }

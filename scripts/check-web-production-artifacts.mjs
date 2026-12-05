@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 
 const distDirectory = resolve("dist");
 const forbiddenMarkers = [
@@ -25,6 +25,17 @@ async function listFiles(directory) {
 
 try {
   const allFiles = await listFiles(distDirectory);
+  const release = JSON.parse(await fs.readFile(join(distDirectory, "release.json"), "utf8"));
+  const expectedBuildId = process.env.VITE_KEYMASTER_BUILD_ID;
+  if (!/^[a-f0-9]{32}$/u.test(release.releaseId) || typeof release.protocolVersion !== "string"
+    || (expectedBuildId && release.buildId !== expectedBuildId)) {
+    throw new Error("发布清单缺少有效的发布 ID、协议版本或源码 Build ID");
+  }
+  const html = await fs.readFile(join(distDirectory, "index.html"), "utf8");
+  const worker = allFiles.find(path => /^keymasterSessionCoordinator\.worker-.*\.js$/u.test(basename(path)));
+  if (!html.includes(release.releaseId) || !worker || !(await fs.readFile(worker, "utf8")).includes(release.releaseId)) {
+    throw new Error("页面、Coordinator Worker 与发布清单的 releaseId 不一致");
+  }
   const sourceAssets = allFiles.filter(path => /\.(?:ts|tsx)$/u.test(path));
   if (sourceAssets.length) throw new Error(`生产产物包含未编译 TypeScript：${sourceAssets.map(path => relative(distDirectory, path)).join(", ")}`);
   const files = allFiles.filter((path) => /\.(?:html|js|mjs|css)$/u.test(path));

@@ -57,6 +57,7 @@ import type {
 } from "@keymaster/contracts/storage-internal";
 import { toCoordinatorRpcRequest } from "@keymaster/contracts";
 import { connectSharedWorker, definePlugin, type HandlerCallContext, type RuntimeDrainResult, type RuntimeHandle, type RuntimePluginDefinition, type WindowApp } from "webloom-framework";
+import { pageReleaseId } from "./coordinator/release.js";
 import coordinatorWorkerUrl from "./keymasterSessionCoordinator.worker.ts?sharedworker&url";
 
 /**
@@ -279,10 +280,12 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
         this.workerUrl ?? coordinatorWorkerUrl,
         typeof globalThis.location?.href === "string" ? globalThis.location.href : import.meta.url,
       );
-      // SharedWorker 名称只表达同一 Origin 内的共享范围；它不承载任何
-      // 钱包或存储身份，因此必须跨 tab、跨刷新保持稳定。
+      // 同一发布的页面共享 Worker，不同发布由 origin authority 锁交接。
+      const releaseId = this.workerUrl ? undefined : pageReleaseId();
+      if (isDevelopment && releaseId) workerUrl.searchParams.set("keymasterRelease", releaseId);
       const workerName = this.workerName ?? (!this.workerUrl
-        ? (isDevelopment ? "keymaster-coordinator-dev" : "keymaster-coordinator")
+        ? releaseId ? `keymaster-coordinator:${releaseId}`
+          : isDevelopment ? "keymaster-coordinator-dev" : "keymaster-coordinator"
         : undefined);
       // 页面在场锁要在连接会话之前取得，且同一 profile 跨刷新/tab 稳定；
       // 不使用 workerUrl 作为锁名，避免旧/新构建各自误判为唯一页面。
