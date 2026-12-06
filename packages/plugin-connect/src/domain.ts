@@ -1,3 +1,4 @@
+import { serviceBaseUrl } from "@keymaster/contracts";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import type { BsvNetwork, DomainGetPublicKeyParams, DomainProfilesParams, DomainProfilesResult, ProfileResult, ProtocolErrorCode } from "keymaster-connect/protocol";
 
@@ -166,9 +167,11 @@ export async function queryDomain(directory: DomainDirectory, network: BsvNetwor
   const suffix = target?.suffix;
   let server: DomainService | undefined;
   if ((!id || id === bsv8Suffix) && (!suffix || suffix === bsv8Suffix)) {
-    const env = (import.meta as ImportMeta & { env?: Record<string, string> }).env;
-    const configured = network === "test" ? env?.VITE_KEYMASTER_DOMAIN_TEST_URL : env?.VITE_KEYMASTER_DOMAIN_MAIN_URL;
-    if (configured) server = { id: bsv8Suffix, name: "BSV8", baseUrl: origin(configured), suffixes: [bsv8Suffix] };
+    try {
+      server = { id: bsv8Suffix, name: "BSV8", baseUrl: serviceBaseUrl(network, "domain"), suffixes: [bsv8Suffix] };
+    } catch (error) {
+      throw new DomainQueryError("domain_service_not_configured", error instanceof Error ? error.message : String(error));
+    }
   } else {
     server = (await directory.list()).find(row => (!id || row.id === id) && (!suffix || row.suffixes.includes(suffix)));
   }

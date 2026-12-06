@@ -9,7 +9,7 @@
 //   - 用户清空供应商列表后，下次启动重新回到缺省供应商，
 //     因此产品永远有一个可用出口。
 
-import type { SatSupplierConfigV1 } from "@keymaster/contracts";
+import { builtinServices, type SatSupplierConfigV1 } from "@keymaster/contracts";
 import type { SatSubscriptionStateSnapshot } from "./satState.js";
 import { multiaddr } from "@multiformats/multiaddr";
 import { hexToBytes, peerIdFromPublicKeyBytes } from "bitcoin-libp2p/identity";
@@ -23,17 +23,13 @@ export const SAT_DEFAULT_SUPPLIER_ID = "bsv8";
 export const SAT_DEFAULT_SUPPLIER_NAME = "bsv8";
 /** 缺省供应商身份公钥；testnet / mainnet 共用同一把网关公钥。 */
 export const SAT_DEFAULT_SUPPLIER_PUBLIC_KEY_HEX =
-  "031e6690e2c12ef4f7b96204d6c96652625f7f300606f01f17f7b089c076425918";
+  builtinServices("main").satSupplier.publicKeyHex;
 
 /** 缺省供应商可拨号地址；按网络区分。 */
 export const SAT_DEFAULT_SUPPLIER_MULTIADDRS: Readonly<Record<SatDefaultNetwork, readonly string[]>> =
   Object.freeze({
-    mainnet: Object.freeze([
-      "/dns/us-gateway.bsv8.com/tcp/443/tls/ws/p2p/16Uiu2HAmEhfHraPUP1YrYQFy6M8TTbtCZq6A7BGcXi77ZwCS5jxj"
-    ]),
-    testnet: Object.freeze([
-      "/dns/ustest-gateway.bsv8.com/tcp/443/tls/ws/p2p/16Uiu2HAmEhfHraPUP1YrYQFy6M8TTbtCZq6A7BGcXi77ZwCS5jxj"
-    ])
+    mainnet: Object.freeze([...builtinServices("main").satSupplier.multiaddrs]),
+    testnet: Object.freeze([...builtinServices("test").satSupplier.multiaddrs]),
   });
 
 /** 判断设置输入是否试图伪装、覆盖或禁用编译内置 Supplier。 */
@@ -44,37 +40,31 @@ export function isBuiltInDefaultSupplierConfig(config: SatSupplierConfigV1): boo
   ]);
   return config.supplierId === SAT_DEFAULT_SUPPLIER_ID
     || config.supplierPublicKeyHex === SAT_DEFAULT_SUPPLIER_PUBLIC_KEY_HEX
+    || config.supplierPublicKeyHex === builtinServices("test").satSupplier.publicKeyHex
     || config.multiaddrs.some((address) => addresses.has(address));
 }
 
 /** 构造指定网络的缺省供应商配置。 */
 export function createDefaultSatSupplierConfig(network: SatDefaultNetwork, devJson?: string): SatSupplierConfigV1 {
   if (network !== "mainnet" && network !== "testnet") throw new Error("SatSubscription 缺省需要明确的钱包网络");
-  if (devJson !== undefined) {
-    const value: unknown = JSON.parse(devJson);
-    if (!value || typeof value !== "object" || !("publicKeyHex" in value) || !("multiaddrs" in value)
-      || typeof value.publicKeyHex !== "string" || !/^(02|03)[0-9a-f]{64}$/u.test(value.publicKeyHex)
-      || !Array.isArray(value.multiaddrs) || value.multiaddrs.length === 0) throw new Error("dev 网关需要 publicKeyHex 和非空 multiaddrs");
-    const peer = peerIdFromPublicKeyBytes(hexToBytes(value.publicKeyHex)).toString();
-    const addresses = value.multiaddrs.map((address: unknown) => {
-      if (typeof address !== "string") throw new Error("dev 网关地址必须是字符串");
-      const parsed = multiaddr(address);
-      const components = parsed.getComponents();
-      const last = components[components.length - 1];
-      if (last?.name !== "p2p" || last.value !== peer) throw new Error("dev 网关地址与公钥身份不一致");
-      return parsed.toString();
-    });
-    const name = "name" in value ? value.name : "dev 网关";
-    if (typeof name !== "string" || !name.trim()) throw new Error("dev 网关名称无效");
-    return { supplierId: SAT_DEFAULT_SUPPLIER_ID, name, supplierPublicKeyHex: value.publicKeyHex, multiaddrs: addresses, enabled: true };
-  }
-  return {
-    supplierId: SAT_DEFAULT_SUPPLIER_ID,
-    name: SAT_DEFAULT_SUPPLIER_NAME,
-    supplierPublicKeyHex: SAT_DEFAULT_SUPPLIER_PUBLIC_KEY_HEX,
-    multiaddrs: [...SAT_DEFAULT_SUPPLIER_MULTIADDRS[network]],
-    enabled: true
-  };
+  const value: unknown = devJson === undefined
+    ? builtinServices(network === "mainnet" ? "main" : "test").satSupplier
+    : JSON.parse(devJson);
+  if (!value || typeof value !== "object" || !("publicKeyHex" in value) || !("multiaddrs" in value)
+    || typeof value.publicKeyHex !== "string" || !/^(02|03)[0-9a-f]{64}$/u.test(value.publicKeyHex)
+    || !Array.isArray(value.multiaddrs) || value.multiaddrs.length === 0) throw new Error("dev 网关需要 publicKeyHex 和非空 multiaddrs");
+  const peer = peerIdFromPublicKeyBytes(hexToBytes(value.publicKeyHex)).toString();
+  const addresses = value.multiaddrs.map((address: unknown) => {
+    if (typeof address !== "string") throw new Error("dev 网关地址必须是字符串");
+    const parsed = multiaddr(address);
+    const components = parsed.getComponents();
+    const last = components[components.length - 1];
+    if (last?.name !== "p2p" || last.value !== peer) throw new Error("dev 网关地址与公钥身份不一致");
+    return parsed.toString();
+  });
+  const name = "name" in value ? value.name : "dev 网关";
+  if (typeof name !== "string" || !name.trim()) throw new Error("dev 网关名称无效");
+  return { supplierId: SAT_DEFAULT_SUPPLIER_ID, name, supplierPublicKeyHex: value.publicKeyHex, multiaddrs: addresses, enabled: true };
 }
 
 /**

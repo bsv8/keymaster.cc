@@ -1,3 +1,4 @@
+import { serviceOverride } from "@keymaster/contracts";
 import { createConnectWorkerPlugin } from "@keymaster/plugin-connect/worker";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS } from "@keymaster/plugin-connect/assembly";
 import { MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS } from "@keymaster/plugin-market/assembly";
@@ -935,9 +936,10 @@ const msfileWorkerLifecycle = createMsFileWorkerLifecycle({
   // 只有产品 Vite 装配启用内置目录；单测和外置 E2E 构建不携带公网缺省值。
   // 钱包网络来自已解锁身份，新建/导入/重新解锁共享同一路径。
   arbitrationServices: () => {
-    const devJson = devServicesEnabled ? import.meta.env.VITE_KEYMASTER_DEV_ARBITRATION_SERVICES : undefined;
-    return devJson !== undefined || (typeof __KEYMASTER_PRODUCT_SERVICES__ !== "undefined" && __KEYMASTER_PRODUCT_SERVICES__)
-      ? productArbitrationServices(vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork, devJson) : [];
+    const network = vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork;
+    const override = serviceOverride(network, "arbitrationServices");
+    return override !== undefined || (typeof __KEYMASTER_PRODUCT_SERVICES__ !== "undefined" && __KEYMASTER_PRODUCT_SERVICES__)
+      ? productArbitrationServices(network, JSON.stringify(override)) : [];
   },
   assertAvailable() { assertCoordinatorUnitConstructible("msfile.coordinator-worker"); assertStorageDataAvailable(); },
   session: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.sessionEpoch }),
@@ -1102,7 +1104,7 @@ const satWorkerLifecycle = createSatWorkerLifecycle({
   assertAvailable: () => assertCoordinatorUnitConstructible("sat-subscription.coordinator-worker"),
   session: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.sessionEpoch }),
   transport: () => satSubscriptionTransport, network: satDefaultNetwork,
-  devSupplierJson: () => devServicesEnabled ? import.meta.env.VITE_KEYMASTER_DEV_SAT_SUPPLIER : undefined,
+  devSupplierJson: () => JSON.stringify(serviceOverride(vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork, "satSupplier")),
   incoming: event => channelWorkerRuntime.handleIncomingChannelPublish(event),
   onConnectionChanged: () => emitSatState({ type: "connection-changed" }),
   releaseRelated: releaseSatRelatedResources,
@@ -3473,7 +3475,7 @@ const connectWorkerChannel = createConnectChannelRuntime({
   subscribeTopic(_topic: "channel.events", handler: (event: import("@keymaster/contracts").CoordinatorChannelStateEvent) => void) {connectChannelListeners.add(handler);return()=>{connectChannelListeners.delete(handler)};},
 });
 const coordinatorRuntimePlugins = [
-  createMarketWorkerPlugin(),
+  createMarketWorkerPlugin(() => vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork),
   createConnectWorkerPlugin({
     authorize: call => requireCoordinatorSessionPeer(call).peer.peerId,
     walletOrigin: () => globalThis.location.origin,

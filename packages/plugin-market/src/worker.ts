@@ -1,4 +1,4 @@
-import { defineBuiltinWorkerPlugin, STORAGE_FILE_CLIENTS_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, MANUAL_SOURCE_ID, DEFAULT_MARKET_SOURCE_ID, traceDev, type AppSourceChangeResult, type ConnectAppSourceBatch, type AppSourceChange } from "@keymaster/contracts";
+import { serviceBaseUrl, type BsvNetwork, defineBuiltinWorkerPlugin, STORAGE_FILE_CLIENTS_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, MANUAL_SOURCE_ID, DEFAULT_MARKET_SOURCE_ID, traceDev, type AppSourceChangeResult, type ConnectAppSourceBatch, type AppSourceChange } from "@keymaster/contracts";
 import { MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS, type MarketWorkerSnapshot } from "./marketWorkerContract.js";
 import { openMarketRepository } from "./marketRepository.js";
 import { decodeProtocolDirectory, marketContentKey } from "./marketValidate.js";
@@ -12,13 +12,6 @@ const maxDirectoryBytes = 64 * 1024 * 1024;
 interface LoadSettledResult { pluginId: string; outcome: string; reason?: string }
 interface LoadSettledDetail { batchId: string; runtimeInstanceId: string; results: readonly LoadSettledResult[] }
 
-/** dev 基址覆盖仅作用于内置市场：由基址按默认路径构成完整目录 URL。 */
-function builtInDirectoryURL(): string {
-  const env = (import.meta as unknown as { env?: Record<string, string> }).env;
-  const base = (env?.VITE_KEYMASTER_MARKET_URL ?? "https://market.bsv8.com").replace(/\/?$/, "/");
-  return new URL("v1/apps", base).href;
-}
-
 /** 完整目录 URL 校验：HTTP(S)、无凭据；第三方可使用任何路径或静态托管 JSON。 */
 function canonicalDirectoryURL(input: string): string {
   const u = new URL(input);
@@ -26,13 +19,20 @@ function canonicalDirectoryURL(input: string): string {
   return u.href;
 }
 
-export function createMarketWorkerPlugin() {
+export function createMarketWorkerPlugin(network: () => BsvNetwork) {
   return defineBuiltinWorkerPlugin("apps", [MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS], async ctx => {
     const files = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
     const repository = openMarketRepository(files);
+    // 装配期可能还没有解锁身份；实际读取和同步时再选网络。
+    const effectiveDirectory = (market: { builtIn: boolean; directoryUrl: string }) =>
+      market.builtIn ? serviceBaseUrl(network(), "market") + "/v1/apps" : market.directoryUrl;
+    const visibleDirectory = (market: { builtIn: boolean; directoryUrl: string }) => {
+      try { return effectiveDirectory(market); }
+      catch { return ""; }
+    };
     let state: MarketStateDocument = {
       version: 1,
-      markets: [{ id: DEFAULT_MARKET_SOURCE_ID, name: "内置市场", directoryUrl: builtInDirectoryURL(), builtIn: true }],
+      markets: [{ id: DEFAULT_MARKET_SOURCE_ID, name: "内置市场", directoryUrl: "", builtIn: true }],
       applied: {}, pending: {}, sync: {}, journal: null,
     };
     let revision: number | undefined;
@@ -51,7 +51,7 @@ export function createMarketWorkerPlugin() {
         const record: MarketSyncRecord = state.sync[market.id] ?? { lastSuccessAt: null, lastError: null, lastRejected: [] };
         appliedTotal += Object.keys(state.applied[market.id] ?? {}).length;
         return {
-          id: market.id, name: market.name, directoryUrl: market.directoryUrl, builtIn: market.builtIn,
+          id: market.id, name: market.name, directoryUrl: visibleDirectory(market), builtIn: market.builtIn,
           lastSuccessAt: record.lastSuccessAt, lastError: record.lastError, lastRejected: record.lastRejected,
         };
       });
@@ -77,7 +77,6 @@ export function createMarketWorkerPlugin() {
         const record = await repository.read();
         ctx.scope.assertActive();
         if (record) { state = record.document; revision = record.revision; }
-        // dev 基址覆盖仅作用于内置市场；已存文档中的内置地址保持读取值。
       } catch (cause) { blocked = cause instanceof Error ? cause : new Error(String(cause)); }
       emit();
     })();
@@ -203,7 +202,7 @@ export function createMarketWorkerPlugin() {
       let entries: AppSourceEntry[] | undefined;
       let fetchError: string | undefined;
       try {
-        entries = await fetchDirectory(market.directoryUrl, signal);
+        entries = await fetchDirectory(effectiveDirectory(market), signal);
         ctx.scope.assertActive();
       } catch (error) {
         fetchError = error instanceof Error ? error.message : String(error);
@@ -420,11 +419,11 @@ export function createMarketWorkerPlugin() {
       if (!name.trim()) throw new Error("市场名称必填");
       const full = canonicalDirectoryURL(directoryUrl.trim());
       await serial(async () => {
-        if (state.markets.some(m => m.directoryUrl === full)) throw new Error("该目录地址已登记");
+        if (state.markets.some(m => visibleDirectory(m) === full)) throw new Error("该目录地址已登记");
       });
       const marketId = `market_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
       await transaction(doc => {
-        if (doc.markets.some(m => m.directoryUrl === full)) throw new Error("该目录地址已登记");
+        if (doc.markets.some(m => visibleDirectory(m) === full)) throw new Error("该目录地址已登记");
         doc.markets.push({ id: marketId, name: name.trim(), directoryUrl: full, builtIn: false });
         doc.sync[marketId] = { lastSuccessAt: null, lastError: null, lastRejected: [] };
       });

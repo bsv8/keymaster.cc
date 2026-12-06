@@ -3,7 +3,7 @@ import type { MarketRepository, MarketStateDocument } from "./marketTypes.js";
 function empty(): MarketStateDocument {
   return {
     version: 1,
-    markets: [{ id: "market-default", name: "内置市场", directoryUrl: "https://market.bsv8.com/v1/apps", builtIn: true }],
+    markets: [{ id: "market-default", name: "内置市场", directoryUrl: "", builtIn: true }],
     applied: {}, pending: {}, sync: {}, journal: null,
   };
 }
