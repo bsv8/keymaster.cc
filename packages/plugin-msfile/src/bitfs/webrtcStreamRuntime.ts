@@ -4,7 +4,7 @@ import { setStreamFrameMeter, readUvarintFrames, writeUvarintFrame, type StreamF
 import { authenticateConnection } from "bitcoin-libp2p/libp2p";
 import { bytesToHex, hexToBytes, peerIdFromPublicKeyBytes } from "bitcoin-libp2p/identity";
 import { CONTROL_PROTOCOL_ID, MAX_CONTROL_MESSAGE_BYTES } from "streamseed";
-import { MSFILE_BITFS_BUYER_LIMITS } from "@keymaster/contracts";
+import { MSFILE_BITFS_BUYER_LIMITS, traceDev } from "@keymaster/contracts";
 import type {
   WebRTCInterconnectConnectionEvent,
   WebRTCInterconnectDialer,
@@ -17,6 +17,7 @@ const MAX_QUEUED_SEND_BYTES = 2 * (MAX_WIRE_FRAME_BYTES + 10);
 const MAX_PENDING_INBOUND_STREAMS = 8;
 const MAX_PENDING_INBOUND_CONNECTIONS = 32;
 const TEARDOWN_TIMEOUT_MS = 250;
+const GRACEFUL_CLOSE_TIMEOUT_MS = 3_000;
 const DEFAULT_SIGNAL_TIMEOUT_MS = 30_000;
 
 export type BitfsWebRtcStreamEvent =
@@ -136,6 +137,7 @@ interface SessionEntry {
   protocol: "bitfs" | "streamseed-control";
   controller: AbortController;
   ready: Deferred<SessionEntry>;
+  remoteEnd: Deferred<boolean>;
   unregister: () => void;
   abortCleanup?: () => void;
   connection?: BitfsConnection;
@@ -371,6 +373,8 @@ export class BitfsWebRtcStreamRuntime {
         return { accepted: true };
       }
       await this.waitReady(entry, input.signal);
+      // The download signal cancels setup. Established streams are closed by the lane.
+      entry.abortCleanup?.();
       return { accepted: true };
     } catch (error) {
       await this.closeEntry(entry, "answer_failed", true, error);
@@ -527,6 +531,7 @@ export class BitfsWebRtcStreamRuntime {
       protocol,
       controller,
       ready,
+      remoteEnd: deferred<boolean>(),
       unregister,
       connectionVerified: false,
       readerStarted: false,
@@ -1221,7 +1226,8 @@ export class BitfsWebRtcStreamRuntime {
         maxBufferedBytes: MAX_WIRE_FRAME_BYTES + 10,
         maxBufferedFrames: 64
       })) {
-        if (entry.closed || this.sessions.get(entry.sessionId) !== entry) return;
+        if (entry.closed) continue;
+        if (this.sessions.get(entry.sessionId) !== entry) return;
         const frame = artifact.bytes();
         if (frame.byteLength === 0 || frame.byteLength > MAX_WIRE_FRAME_BYTES) throw new Error("BitFS WebRTC frame size is invalid");
         const exact = parse(frame.slice()).bytes();
@@ -1236,8 +1242,11 @@ export class BitfsWebRtcStreamRuntime {
           receivedAt: Date.now()
         }, [exact.buffer]);
       }
+      entry.remoteEnd.resolve(true);
+      traceDev("keymaster.bitfs.webrtc", "close.remote-eof", () => ({ sessionId: entry.sessionId }));
       if (!entry.closed) await this.closeEntry(entry, "remote_closed", true);
     } catch (error) {
+      entry.remoteEnd.resolve(false);
       if (entry.closed) return;
       this.reportError(entry, error);
       await this.closeEntry(entry, "stream_error", true, error);
@@ -1357,7 +1366,10 @@ export class BitfsWebRtcStreamRuntime {
     this.detachEntry(entry);
     this.cleanupPendingForEntry(entry);
     try { entry.abortCleanup?.(); } catch { }
-    entry.controller.abort(new DOMException("BitFS WebRTC session closed", "AbortError"));
+    const graceful = entry.protocol === "bitfs" && (reason === "buyer_stopped" || reason === "remote_closed")
+      && entry.stream !== undefined && entry.connection !== undefined;
+    const closeReason = new DOMException("BitFS WebRTC session closed", "AbortError");
+    if (!graceful) entry.controller.abort(closeReason);
     entry.ready.reject(new Error("BitFS WebRTC session closed"));
     const work = (async () => {
       if (entry.protocol === "streamseed-control") {
@@ -1367,9 +1379,13 @@ export class BitfsWebRtcStreamRuntime {
           await this.closeControlEntry(control, reason, false, false);
         }
       }
-      this.abortStream(entry.stream, "BitFS WebRTC session closed");
-      this.abortConnection(entry.connection, "BitFS WebRTC session closed");
-      await Promise.all([closeStreamWithin(entry.stream), closeConnectionWithin(entry.connection)]);
+      const closedCleanly = graceful && await closeBitfsWithPeer(entry, reason === "remote_closed");
+      if (!closedCleanly) {
+        this.abortStream(entry.stream, "BitFS WebRTC session closed");
+        this.abortConnection(entry.connection, "BitFS WebRTC session closed");
+        await Promise.all([closeStreamWithin(entry.stream), closeConnectionWithin(entry.connection)]);
+      }
+      if (graceful) entry.controller.abort(closeReason);
       if (notify) {
         await emitWithin(this.options.emit, {
           type: "bitfs-webrtc-session-closed",
@@ -1438,6 +1454,44 @@ export class BitfsWebRtcStreamRuntime {
   private abortConnection(connection: BitfsConnection | undefined, reason: string): void {
     if (connection == null) return;
     try { connection.abort(new Error(reason)); } catch { }
+  }
+}
+
+async function closeBitfsWithPeer(entry: SessionEntry, peerInitiated: boolean): Promise<boolean> {
+  const stream = entry.stream!;
+  const connection = entry.connection!;
+  const startedAt = performance.now();
+  const signal = AbortSignal.timeout(GRACEFUL_CLOSE_TIMEOUT_MS);
+  const peerDisconnected = deferred<void>();
+  const onClose = () => peerDisconnected.resolve();
+  if (peerInitiated) {
+    connection.addEventListener("close", onClose);
+    if (connection.status === "closed") onClose();
+  }
+  let result = "failed";
+  try {
+    const handshake = (async () => {
+      // Yamux FIN closes the local write side. The peer answers with its own FIN.
+      await stream.close();
+      traceDev("keymaster.bitfs.webrtc", "close.write-finished", () => ({ sessionId: entry.sessionId }));
+      if (!await entry.remoteEnd.promise) throw new Error("BitFS stream ended without peer EOF");
+      signal.throwIfAborted();
+      // Let the initiator observe our FIN before closing the underlying connection.
+      if (peerInitiated) await peerDisconnected.promise;
+      else await connection.close({ signal });
+    })();
+    await waitAbortable(handshake, new Set([signal]), GRACEFUL_CLOSE_TIMEOUT_MS, "BitFS shutdown handshake timed out");
+    result = "closed";
+    return true;
+  } catch {
+    result = signal.aborted ? "timed-out" : "failed";
+    return false;
+  } finally {
+    if (peerInitiated) connection.removeEventListener("close", onClose);
+    traceDev("keymaster.bitfs.webrtc", "close.handshake", () => ({
+      sessionId: entry.sessionId, peerInitiated, result,
+      durationMs: Math.round(performance.now() - startedAt), timeoutMs: GRACEFUL_CLOSE_TIMEOUT_MS,
+    }));
   }
 }
 
