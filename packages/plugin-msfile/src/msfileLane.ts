@@ -148,9 +148,9 @@ export class MsFileP2pLane implements WindowP2pExecutorLane {
       if (value.action === "purchase") return buyer.startBitfsPurchase(value.seedHashHex, value.sessionId, value.maxFullBlockPriceSatoshis, value.requireNew);
       return buyer.getBitfsDemand(value.seedHashHex, value.taskId);
     }
-    if (value.type === "bitfs-arbitration-info") {
-      if (!this.arbitration?.info) throw new Error("仲裁网络未就绪");
-      return this.arbitration.info({ endpoint: value.endpoint, signal });
+    if (value.type === "bitfs-arbitration-check") {
+      if (!this.arbitration?.check) throw new Error("仲裁网络未就绪");
+      return this.arbitration.check({ endpoint: value.endpoint, signal });
     }
     if (value.type === "bitfs-arbitration-exchange") {
       if (!this.arbitration) throw new Error("MSFile 仲裁传输未挂载");

@@ -10,8 +10,6 @@ import {
 import type { MsFileP2pLaneOperation } from "../executorTransport.js";
 import type { MsFileServiceProxy } from "../msfileServiceProxy.js";
 import { commitPurchasedMsFileContent } from "../storage/msfileSeedStore.js";
-import type { BitfsArbitrationInfo } from "./arbitrationClient.js";
-import { arbitrationFeeForItems } from "./arbitrationFees.js";
 import { bitfsDownloadLockName, tryBitfsDownloadLock } from "./buyerDownloadLock.js";
 import { createMsFileLocalContentSource } from "./localContentSource.js";
 import { createBitfsPurchaseTasks } from "./purchaseTasks.js";
@@ -125,10 +123,6 @@ export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOp
     },
     acceptOfferBeforePublishResult: true,
     arbitrationServices: async () => (await service.getSettingsSnapshot()).arbitrationServices,
-    async arbitrationPrices(arbiter, signal) {
-      const info = await lane({ type: "bitfs-arbitration-info", endpoint: arbiter }, signal) as BitfsArbitrationInfo;
-      return { base: (arbitrationFeeForItems(info, 1) - BigInt(info.perItemSat)).toString(), perItem: String(info.perItemSat) };
-    },
     async blockHeight() {
       const snapshot = coordinator.getChainHeightSnapshot();
       traceDev("keymaster.bitfs.buyer-window", "blockHeight.read", () => ({

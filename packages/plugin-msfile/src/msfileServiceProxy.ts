@@ -233,7 +233,7 @@ export class MsFileServiceProxy implements MsFileService {
     return this.#coordinator.msfileData(build(grantId), transfer, signal).then((result) => unwrap<T>(result));
   }
 
-  testArbitrationService({ publicKeyHex, address }: Pick<import("@keymaster/contracts").MsFileArbitrationService, "publicKeyHex" | "address">, signal?: AbortSignal): Promise<import("@keymaster/contracts").MsFileArbitrationFeeInfo> {
+  testArbitrationService({ publicKeyHex, address }: Pick<import("@keymaster/contracts").MsFileArbitrationService, "publicKeyHex" | "address">, signal?: AbortSignal): Promise<import("@keymaster/contracts").MsFileArbitrationConnectionStatus> {
     return this.#control({ type: "bitfs.arbitration.test", publicKeyHex, address }, signal);
   }
 

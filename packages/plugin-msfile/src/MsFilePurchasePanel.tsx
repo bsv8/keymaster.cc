@@ -49,7 +49,7 @@ export function MsFilePurchasePanel({ service, demand, maximumPrice, onPurchase 
         </article>;
       })}
     </div> : demand.requestMessageId && !demand.existingPurchaseSessionId ? <p className="msfile-empty" role="status">需求已发出，尚未收到有效报价；页面会继续刷新报价。</p> : null}
-    <p className="msfile-checkout__help">内容费参考按 Seed 和文件块单价计算；实际按剩余内容在卖家间分配采购预算，另计仲裁预留与链上费用。关池余款退回钱包。</p>
+    <p className="msfile-checkout__help">内容费参考按 Seed 和文件块单价计算；实际按剩余内容在卖家间分配采购预算，另计链上矿工费。关池余款退回钱包。</p>
     {purchase || demand.existingPurchaseSessionId ? <PurchaseProgress key={demand.seedHashHex} demand={demand} /> : null}
     <details className="msfile-market__discovery"><summary>查询详情</summary><dl className="msfile-checkout__details">
       <div><dt>需求编号</dt><dd><code>{demand.requestMessageId ?? "—"}</code></dd></div>
@@ -76,9 +76,8 @@ function QuoteBill({ quote }: { quote: MsFileBitfsQuoteView }) {
       {row("文件内容费参考上界", money(quoteContentReference(quote)), "Seed 单价＋其余块完整单价＋末项报价；已验收内容不重复购买")}
       {row("仲裁基础费", "待确定", "一次仲裁请求的固定费用")}
       {row("仲裁条目费", "待确定", "每条费用 × 本次仲裁条目数")}
-      {row("仲裁预留", "待确定", "基础费＋条目费；正常完成不支付仲裁费")}
       {row("结算矿工费", "待确定", "结算交易字节数 × 矿工费率，向上取整")}
-      {row("费用池金额", "待确定", "本池分配的内容预算＋仲裁预留＋结算矿工费")}
+      {row("费用池金额", "待确定", "本池分配的内容预算＋结算矿工费")}
       {row("开池矿工费", "待确定", "开池交易字节数 × 矿工费率，向上取整")}
       {row("需动用钱包金额", "待确定", "费用池金额＋开池矿工费；含关池可退回的余款")}
     </dl>
@@ -120,9 +119,6 @@ function PurchaseProgress({ demand }: { demand: MsFileBitfsDemandSnapshot }) {
     {demand.purchase?.feeBreakdown ? <dl className="msfile-bill__lines" aria-label="已计算费用分项">
       {([
         ["内容额度", demand.purchase.feeBreakdown.contentBudgetSatoshis],
-        ["仲裁基础费", demand.purchase.feeBreakdown.arbitrationBaseSatoshis],
-        [`仲裁条目费（每条 ${demand.purchase.feeBreakdown.arbitrationPerItemSatoshis} sats × ${demand.purchase.feeBreakdown.arbitrationItemCount}）`, (BigInt(demand.purchase.feeBreakdown.arbitrationPerItemSatoshis) * BigInt(demand.purchase.feeBreakdown.arbitrationItemCount)).toString()],
-        ["仲裁预留小计", demand.purchase.feeBreakdown.arbitrationReserveSatoshis],
         ["结算矿工费预留", demand.purchase.feeBreakdown.settlementReserveSatoshis],
       ] as const).map(([label, amount]) => <div className="msfile-bill__row" key={label}><dt>{label}</dt><dd>{money(amount)}</dd></div>)}
     </dl> : null}

@@ -1,5 +1,4 @@
 import { parseBitfsBuyerPurchaseManifest } from "keymaster-bitfs";
-import { arbitrationContentItemCount, arbitrationFeeForItems } from "./arbitrationFees.js";
 import { OnlinePaymentWait } from "./onlinePaymentWait.js";
 // 仲裁应用编排：SDK 验证协议，应用保存进度、调度在线超时并执行显式操作。
 // 构造函数和 list() 没有任务恢复副作用；重登不提交、不取回、不广播。
@@ -17,6 +16,7 @@ import { readBitfsBuyerLocalPaymentState } from "./buyerPoolState.js";
 import { bitfsWorkflowFacts } from "./sdk.js";
 import { sha256 } from "../sha256.js";
 import { commitPurchasedMsFileContent, inspectPurchasedMsFileSeed } from "../storage/msfileSeedStore.js";
+import { stageBitfsWindowContent } from "./windowContent.js";
 
 export interface BitfsArbitrationWorkflowDeps {
   owner: string;
@@ -113,27 +113,22 @@ export class BitfsArbitrationWorkflow {
         if (!request) {
           if (record.phase !== "delivery-prepared" || !record.pendingAuthorizationId) throw new Error("当前会话没有等待付款的有效交付");
           const pool = await this.sellerPool(record);
-          const endpoint = await this.endpoint(id, hex(pool.opening.arbiterPublicKey));
-          const info = await this.deps.transport.info?.({ endpoint, signal: this.deps.signal });
+          await this.endpoint(id, hex(pool.opening.arbiterPublicKey));
           this.deps.assertActive();
-          if (!info) throw new Error("仲裁服务未提供可核验费率");
           const prepared = await prepareSellerArbitration(bitfsWorkflowFacts(this.deps.now()), { pool,
             requestRaw: await this.evidence(id, `kind5-content-request-${record.pendingAuthorizationId}`),
             deliveryRaw: await this.evidence(id, `kind6-content-delivery-${record.pendingAuthorizationId}`),
           }, this.deps.signer);
           this.deps.assertActive();
           request = prepared.outbound.bytes();
-          const fee = arbitrationFeeForItems(info, arbitrationContentItemCount(request));
-          // 验证池容量和费用候选，未通过时不向服务提交托管请求。
-          inspectArbitrationCandidate(request, fee);
-          await this.save(id, "arbitration-fee", bytes(fee.toString()));
+          // 验证池容量和规范候选，未通过时不向服务提交托管请求。
+          inspectArbitrationCandidate(request);
           await this.save(id, "kind8-arbitration-request", request);
           record = await this.record(id);
           await this.deps.sessions.update(id, record.revision, { phase: "arbitration-prepared" }, this.deps.now());
         }
         const endpoint = await this.savedEndpoint(id);
-        const fee = BigInt(JSON.parse(new TextDecoder().decode(await this.evidence(id, "arbitration-fee"))));
-        const candidate = inspectArbitrationCandidate(request, fee);
+        const candidate = inspectArbitrationCandidate(request);
         let response = await this.deps.sessions.getEvidence(id, "kind9-arbitration-response");
         if (!response) {
           await this.setStatus(id, { state: "submitting", message: "正在提交仲裁；若中断，请手动重试" });
@@ -142,12 +137,12 @@ export class BitfsArbitrationWorkflow {
         }
         let transaction = await this.deps.sessions.getEvidence(id, "arbitrated-payment-transaction");
         if (!transaction) {
-          // SDK 重验回执及仲裁交易签名。签卖方之前严格绑定本地冻结费用候选。
+          // SDK 重验回执及仲裁交易签名。签卖方之前严格绑定本地重建的结算候选。
           transaction = await completeSellerArbitratedPayment(bitfsWorkflowFacts(this.deps.now()), { requestRaw: request, responseRaw: response }, {
             publicKey: () => this.deps.signer.publicKey(),
             sign: async (signing, signal) => {
               this.deps.assertActive();
-              if (signing.purpose !== "transaction" || !signing.transactionRaw || !equal(signing.transactionRaw, candidate.candidateRaw)) throw new Error("仲裁金额与已接受费用不符");
+              if (signing.purpose !== "transaction" || !signing.transactionRaw || !equal(signing.transactionRaw, candidate.candidateRaw)) throw new Error("仲裁候选与已保存交付证据不符");
               await this.save(id, "kind9-arbitration-response", response!);
               const digest = await this.deps.sessions.getEvidence(id, "arbitration-sign-digest");
               const signature = await this.deps.sessions.getEvidence(id, "arbitration-signature");
@@ -197,7 +192,7 @@ export class BitfsArbitrationWorkflow {
         const response = await this.deps.sessions.getEvidence(id, responseName) ?? await this.deps.transport.exchange({ endpoint, request, signal: this.deps.signal });
         this.deps.assertActive();
         const content = this.deps.contentForSession?.(record) ?? this.deps.content;
-        const staging = record.evidence.includes("download-plan") ? `bitfs-staging/by-seed/${record.seedHashHex}` : `bitfs-staging/${id}`;
+        const staging = `bitfs-staging/by-seed/${record.seedHashHex}`;
         const seed = (await content.get(`${staging}/seed.bin`))?.bytes;
         const verified = await verifyBuyerArbitratedContent({ pool, authorization, retrievalRequestRaw: request, retrievalResponseRaw: response, ...(seed ? { seed } : {}) });
         this.deps.assertActive();
@@ -209,7 +204,11 @@ export class BitfsArbitrationWorkflow {
         for (const payload of verified.payloads) {
           this.deps.assertActive();
           const hash = hex(await sha256(payload));
-          await content.put(hash === record.seedHashHex ? `${staging}/seed.bin` : `${staging}/blocks/${hash}.bin`, payload);
+          await stageBitfsWindowContent(content, {
+            seedHashHex: record.seedHashHex,
+            blockHashHex: hash === record.seedHashHex ? undefined : hash,
+            wire: payload,
+          }, this.deps.signal);
         }
         const retrieved = await this.record(id);
         await this.deps.sessions.update(id, retrieved.revision, { phase: "arbitration-retrieval" }, this.deps.now());

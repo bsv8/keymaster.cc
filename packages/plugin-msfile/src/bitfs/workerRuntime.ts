@@ -11,7 +11,6 @@ import { bitfsContentLockKey, withBitfsContentLock, createBitfsRetainedContentSt
 import { createBitfsPurchaseTasks, type BitfsPurchaseTask } from "./purchaseTasks.js";
 import { createBitfsDemandMonitor } from "./demandMonitor.js";
 import { inspectLocalMsFileSeed, listMsFileSeeds } from "../storage/msfileSeedStore.js";
-import { arbitrationFeeForItems } from "./arbitrationFees.js";
 import { prepareBitfsPoolRecoveryWithCurrentRevision } from "./funding.js";
 import { BitfsArbitrationWorkflow } from "./arbitrationWorkflow.js";
 import type { CoordinatorClientRequest, CoordinatorMsFileControl, CoordinatorResponse, MsFileErrorCode, ActiveKeyCrypto, BorrowedModuleFileStore, MsFileSellerSettings, SessionEpoch, ProtocolSpendService, P2pkhUtxoSnapshotResult, WocWorkerChainPort, ChannelPublishParams, ChannelPublishResult, ChannelMessageReceivedEventData, MsFileStreamSeedProgramSnapshot } from "@keymaster/contracts";
@@ -108,18 +107,6 @@ const msfileStreamSeedControlLinks = new Map<string, {
   controlOutboxId?: string;
 }>();
 let arbitrationScope: { key: string; controller: AbortController; promise: Promise<BitfsArbitrationWorkflow>; flow?: BitfsArbitrationWorkflow } | undefined;
-async function arbitrationReserve(service: MsFileServiceImpl, arbiterPublicKeys: readonly string[], display?: { base?: string; perItem?: string }): Promise<bigint> {
-  const endpoints = (await service.getSettingsSnapshot()).arbitrationServices;
-  const endpoint = endpoints.find(item => arbiterPublicKeys.includes(item.publicKeyHex));
-  if (!endpoint) throw new Error("报价没有可查询收费的可信仲裁方");
-  const info = await deps.executor({ type: "lane", laneId: "msfile", operation: { type: "bitfs-arbitration-info", endpoint } }) as import("./arbitrationClient.js").BitfsArbitrationInfo;
-  // 价格只取所选服务的认证 info；不把 test 部署的 10/1 硬编码到应用。
-  const amount = arbitrationFeeForItems(info, 1);
-  // 只投影已取得的数据，不增加请求、不改变金额或购买准入。
-  if (display) { display.base = String(info.baseSat); display.perItem = String(info.perItemSat); }
-  return amount;
-}
-
 async function arbitrationWorkflow(service?: MsFileServiceImpl): Promise<BitfsArbitrationWorkflow> {
   const identity = deps.session();
   const owner = identity.activePublicKeyHex;
@@ -186,7 +173,6 @@ async function arbitrationWorkflow(service?: MsFileServiceImpl): Promise<BitfsAr
         assertActive(); return true;
       },
       transport: {
-        info: async ({ endpoint, signal }) => await deps.executor({ type: "lane", laneId: "msfile", operation: { type: "bitfs-arbitration-info", endpoint } }, signal) as import("./arbitrationClient.js").BitfsArbitrationInfo,
         exchange: async ({ endpoint, request, signal }) => {
           assertActive(); const value = await deps.executor({ type: "lane", laneId: "msfile", operation: { type: "bitfs-arbitration-exchange", endpoint, request: request.slice() } }, signal);
           assertActive(); if (!(value instanceof Uint8Array)) throw new Error("仲裁响应不是字节"); return value;
@@ -420,12 +406,12 @@ async function restoreMsfileBitfsBuyerPurchaseSummary(input: {
   }
 
   let verifiedBlockCount = 0;
-  const prefix = `bitfs-staging/${latestCandidate.sessionId}/blocks/`;
+  const prefix = `bitfs-staging/by-seed/${latestCandidate.seedHashHex}/blocks/`;
   const contentStore = deps.files( "");
   let cursor: string | undefined;
   do {
     const page = await contentStore.list({ prefix, limit: 1000, ...(cursor === undefined ? {} : { cursor }) });
-    verifiedBlockCount += page.files.filter((file) => /^bitfs-staging\/[0-9a-z][0-9a-z._-]{0,127}\/blocks\/[0-9a-f]{64}\.bin$/u.test(file.path)).length;
+    verifiedBlockCount += page.files.filter(file => /^[0-9a-f]{64}\.bin$/u.test(file.path.slice(prefix.length))).length;
     cursor = page.nextCursor;
   } while (cursor !== undefined);
 
@@ -631,35 +617,37 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
     }
     const currentMaxFullBlockPriceSatoshis = evidencePriceLimit ?? null;
 
-    let verifiedBlockCount = 0;
+    const fileTaskForCount = await taskForSession(owner, session.seedHashHex, session.sessionId);
+    const historyPlanPath = fileTaskForCount && !fileTaskForCount.legacyPlan ? `download-plans/${session.seedHashHex}/${fileTaskForCount.taskId}.json` : `download-plans/${session.seedHashHex}.json`;
+    const historyPlan = await deps.files("bitfs-journal").get(historyPlanPath);
+    const history = historyPlan
+      ? JSON.parse(new TextDecoder().decode(historyPlan.bytes)) as { blocks?: Record<string, { state: string }>; blockHashesHex?: unknown }
+      : undefined;
+    const completedHashes = history && new Set(Object.entries(history.blocks ?? {})
+      .filter(([, block]) => block.state === "completed").map(([hash]) => hash));
+    const planTotalBlockCount = Array.isArray(history?.blockHashesHex) ? history.blockHashesHex.length : null;
+
+    let stagedBlockCount = 0;
     let verifiedBlockBytes = 0n;
     let verifiedBlockBytesKnown = true;
-    const stagingPrefix = `bitfs-staging/${session.sessionId}/blocks/`;
+    const stagingPrefix = `bitfs-staging/by-seed/${session.seedHashHex}/blocks/`;
     let cursor: string | undefined;
     do {
       const page = await contentStore.list({ prefix: stagingPrefix, limit: 1_000, ...(cursor === undefined ? {} : { cursor }) });
       for (const file of page.files) {
-        if (!/^bitfs-staging\/[0-9a-z][0-9a-z._-]{0,127}\/blocks\/[0-9a-f]{64}\.bin$/u.test(file.path)) continue;
-        verifiedBlockCount += 1;
-        if (Number.isSafeInteger(file.size) && (file.size ?? -1) >= 0) {
-          verifiedBlockBytes += BigInt(file.size!);
+        const block = /^([0-9a-f]{64})\.bin$/u.exec(file.path.slice(stagingPrefix.length));
+        if (!block || (completedHashes && !completedHashes.has(block[1]!))) continue;
+        stagedBlockCount += 1;
+        if (typeof file.size === "number" && Number.isSafeInteger(file.size) && file.size >= 0) {
+          verifiedBlockBytes += BigInt(file.size);
         } else {
           verifiedBlockBytesKnown = false;
         }
       }
       cursor = page.nextCursor;
     } while (cursor !== undefined);
-
-    const fileTaskForCount = await taskForSession(owner, session.seedHashHex, session.sessionId);
-    const historyPlanPath = fileTaskForCount && !fileTaskForCount.legacyPlan ? `download-plans/${session.seedHashHex}/${fileTaskForCount.taskId}.json` : `download-plans/${session.seedHashHex}.json`;
-    const historyPlan = await deps.files("bitfs-journal").get(historyPlanPath);
-    // 总块数以 Seed 清单为准（下载计划已登记时）；未知时为 null，不拿报价长度伪造。
-    let planTotalBlockCount: number | null = null;
-    if (historyPlan) {
-      const history = JSON.parse(new TextDecoder().decode(historyPlan.bytes)) as { blocks?: Record<string, { state: string; sessionId: string }>; blockHashesHex?: unknown };
-      verifiedBlockCount = Object.values(history.blocks ?? {}).filter(b => b.state === "completed").length;
-      if (Array.isArray(history.blockHashesHex)) planTotalBlockCount = history.blockHashesHex.length;
-    }
+    const verifiedBlockCount = completedHashes?.size ?? stagedBlockCount;
+    verifiedBlockBytesKnown &&= verifiedBlockCount === stagedBlockCount;
     const account = await ledger.getAccount({ ownerPublicKeyHex: owner, seedHashHex: session.seedHashHex, network: deps.network(), nowMs: Date.now() });
     const pool = account.pools.find((item) => item.poolId === session.sessionId);
     const dedicatedByOutpoint = new Map(account.utxos.map((utxo) => [`${utxo.txid}:${utxo.vout}`, utxo]));
@@ -714,7 +702,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
         }
         const state = await parsePaymentState(closeRaw, completedOpening.pool.opening);
         paidSatoshis = state.sellerAmountSatoshis;
-        const distributed = state.buyerAmountSatoshis + state.sellerAmountSatoshis + state.arbiterAmountSatoshis;
+        const distributed = state.buyerAmountSatoshis + state.sellerAmountSatoshis;
         poolStateFeeSatoshis = state.poolOutputSatoshis > distributed ? state.poolOutputSatoshis - distributed : 0n;
       } else if (localState.source !== "initial") {
         paidSatoshis = localState.sellerAmountSatoshis;
@@ -1324,13 +1312,8 @@ async function configureMsfileSellerRuntime(
       serialize: arbitration ? (id, run) => arbitration.exclusive(id, run) : undefined,
       onDelivered: arbitration ? id => arbitration.delivered(id, service.describeState().sellerSettings.paymentTimeoutSeconds) : undefined,
       onPaid: id => arbitration?.cancelWait(id),
+      async trustedArbiter(key) { return (await service.getSettingsSnapshot()).arbitrationServices.some(endpoint => endpoint.publicKeyHex === key); },
       signer,
-      async arbitrationFee(arbiterPublicKeyHex, itemCount) {
-        const endpoint = (await service.getSettingsSnapshot()).arbitrationServices.find(item => item.publicKeyHex === arbiterPublicKeyHex);
-        if (!endpoint) throw new Error("费用池仲裁方没有本网络可信收费服务");
-        const info = await deps.executor({ type: "lane", laneId: "msfile", operation: { type: "bitfs-arbitration-info", endpoint } }) as import("./arbitrationClient.js").BitfsArbitrationInfo;
-        return arbitrationFeeForItems(info, itemCount);
-      },
       sessions,
       content: sellerContent,
       broadcaster,
@@ -2485,7 +2468,7 @@ async function executeMsfileControlNow(
       const { arbitrationServices } = await service.getSettingsSnapshot();
       const endpoint = arbitrationServices.find(item => item.publicKeyHex === control.publicKeyHex && item.address === control.address);
       if (!endpoint) throw new Error("当前钱包未配置此仲裁服务");
-      value = await deps.executor({ type: "lane", laneId: "msfile", operation: { type: "bitfs-arbitration-info", endpoint } }, signal);
+      value = await deps.executor({ type: "lane", laneId: "msfile", operation: { type: "bitfs-arbitration-check", endpoint } }, signal);
       break;
     }
     case "bitfs.arbitration.list": {

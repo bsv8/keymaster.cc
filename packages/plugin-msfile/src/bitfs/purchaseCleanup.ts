@@ -42,9 +42,7 @@ export async function deleteBitfsPurchaseData(input: {
       await content.delete(`seeds/${seed}.ms`);
       await deleteBitfsPrefix(content, `storage/${seed}/`);
       await deleteBitfsPrefix(content, `bitfs-staging/by-seed/${seed}/`);
-      for (const record of selected) await deleteBitfsPrefix(content, `bitfs-staging/${record.sessionId}/`);
     } else {
-      for (const record of removed) await deleteBitfsPrefix(content, `bitfs-staging/${record.sessionId}/`);
       const alreadyHidden = await readBitfsHiddenHistory(journal, seed);
       const selectedIds = new Set(selected.map(s => s.sessionId));
       // 闲置报价不拥有内容；最后一个普通采购任务删掉后不再为闲置报价留副本。

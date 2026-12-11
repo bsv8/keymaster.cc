@@ -12,7 +12,7 @@ import type {
   MsFileCollectorConfig,
   MsFileCollectorStatus,
   MsFilePendingApprovalView,
-  MsFileArbitrationFeeInfo,
+  MsFileArbitrationConnectionStatus,
   MsFileArbitrationService,
   MsFileReadConcurrencySettings,
   MsFileSatoshiAmount,
@@ -121,7 +121,7 @@ export function MsFileSettings() {
 function ArbitrationServiceRow({ endpoint, service }: { endpoint: MsFileArbitrationService; service: MsFileService }) {
   const { t } = usePluginI18n();
   const request = useRef<AbortController>();
-  const [info, setInfo] = useState<MsFileArbitrationFeeInfo>();
+  const [info, setInfo] = useState<MsFileArbitrationConnectionStatus>();
   const [error, setError] = useState("");
   const [testing, setTesting] = useState(false);
 
@@ -164,7 +164,7 @@ function ArbitrationServiceRow({ endpoint, service }: { endpoint: MsFileArbitrat
     </div>
     <p><code>{endpoint.publicKeyHex}</code></p>
     <p><code>{endpoint.address}</code></p>
-    {info && <p role="status">{t("msfile.settings.arbitration.success", { base: info.baseSat, perItem: info.perItemSat })}</p>}
+    {info?.connected && <p role="status">{t("msfile.settings.arbitration.success")}</p>}
     {error && <p role="alert">{t("msfile.settings.arbitration.failure", { error })}</p>}
   </div>;
 }

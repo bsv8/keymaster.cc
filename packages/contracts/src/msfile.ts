@@ -541,10 +541,6 @@ export interface MsFileBitfsPurchaseSnapshot {
   /** 购买准备已经计算出的费用分项，仅供展示；缺省表示尚未计算或历史记录未保存。 */
   feeBreakdown?: {
     contentBudgetSatoshis: string;
-    arbitrationBaseSatoshis: string;
-    arbitrationPerItemSatoshis: string;
-    arbitrationItemCount: number;
-    arbitrationReserveSatoshis: string;
     settlementReserveSatoshis: string;
   };
   /** 用户为本文件选择的完整 Block 最高价；未使用文件专属上限时为 null。 */
@@ -804,11 +800,8 @@ export interface MsFileArbitrationService {
   address: string;
 }
 
-export interface MsFileArbitrationFeeInfo {
-  unit: "content-item";
-  baseSat: number;
-  perItemSat: number;
-  retentionSeconds: number;
+export interface MsFileArbitrationConnectionStatus {
+  connected: boolean;
 }
 
 export interface MsFileSettingsSnapshot {
@@ -960,7 +953,7 @@ export interface MsFileConnectGateway {
 /* ============== Service ============== */
 
 export interface MsFileService {
-  testArbitrationService?(endpoint: Pick<MsFileArbitrationService, "publicKeyHex" | "address">, signal?: AbortSignal): Promise<MsFileArbitrationFeeInfo>;
+  testArbitrationService?(endpoint: Pick<MsFileArbitrationService, "publicKeyHex" | "address">, signal?: AbortSignal): Promise<MsFileArbitrationConnectionStatus>;
   listBitfsArbitrations?(): Promise<MsFileArbitrationTask[]>;
   operateBitfsArbitration?(sessionId: string, action: "submit" | "retrieve" | "check"): Promise<void>;
   status(): MsFileServiceStatus;
