@@ -13,15 +13,36 @@ export const COLLECTOR_SIG_VERSION = 1;
 /** 提交端点默认路径。 */
 export const COLLECTOR_SUBMISSIONS_PATH = "/v1/submissions";
 
+/** 健康检查路径，与提交路径同级（/v1/health）。 */
+export const COLLECTOR_HEALTH_PATH = "/v1/health";
+
 /**
  * 归一化提交地址：已含提交路径（含自定义前缀）则原样使用，
  * 否则补上默认路径。兼容只填基地址的旧配置。
+ * 若误填健康接口地址（以 /v1/health 结尾），同级换回提交路径，
+ * 与 collectorHealthUrl 互为同级推导，避免实际上报落错路径。
  */
 export function collectorSubmissionUrl(endpoint: string): string {
   let trimmed = endpoint.trim();
   while (trimmed.endsWith("/")) trimmed = trimmed.slice(0, -1);
   if (trimmed.endsWith(COLLECTOR_SUBMISSIONS_PATH)) return trimmed;
+  if (trimmed.endsWith(COLLECTOR_HEALTH_PATH)) {
+    return trimmed.slice(0, trimmed.length - COLLECTOR_HEALTH_PATH.length) + COLLECTOR_SUBMISSIONS_PATH;
+  }
   return trimmed + COLLECTOR_SUBMISSIONS_PATH;
+}
+
+/**
+ * 由采集地址推导健康检查地址：与提交地址同级。
+ * 先归一化提交地址，再把末尾的 /v1/submissions 换成 /v1/health；
+ * 若地址本身已以 /v1/health 结尾则原样使用。
+ */
+export function collectorHealthUrl(endpoint: string): string {
+  let trimmed = endpoint.trim();
+  while (trimmed.endsWith("/")) trimmed = trimmed.slice(0, -1);
+  if (trimmed.endsWith(COLLECTOR_HEALTH_PATH)) return trimmed;
+  const submission = collectorSubmissionUrl(trimmed);
+  return submission.slice(0, submission.length - COLLECTOR_SUBMISSIONS_PATH.length) + COLLECTOR_HEALTH_PATH;
 }
 
 /** 请求头名。 */

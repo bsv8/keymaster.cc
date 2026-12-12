@@ -13,6 +13,7 @@ import type {
   MsFileAppPriceOverrideUpdate,
   MsFileCollectorConfig,
   MsFileCollectorConfigInput,
+  MsFileCollectorHealthResult,
   MsFileCollectorStatus,
   MsFileConnectAppContext,
   MsFileErrorCode,
@@ -266,6 +267,12 @@ export class MsFileServiceProxy implements MsFileFileService {
   /** 读取采集提交状态摘要。 */
   getCollectorStatus(): Promise<MsFileCollectorStatus> {
     return this.#control<MsFileCollectorStatus>({ type: "collector.status" });
+  }
+
+  /** 测试采集服务健康接口（GET /v1/health）；失败也返回结果，调用方取消时抛错。 */
+  testCollectorService(endpoint: string, signal?: AbortSignal): Promise<MsFileCollectorHealthResult> {
+    if (signal?.aborted) return Promise.reject(new MsFileServiceError("msfile_unavailable"));
+    return this.#control<MsFileCollectorHealthResult>({ type: "collector.health", endpoint }, signal);
   }
 
   upsertSupplier(input: unknown): Promise<void> {

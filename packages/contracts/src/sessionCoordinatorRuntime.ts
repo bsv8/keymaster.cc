@@ -16,6 +16,7 @@ import type { StorageRuntimeControllerStatus, StorageRuntimeSummary } from "./st
 import type { WalletColdStartSnapshot, WalletInitializeResult } from "./storage/wallet.js";
 import type {
   MsFileCollectorConfig,
+  MsFileCollectorHealthResult,
   MsFileCollectorStatus,
   MsFileSettingsSnapshot, MsFileBitfsBuyerSettings, MsFileReadConcurrencySettings, MsFileBitfsDemandSnapshot,
   MsFileArbitrationConnectionStatus, MsFileArbitrationTask, MsFileDemandMonitorSnapshot, MsFileBitfsTaskSnapshot, MsFileBitfsFundingPoolSnapshot,
@@ -67,12 +68,13 @@ export type CoordinatorMsFileControlResultFor<C extends CoordinatorMsFileControl
   C extends { type: "bitfs.purchase.tasks.list" } ? MsFileBitfsTaskSnapshot[] : C extends { type: "bitfs.funding.pools.list" } ? MsFileBitfsFundingPoolSnapshot[] :
   C extends { type: "supplier.probe" } ? MsFileSupplierProbeResult : C extends { type: "app-authorizations.list" } ? MsFileAppAuthorizationView[] :
   C extends { type: "approvals.pending" } ? CoordinatorMsFileStateEvent["pendingApprovals"] :
-  C extends { type: "collector.config.get" } ? MsFileCollectorConfig : C extends { type: "collector.status" } ? MsFileCollectorStatus : null;
+  C extends { type: "collector.config.get" } ? MsFileCollectorConfig : C extends { type: "collector.status" } ? MsFileCollectorStatus : C extends { type: "collector.health" } ? MsFileCollectorHealthResult : null;
   // 采集上报控制面结果：查询返回快照，变更返回 null。
   // Collector control results: queries return snapshots, mutations return null.
 export type CoordinatorMsFileCollectorResultFor<C extends CoordinatorMsFileControl> =
   C extends { type: "collector.config.get" } ? MsFileCollectorConfig :
-  C extends { type: "collector.status" } ? MsFileCollectorStatus : null;
+  C extends { type: "collector.status" } ? MsFileCollectorStatus :
+  C extends { type: "collector.health" } ? MsFileCollectorHealthResult : null;
 export type CoordinatorMsFileControlResult = MsFileServiceStatus | CoordinatorMsFileControlResultFor<CoordinatorMsFileControl> | undefined;
 export type CoordinatorMsFileDataResultFor<D extends CoordinatorMsFileData> = D extends { type: "stat" } ? MsFileStatResult : D extends { type: "read-seed" | "read-block" } ? MsFileReadResult : never;
 export type CoordinatorMsFileDataResult = CoordinatorMsFileDataResultFor<CoordinatorMsFileData> | undefined;
@@ -233,8 +235,9 @@ const demandMonitor = (value: unknown) => fields(value, "lastReceivedAtMs", {
 });
 function msControlResult(control: CoordinatorMsFileControl, value: unknown): unknown {
   switch (control.type) {
-    case "collector.config.get": return fields(value, "endpoint enabled");
-    case "collector.status": return fields(value, "enabled endpoint pendingCount inflight lastSuccessAt lastError");
+    case "collector.config.get": return fields(value, "defaultEndpoint enabled", { endpoints: copy });
+    case "collector.status": return fields(value, "enabled pendingCount inflight lastSuccessAt lastError", { endpoints: copy });
+    case "collector.health": return fields(value, "ok httpStatus status error");
     case "settings.get": return msSettings(value);
     case "bitfs.settings.get": return fields(value, "sellerRuntimeStatus", { sellerSettings, arbitrationServices: each(endpoint => fields(endpoint, "name publicKeyHex address")) });
     case "bitfs.settings.buyer.get": return buyerSettings(value);

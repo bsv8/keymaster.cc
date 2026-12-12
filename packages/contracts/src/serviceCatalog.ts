@@ -29,10 +29,11 @@ export function serviceOverride(network: BsvNetwork, service: Service): unknown 
     try { input = JSON.parse(env.VITE_KEYMASTER_DEV_SERVICES); }
     catch { throw new Error(`${path} 必须是合法 JSON`); }
     const config = object(input, path, ["main", "test"]);
-    for (const key of Object.keys(config)) object(config[key], `${path}.${key}`, Object.keys(legacyKeys));
+    for (const key of Object.keys(config)) object(config[key], `${path}.${key}`, Object.keys(catalog.main));
     const selected = (config[network] as Record<string, unknown> | undefined)?.[service];
     if (selected !== undefined) return selected;
   }
+  if (service === "collector") return undefined;
   if (service === "market" || service === "domain") {
     const key = service === "market" ? legacyKeys.market : `${legacyKeys.domain}_${network.toUpperCase()}_URL`;
     const baseUrl = env[key]?.trim();
@@ -44,7 +45,7 @@ export function serviceOverride(network: BsvNetwork, service: Service): unknown 
   catch { throw new Error(`${legacyKeys[service]} 必须是合法 JSON`); }
 }
 
-export function serviceBaseUrl(network: BsvNetwork, service: "market" | "domain"): string {
+export function serviceBaseUrl(network: BsvNetwork, service: "market" | "domain" | "collector"): string {
   const path = `${network}.${service}`;
   const override = serviceOverride(network, service);
   const config = override === undefined ? catalog[network][service] : object(override, path, ["baseUrl"]);

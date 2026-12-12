@@ -29,6 +29,7 @@ export function createMsfileControl(deps: {
   ensureService(): Promise<MsFileServiceImpl>;
   files(): BorrowedModuleFileStore;
   crypto(owner: string): ReturnType<CollectorHostDeps["crypto"]>;
+  defaultCollectorEndpoint(): string;
   diagnosticsEnabled(): boolean;
 }) {
   let writes = Promise.resolve();
@@ -73,8 +74,9 @@ export function createMsfileControl(deps: {
       case "collector.config.get":
       case "collector.config.update":
       case "collector.status":
+      case "collector.health":
       case "collector.description.set": {
-        value = await executeMsfileCollectorControl(control);
+        value = await executeMsfileCollectorControl(control, signal);
         break;
       }
       default: return response({ status: "validation-error", message: "Unknown MSFile control" });
@@ -93,6 +95,7 @@ export function createMsfileControl(deps: {
    */
   async function executeMsfileCollectorControl(
     control: Extract<CoordinatorMsFileControl, { type: `collector.${string}` }>,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const session = deps.session();
     const owner = session.activePublicKeyHex?.trim().toLowerCase();
@@ -106,6 +109,7 @@ export function createMsfileControl(deps: {
         return current.vaultStatus === "unlocked" && current.activePublicKeyHex?.trim().toLowerCase() === owner
           && current.sessionEpoch === epoch;
       },
+      defaultEndpoint: deps.defaultCollectorEndpoint(),
       diagnostics: deps.diagnosticsEnabled(),
     });
     switch (control.type) {
@@ -127,14 +131,16 @@ export function createMsfileControl(deps: {
       case "collector.config.get":
         return service.getConfig();
       case "collector.config.update": {
-        const input = control.input ?? {};
-        if (input.endpoint !== undefined && typeof input.endpoint !== "string") throw new Error("采集地址必须为字符串");
-        const config = await service.updateConfig(input);
-        if (config.enabled && config.endpoint !== "") await collectorBackfill(service);
+        const config = await service.updateConfig(control.input);
+        if ("enabled" in control.input && config.enabled) await collectorBackfill(service);
         return null;
       }
       case "collector.status":
         return service.getStatus();
+      case "collector.health": {
+        if (typeof control.endpoint !== "string") throw new Error("采集服务地址必须为字符串");
+        return service.testHealth(control.endpoint, signal);
+      }
       case "collector.description.set": {
         assertCollectorHash(control.seedHashHex);
         if (typeof control.description !== "string" || new TextEncoder().encode(control.description).byteLength > 2048) {

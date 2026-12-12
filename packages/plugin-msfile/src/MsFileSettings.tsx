@@ -4,10 +4,11 @@ import { useMsFileResources } from "./MsFileResourceContext.js";
 // 页面只在 Vault unlocked 时通过设置菜单进入。
 // 所有读写都通过 `msfile.service`；本组件不接触 platform K-V repository。
 
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   MsFileAppAuthorizationView,
   MsFileCollectorConfig,
+  MsFileCollectorConfigInput,
   MsFileCollectorStatus,
   MsFilePendingApprovalView,
   MsFileReadConcurrencySettings,
@@ -120,9 +121,21 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
   const [supplierEditorOpen, setSupplierEditorOpen] = useState(false);
   const [probingKey, setProbingKey] = useState<string | null>(null);
   const [probeResult, setProbeResult] = useState<{ key: string; ok: boolean; detail: string } | null>(null);
-  const [collectorEndpoint, setCollectorEndpoint] = useState("");
-  const [collectorEnabled, setCollectorEnabled] = useState(false);
+  const [collectorConfig, setCollectorConfig] = useState<MsFileCollectorConfig | null>(null);
+  const [collectorDraft, setCollectorDraft] = useState<string | null>(null);
+  const [collectorDialogError, setCollectorDialogError] = useState<string | null>(null);
+  // 新钱包缺省开启；reload 读到已保存配置后以保存值为准（含显式关闭）。
+  const [collectorEnabled, setCollectorEnabled] = useState(true);
   const [collectorStatus, setCollectorStatus] = useState<MsFileCollectorStatus | null>(null);
+  const [collectorSaving, setCollectorSaving] = useState(false);
+  const [collectorTesting, setCollectorTesting] = useState(false);
+  // 测试结果绑定被测地址：地址变化后旧结果不再展示（渲染时按地址过滤）。
+  const [collectorTestResult, setCollectorTestResult] = useState<{ endpoint: string; ok: boolean; text: string } | null>(null);
+  const collectorTestSeqRef = useRef(0);
+  // 首次配置读取成功前禁用开关和添加入口。
+  const [collectorConfigReady, setCollectorConfigReady] = useState(false);
+  const [collectorConfigLoadFailed, setCollectorConfigLoadFailed] = useState(false);
+  const collectorConfigReadyRef = useRef(false);
 
   const reload = useCallback(async () => {
     try {
@@ -132,12 +145,23 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
       try {
         const collectorConfig: MsFileCollectorConfig | undefined = await service.getCollectorConfig?.();
         if (collectorConfig) {
-          setCollectorEndpoint(collectorConfig.endpoint);
+          setCollectorConfig(collectorConfig);
           setCollectorEnabled(collectorConfig.enabled);
+          collectorConfigReadyRef.current = true;
+          setCollectorConfigReady(true);
+          setCollectorConfigLoadFailed(false);
+        } else if (!collectorConfigReadyRef.current) {
+          // 旧代理缺采集能力：不假装已加载，开关保持禁用并明确提示（见采集区）。
+          setCollectorConfigLoadFailed(true);
         }
+      } catch {
+        // 读取失败且从未成功：保持禁用并提示；已成功过则保留当前状态，不回退禁用。
+        if (!collectorConfigReadyRef.current) setCollectorConfigLoadFailed(true);
+      }
+      try {
         setCollectorStatus(await service.getCollectorStatus?.() ?? null);
       } catch {
-        // 旧代理缺采集能力时保持缺省展示，不污染已有设置加载。
+        setCollectorStatus(null);
       }
       setError(null);
     } catch (cause) {
@@ -165,19 +189,66 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
     }));
   }, [snapshot?.mediaBlockReadConcurrency, snapshot?.globalSeedReadConcurrency, snapshot?.globalBlockReadConcurrency, snapshot?.globalStatConcurrency]);
 
-  async function saveCollectorSettings() {
+  function editCollectorDraft(value: string | null) {
+    collectorTestSeqRef.current++;
+    setCollectorDraft(value);
+    setCollectorTesting(false);
+    setCollectorTestResult(null);
+    setCollectorDialogError(null);
+  }
+
+  async function changeCollector(input: MsFileCollectorConfigInput) {
+    if (!collectorConfigReady || collectorSaving || !service.updateCollectorConfig) return;
     setError(null);
     setStatusMessage(null);
-    if (!service.updateCollectorConfig) {
-      setError(t("msfile.settings.reportingUnsupported"));
+    setCollectorDialogError(null);
+    setCollectorSaving(true);
+    if ("enabled" in input) setCollectorEnabled(input.enabled);
+    try {
+      await service.updateCollectorConfig(input);
+      if ("add" in input) editCollectorDraft(null);
+      if ("remove" in input) setCollectorTestResult(null);
+      await reload();
+      if ("enabled" in input) setStatusMessage(t(input.enabled ? "msfile.settings.collector.enabledOn" : "msfile.settings.collector.enabledOff"));
+    } catch (cause) {
+      if ("enabled" in input) setCollectorEnabled(!input.enabled);
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if ("add" in input) setCollectorDialogError(message);
+      else setError(message);
+    } finally {
+      setCollectorSaving(false);
+    }
+  }
+
+  const draftUrl = collectorDraft?.trim() ?? "";
+  const canSaveCollector = collectorTestResult?.ok && collectorTestResult.endpoint === draftUrl;
+
+  async function testCollectorService(endpoint: string) {
+    setError(null);
+    setStatusMessage(null);
+    setCollectorTestResult(null);
+    setCollectorDialogError(null);
+    const seq = ++collectorTestSeqRef.current;
+    if (!service.testCollectorService) {
+      setCollectorTestResult({ endpoint, ok: false, text: t("msfile.settings.reportingUnsupported") });
       return;
     }
+    if (endpoint === "") {
+      setCollectorTestResult({ endpoint, ok: false, text: t("msfile.settings.collector.endpointEmpty") });
+      return;
+    }
+    setCollectorTesting(true);
     try {
-      await service.updateCollectorConfig({ endpoint: collectorEndpoint.trim(), enabled: collectorEnabled });
-      await reload();
-      setStatusMessage("采集设置已保存。");
+      const result = await service.testCollectorService(endpoint);
+      if (seq !== collectorTestSeqRef.current) return;
+      setCollectorTestResult({ endpoint, ok: result.ok, text: result.ok
+        ? t("msfile.settings.collector.testOk", { httpStatus: result.httpStatus ?? "" })
+        : t("msfile.settings.collector.testFailed", { error: result.error ?? t("msfile.settings.supplier.testFailed", { defaultValue: "Failed" }) }) });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (seq !== collectorTestSeqRef.current) return;
+      setCollectorTestResult({ endpoint, ok: false, text: t("msfile.settings.collector.testFailed", { error: cause instanceof Error ? cause.message : String(cause) }) });
+    } finally {
+      if (seq === collectorTestSeqRef.current) setCollectorTesting(false);
     }
   }
 
@@ -577,25 +648,40 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
           </div>
         </header>
         <div className="msfile-settings__form-grid">
-          <label className="msfile-settings__checkbox is-wide">
+          <label className="msfile-settings__switch is-wide">
             <input
               type="checkbox"
+              role="switch"
               checked={collectorEnabled}
-              onChange={(event) => setCollectorEnabled(event.target.checked)}
+              disabled={!collectorConfigReady || collectorSaving || !service.updateCollectorConfig}
+              onChange={(event) => void changeCollector({ enabled: event.target.checked })}
             />
+            <span className="msfile-settings__switch-track" aria-hidden="true"><span className="msfile-settings__switch-thumb" /></span>
             <span>{t("msfile.settings.collector.enable", { defaultValue: "启用采集上报" })}</span>
           </label>
-          <div className="msfile-settings__field is-wide">
-            <label htmlFor="msfile-collector-endpoint">{t("msfile.settings.collector.endpoint", { defaultValue: "采集服务地址" })}</label>
-            <input
-              id="msfile-collector-endpoint"
-              className="msfile-settings__control"
-              inputMode="url"
-              placeholder="https://collector.example.com"
-              value={collectorEndpoint}
-              onChange={(event) => setCollectorEndpoint(event.target.value)}
-            />
-          </div>
+          <ul className="msfile-settings__suppliers is-wide" style={{ gridColumn: "1 / -1" }}>
+            {collectorConfig?.endpoints.map(endpoint => (
+              <li key={endpoint} className="msfile-settings__supplier-card">
+                <div className="msfile-settings__supplier-header">
+                  <span style={{ overflowWrap: "anywhere" }}>{endpoint}</span>
+                  <div className="msfile-settings__supplier-actions">
+                    {endpoint === collectorConfig.defaultEndpoint && <strong>{t("msfile.settings.collector.default")}</strong>}
+                    <Button variant="secondary" disabled={collectorSaving || collectorTesting || !service.testCollectorService}
+                      onClick={() => void testCollectorService(endpoint)}>{t("msfile.settings.collector.test")}</Button>
+                    {endpoint !== collectorConfig.defaultEndpoint && (
+                      <Button variant="secondary" disabled={collectorSaving || !service.updateCollectorConfig}
+                        onClick={() => void changeCollector({ remove: endpoint })}>{t("msfile.settings.collector.delete")}</Button>
+                    )}
+                  </div>
+                </div>
+                {collectorDraft === null && collectorTestResult?.endpoint === endpoint && (
+                  <p className={collectorTestResult.ok ? "msfile-settings__ok" : "msfile-settings__error"} role={collectorTestResult.ok ? "status" : "alert"}>
+                    {collectorTestResult.text}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
           <div className="msfile-settings__field is-wide">
             <strong>{t("msfile.settings.collector.status", { defaultValue: "提交状态" })}</strong>
             <p>{collectorStatus
@@ -612,11 +698,33 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
               : t("msfile.settings.collector.statusUnknown")}</p>
           </div>
         </div>
+        {!collectorConfigReady && collectorConfigLoadFailed ? (
+          <p className="msfile-settings__error" role="alert">{t("msfile.settings.collector.loadFailed")}</p>
+        ) : null}
         <div className="msfile-settings__section-actions">
-          <Button onClick={() => void saveCollectorSettings()}>
-            {t("msfile.settings.collector.save", { defaultValue: "保存采集设置" })}
-          </Button>
+          <Button disabled={!collectorConfigReady || collectorSaving || collectorTesting || !service.updateCollectorConfig}
+            onClick={() => editCollectorDraft("")}>{t("msfile.settings.collector.add")}</Button>
         </div>
+        <Modal open={collectorDraft !== null} title={t("msfile.settings.collector.add")}
+          closeButtonLabel={t("msfile.settings.supplier.close")}
+          onClose={() => { if (!collectorSaving) editCollectorDraft(null); }}
+          footer={<Button disabled={!draftUrl || collectorTesting || collectorSaving || !service.testCollectorService}
+            onClick={() => canSaveCollector ? void changeCollector({ add: draftUrl }) : void testCollectorService(draftUrl)}>
+            {t(collectorTesting ? "msfile.settings.collector.testing" : canSaveCollector ? "msfile.settings.collector.save" : "msfile.settings.collector.test")}
+          </Button>}>
+          <div className="msfile-settings__field">
+            <label htmlFor="msfile-collector-endpoint">{t("msfile.settings.collector.endpoint")}</label>
+            <input id="msfile-collector-endpoint" className="msfile-settings__control" inputMode="url"
+              placeholder="https://collector.example.com" value={collectorDraft ?? ""} disabled={collectorSaving}
+              onChange={event => editCollectorDraft(event.target.value)} />
+            {collectorTestResult?.endpoint === draftUrl && (
+              <p className={collectorTestResult.ok ? "msfile-settings__ok" : "msfile-settings__error"} role={collectorTestResult.ok ? "status" : "alert"}>
+                {collectorTestResult.text}
+              </p>
+            )}
+            {collectorDialogError && <p className="msfile-settings__error" role="alert">{collectorDialogError}</p>}
+          </div>
+        </Modal>
       </section>
 
       <section className="msfile-settings__section" id="msfile-sources" aria-labelledby="msfile-sources-title">

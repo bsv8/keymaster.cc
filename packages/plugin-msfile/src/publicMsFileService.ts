@@ -19,6 +19,7 @@ export function createPublicMsFileService(service: MsFileService, assertActive: 
     ...(service.getCollectorConfig ? { getCollectorConfig: (...args: Parameters<NonNullable<MsFileService["getCollectorConfig"]>>) => call(() => service.getCollectorConfig!(...args)) } : {}),
     ...(service.updateCollectorConfig ? { updateCollectorConfig: (...args: Parameters<NonNullable<MsFileService["updateCollectorConfig"]>>) => call(() => service.updateCollectorConfig!(...args)) } : {}),
     ...(service.getCollectorStatus ? { getCollectorStatus: (...args: Parameters<NonNullable<MsFileService["getCollectorStatus"]>>) => call(() => service.getCollectorStatus!(...args)) } : {}),
+    ...(service.testCollectorService ? { testCollectorService: (...args: Parameters<NonNullable<MsFileService["testCollectorService"]>>) => call(() => service.testCollectorService!(...args)) } : {}),
     upsertSupplier: (...args: Parameters<MsFileService["upsertSupplier"]>) => call(() => service.upsertSupplier(...args)),
     deleteSupplier: (...args: Parameters<MsFileService["deleteSupplier"]>) => call(() => service.deleteSupplier(...args)),
     probeSupplier: (...args: Parameters<MsFileService["probeSupplier"]>) => call(() => service.probeSupplier(...args)),

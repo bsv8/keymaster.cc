@@ -1,5 +1,5 @@
 import { isBitfsControl } from "@keymaster/contracts";
-import { serviceOverride } from "@keymaster/contracts";
+import { serviceBaseUrl, serviceOverride } from "@keymaster/contracts";
 import { createConnectWorkerPlugin } from "@keymaster/plugin-connect/worker";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS } from "@keymaster/plugin-connect/assembly";
 import { MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS } from "@keymaster/plugin-market/assembly";
@@ -2532,6 +2532,7 @@ const bitfsBridge = createFileBridge("bitfs", currentMsfileSellerNetwork);
 const windowP2pExecutorTransport = createWindowP2pMsFileTransport(msfileBridge);
 
 const executeFileControl = createMsfileControl({
+  defaultCollectorEndpoint: () => serviceBaseUrl(bitfsNetwork(), "collector") + "/",
   session: networkSession,
   service: () => msfileWorkerLifecycle.service(),
   ensureService: () => ensureMsfileRuntime(),

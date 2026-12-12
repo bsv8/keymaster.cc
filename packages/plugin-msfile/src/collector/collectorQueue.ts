@@ -11,7 +11,9 @@ export const COLLECTOR_HOURLY_MS = 3_600_000;
 
 /** 发送中批次：固定的 gzip、签名与该批记录版本。 */
 export interface CollectorInflight {
-  /** 实际发送的 gzip Base64（重试复用，不反复压缩）。 */
+  /** 本批尚未尝试的服务。发送前持久化移除，重启也不重复投递。 */
+  remaining: string[];
+  /** 同批服务共用的 gzip Base64。 */
   gzipBase64: string;
   /** low-S DER hex。 */
   signatureHex: string;

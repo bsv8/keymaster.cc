@@ -1,8 +1,8 @@
-// 采集服务：队列、触发、签名、提交、重试的编排。
+// 采集服务：队列、触发、签名和串行提交的编排。
 // 调度与签名由 Worker 侧驱动；锁定后停止新签名，解锁后恢复。
 // dev 保留诊断日志，生产不输出诊断内容、不记录秘密。
 
-import type { ActiveKeyCrypto, BorrowedModuleFileStore, MsFileCollectorStatus } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, BorrowedModuleFileStore, MsFileCollectorConfig, MsFileCollectorConfigInput, MsFileCollectorHealthResult, MsFileCollectorStatus } from "@keymaster/contracts";
 import {
   COLLECTOR_HEADERS,
   COLLECTOR_SIG_VERSION,
@@ -10,6 +10,7 @@ import {
   collectorBase64Encode,
   collectorCanonicalJson,
   collectorDigestInput,
+  collectorHealthUrl,
   collectorHex,
   collectorSubmissionUrl,
   defaultCollectorGzip,
@@ -19,7 +20,6 @@ import {
   type CollectorSha256,
 } from "./collectorCodec.js";
 import {
-  COLLECTOR_EARLY_TRIGGER_COUNT,
   COLLECTOR_HOURLY_MS,
   collectorConfirm,
   collectorShouldTrigger,
@@ -28,9 +28,10 @@ import {
 } from "./collectorQueue.js";
 import { CollectorStore } from "./collectorState.js";
 
-/** 生产缺省退避：基线 30s、因子 2、上限 1h。 */
-const RETRY_BASE_MS = 30_000;
-const RETRY_CAP_MS = 3_600_000;
+/** 基址、提交 URL 和健康 URL 指向同一个服务。 */
+function endpointKey(endpoint: string): string {
+  return new URL(collectorSubmissionUrl(endpoint)).href;
+}
 
 /** 签名能力：Vault 受限摘要签名（der）。 */
 export interface CollectorSigner {
@@ -53,21 +54,20 @@ export interface CollectorServiceDeps {
   fetchFn?: typeof fetch;
   /** 存活检查间隔，缺省 60s。 */
   tickMs?: number;
-  /** 退避基线，缺省生产值；测试可注入小值。 */
-  retryBaseMs?: number;
+  defaultEndpoint: string;
   /** dev 诊断开关，生产保持关闭。 */
   diagnostics?: boolean;
 }
 
-/** 采集服务：同一时刻只发送一个批次，失败复用原 gzip 与签名。 */
+/** 采集服务：同一时刻只发送一个批次，同批串行发送，失败跳过。 */
 export class CollectorService {
   readonly #store: CollectorStore;
   readonly #deps: CollectorServiceDeps;
   #started = false;
   #stopped = false;
   #hourlyTimer: ReturnType<typeof setTimeout> | undefined;
-  #retryTimer: ReturnType<typeof setTimeout> | undefined;
-  #retryDelayMs = RETRY_BASE_MS;
+  #testedEndpoint: string | null = null;
+  #testSequence = 0;
   #sending = false;
 
   constructor(deps: CollectorServiceDeps) {
@@ -89,25 +89,37 @@ export class CollectorService {
     if (this.#started || this.#stopped) return;
     this.#started = true;
     this.#log("service.start");
-    void this.#recover().then(() => this.#armHourly());
+    void this.#resumeInflightIfNeeded().catch(error => this.#log("resume.failed", String(error)));
+    this.#armHourly();
   }
 
-  /** 停止调度与重试，不再发起新签名。锁定/撤销后调用。 */
+  /** 停止调度，不再发起新签名。锁定/撤销后调用。 */
   stop(): void {
     this.#stopped = true;
     if (this.#hourlyTimer !== undefined) clearTimeout(this.#hourlyTimer);
-    if (this.#retryTimer !== undefined) clearTimeout(this.#retryTimer);
     this.#hourlyTimer = undefined;
-    this.#retryTimer = undefined;
     this.#log("service.stop");
   }
 
-  async #recover(): Promise<void> {
-    if (!this.#alive()) return;
-    const doc = await this.#store.snapshot();
-    if (doc.inflight && doc.config.enabled && doc.config.endpoint !== "") {
-      this.#log("recover.inflight");
+  /** 仅恢复尚未尝试的目标，已尝试者不重发。 */
+  async #resumeInflightIfNeeded(): Promise<void> {
+    if (!this.#alive() || this.#sending) return;
+    let doc;
+    try {
+      doc = await this.#store.snapshot();
+    } catch (error) {
+      this.#log("resume.load-failed", error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (!doc.config.enabled || !doc.inflight) return;
+    // 快照返回后状态可能已变：取互斥前同步复核（与置位之间无 await，不会被并发入口穿透）。
+    if (!this.#alive() || this.#sending) return;
+    this.#sending = true;
+    try {
+      this.#log("resume.inflight");
       await this.#sendInflight();
+    } finally {
+      this.#sending = false;
     }
   }
 
@@ -129,17 +141,25 @@ export class CollectorService {
         this.stop();
         return;
       }
-      void this.#tickHourly().finally(() => this.#armHourly());
+      void this.#tickHourly().catch(error => this.#log("tick.failed", String(error))).finally(() => this.#armHourly());
     }, tickMs);
     this.#hourlyTimer.unref?.();
   }
 
   async #tickHourly(): Promise<void> {
-    const ready = await this.#store.update((doc) => {
-      if (!doc.config.enabled || doc.config.endpoint === "" || doc.inflight) return false;
-      if (Object.keys(doc.pending).length === 0) return false;
-      return this.nowMs() - doc.meta.lastAttemptAt >= COLLECTOR_HOURLY_MS;
-    });
+    // 先恢复未完成批次（含读取失败恢复后的首个调度周期）。
+    await this.#resumeInflightIfNeeded();
+    let ready: boolean;
+    try {
+      ready = await this.#store.snapshot().then(doc => {
+        if (!doc.config.enabled || doc.inflight) return false;
+        if (Object.keys(doc.pending).length === 0) return false;
+        return this.nowMs() - doc.meta.lastAttemptAt >= COLLECTOR_HOURLY_MS;
+      });
+    } catch (error) {
+      this.#log("tick.load-failed", error instanceof Error ? error.message : String(error));
+      return;
+    }
     if (ready) await this.#submit("hourly");
   }
 
@@ -176,27 +196,106 @@ export class CollectorService {
     }
   }
 
-  async getConfig(): Promise<{ endpoint: string; enabled: boolean }> {
-    const doc = await this.#store.snapshot();
-    return { ...doc.config };
+  #endpoints(custom: string[]): string[] {
+    const unique = new Map<string, string>();
+    for (const endpoint of [this.#deps.defaultEndpoint, ...custom]) {
+      // 旧配置中无效的地址仍需可见、可删除。
+      let key = endpoint;
+      try { key = endpointKey(endpoint); } catch { /* 保留原值 */ }
+      if (!unique.has(key)) unique.set(key, endpoint);
+    }
+    return [...unique.values()];
   }
 
-  async updateConfig(input: { endpoint?: string; enabled?: boolean }): Promise<{ endpoint: string; enabled: boolean }> {
-    const config = await this.#store.update((doc) => {
-      if (input.endpoint !== undefined) doc.config.endpoint = input.endpoint;
-      if (input.enabled !== undefined) doc.config.enabled = input.enabled;
-      return { ...doc.config };
+  async getConfig(): Promise<MsFileCollectorConfig> {
+    const { config } = await this.#store.snapshot();
+    return { enabled: config.enabled, defaultEndpoint: this.#deps.defaultEndpoint, endpoints: this.#endpoints(config.endpoints) };
+  }
+
+  async updateConfig(input: MsFileCollectorConfigInput): Promise<MsFileCollectorConfig> {
+    await this.#store.update(doc => {
+      const config = doc.config;
+      if ("enabled" in input && typeof input.enabled === "boolean") {
+        config.enabled = input.enabled;
+      } else if ("add" in input && typeof input.add === "string") {
+        const endpoint = input.add.trim();
+        if (endpoint !== this.#testedEndpoint) throw new Error("请先测试采集服务");
+        const endpoints = this.#endpoints(config.endpoints);
+        if (this.#endpoints([...endpoints, endpoint]).length === endpoints.length) throw new Error("采集服务已存在");
+        config.endpoints.push(endpoint);
+      } else if ("remove" in input && typeof input.remove === "string") {
+        if (!this.#endpoints(config.endpoints).slice(1).includes(input.remove)) throw new Error("不能删除默认或不存在的采集服务");
+        config.endpoints = config.endpoints.filter(url => url !== input.remove);
+        if (doc.inflight) doc.inflight.remaining = doc.inflight.remaining.filter(url => url !== input.remove);
+      } else {
+        throw new Error("无效的采集设置");
+      }
     });
-    this.#log("config.update", { enabled: config.enabled });
-    if (config.enabled && config.endpoint !== "") await this.#maybeEarly();
+    this.#testedEndpoint = null;
+    const config = await this.getConfig();
+    this.#log("config.update", { enabled: config.enabled, count: config.endpoints.length });
+    if (config.enabled && "enabled" in input) {
+      void this.#resumeInflightIfNeeded().then(() => this.#maybeEarly())
+        .catch(error => this.#log("resume.failed", String(error)));
+    }
     return config;
+  }
+
+  /**
+   * 测试采集服务：GET 健康接口（/v1/health），不依赖已保存配置、不发送文件信息。
+   * endpoint 可为完整提交 URL 或基地址，与提交地址同级推导健康地址。
+   * 网络/HTTP/响应不符均返回失败结果（不抛错），仅调用方取消时向上抛出。
+   */
+  async testHealth(endpoint: string, signal?: AbortSignal): Promise<MsFileCollectorHealthResult> {
+    const fail = (error: string, httpStatus: number | null = null, status: string | null = null): MsFileCollectorHealthResult => {
+      this.#log("health.failed", { error, httpStatus, status });
+      return { ok: false, httpStatus, status, error };
+    };
+    const sequence = ++this.#testSequence;
+    this.#testedEndpoint = null;
+    const target = endpoint.trim();
+    if (target === "") return fail("采集服务地址不能为空");
+    try {
+      const url = new URL(target);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        return fail("请使用不含凭据、查询参数或片段的 HTTP(S) 地址");
+      }
+    } catch {
+      return fail("采集服务地址不是合法 URL");
+    }
+    const timeout = typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(10_000) : undefined;
+    const combined = signal && timeout ? AbortSignal.any([signal, timeout]) : (signal ?? timeout);
+    const fetchFn = this.#deps.fetchFn ?? fetch;
+    let response: Response;
+    try {
+      response = await fetchFn(collectorHealthUrl(target), {
+        method: "GET",
+        ...(combined === undefined ? {} : { signal: combined }),
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+    const body = await response.json().catch(() => null) as { version?: unknown; status?: unknown; message?: unknown } | null;
+    const status = typeof body?.status === "string" ? body.status : null;
+    // 严格按协议：健康成功仅指 HTTP 200（与 Go SDK 一致），202 等非 200 一律失败。
+    if (response.status !== 200) {
+      const detail = typeof body?.message === "string" && body.message !== "" ? `: ${body.message}` : "";
+      return fail(`HTTP ${response.status}${detail}`, response.status, status);
+    }
+    if (body?.version !== 1 || status !== "ok") {
+      return fail(`响应不符合健康约定（version=${String(body?.version ?? "无")} status=${status ?? "无"}）`, response.status, status);
+    }
+    if (sequence === this.#testSequence) this.#testedEndpoint = target;
+    this.#log("health.ok", { status: response.status });
+    return { ok: true, httpStatus: response.status, status, error: null };
   }
 
   async getStatus(): Promise<MsFileCollectorStatus> {
     const doc = await this.#store.snapshot();
     return {
       enabled: doc.config.enabled,
-      endpoint: doc.config.endpoint,
+      endpoints: this.#endpoints(doc.config.endpoints),
       pendingCount: Object.keys(doc.pending).length,
       inflight: doc.inflight !== null,
       lastSuccessAt: doc.meta.lastSuccessAt,
@@ -206,20 +305,32 @@ export class CollectorService {
 
   async #maybeEarly(): Promise<void> {
     if (!this.#alive()) return;
-    const trigger = await this.#store.snapshot().then((doc) => {
-      if (!doc.config.enabled || doc.config.endpoint === "" || doc.inflight) return null;
-      return collectorShouldTrigger(Object.keys(doc.pending).length, this.nowMs(), doc.meta.lastAttemptAt) === "early" ? "early" : null;
-    });
+    let trigger: string | null;
+    try {
+      trigger = await this.#store.snapshot().then((doc) => {
+        if (!doc.config.enabled || doc.inflight) return null;
+        return collectorShouldTrigger(Object.keys(doc.pending).length, this.nowMs(), doc.meta.lastAttemptAt) === "early" ? "early" : null;
+      });
+    } catch (error) {
+      this.#log("maybe-early.load-failed", error instanceof Error ? error.message : String(error));
+      return;
+    }
     if (trigger) await this.#submit(trigger);
   }
 
   /** 测试与管理入口：忽略计时器立即尝试。 */
   async flush(): Promise<boolean> {
     if (!this.#alive()) return false;
-    const ready = await this.#store.snapshot().then((doc) => {
-      if (!doc.config.enabled || doc.config.endpoint === "" || doc.inflight) return false;
-      return Object.keys(doc.pending).length > 0;
-    });
+    let ready: boolean;
+    try {
+      ready = await this.#store.snapshot().then((doc) => {
+        if (!doc.config.enabled || doc.inflight) return false;
+        return Object.keys(doc.pending).length > 0;
+      });
+    } catch (error) {
+      this.#log("flush.load-failed", error instanceof Error ? error.message : String(error));
+      return false;
+    }
     if (!ready) return false;
     await this.#submit("manual");
     return true;
@@ -227,30 +338,30 @@ export class CollectorService {
 
   async #submit(trigger: string): Promise<void> {
     if (this.#sending || !this.#alive()) return;
-    const prepared = await this.#store.update((doc) => {
-      if (!doc.config.enabled || doc.config.endpoint === "" || doc.inflight) return null;
-      const records = Object.values(doc.pending);
-      if (records.length === 0) return null;
-      return { endpoint: doc.config.endpoint, records };
-    });
-    if (!prepared) return;
     this.#sending = true;
     try {
-      const canonical = new TextEncoder().encode(collectorCanonicalJson(prepared.records));
+      const { config, pending, inflight } = await this.#store.snapshot();
+      const records = Object.values(pending);
+      if (!config.enabled || inflight || !records.length) return;
+      const targets = this.#endpoints(config.endpoints);
+      const canonical = new TextEncoder().encode(collectorCanonicalJson(records));
       const gzip = await (this.#deps.gzip ?? defaultCollectorGzip)(canonical);
       const digest = await (this.#deps.sha256 ?? defaultCollectorSha256)(collectorDigestInput(gzip));
       const signer = await this.#buildSigner();
       const signature = await signer.signDigest(digest);
       const signatureHex = collectorHex(signature);
       await this.#store.update((doc) => {
+        const current = this.#endpoints(doc.config.endpoints);
         const inflight: CollectorInflight = {
+          remaining: targets.filter(url => current.includes(url)),
           gzipBase64: collectorBase64Encode(gzip),
           signatureHex,
           pubkeyHex: signer.pubkeyHex,
-          records: Object.fromEntries(prepared.records.map((record) => [record.seedHashHex, record])),
+          records: Object.fromEntries(records.map((record) => [record.seedHashHex, record])),
           trigger,
         };
         doc.inflight = inflight;
+        doc.meta.lastError = null;
         doc.meta.lastAttemptAt = this.nowMs();
       });
       await this.#sendInflight();
@@ -259,7 +370,6 @@ export class CollectorService {
       await this.#store.update((doc) => {
         doc.meta.lastError = error instanceof Error ? error.message : String(error);
       });
-      this.#scheduleRetry();
     } finally {
       this.#sending = false;
     }
@@ -283,87 +393,50 @@ export class CollectorService {
     };
   }
 
-  /** 发送发送中批次：成功只确认该批版本，失败保留原字节按退避重试。 */
+  /** 每个服务只尝试一次。先持久化进度，避免超时或重启重复上报。 */
   async #sendInflight(): Promise<void> {
-    const snapshot = await this.#store.snapshot();
-    const inflight = snapshot.inflight;
-    const endpoint = snapshot.config.endpoint;
-    if (!inflight || endpoint === "") return;
-    if (!this.#alive()) return;
-    const gzip = collectorBase64Decode(inflight.gzipBase64);
-    const fetchFn = this.#deps.fetchFn ?? fetch;
-    let response: Response;
-    try {
-      // 提交地址为完整 URL（含 path 原样使用，旧基地址自动补路径）。
-      response = await fetchFn(collectorSubmissionUrl(endpoint), {
-        method: "POST",
-        headers: {
-          "content-type": "application/gzip",
-          [COLLECTOR_HEADERS.pubkey]: inflight.pubkeyHex,
-          [COLLECTOR_HEADERS.signature]: inflight.signatureHex,
-          [COLLECTOR_HEADERS.sigVersion]: String(COLLECTOR_SIG_VERSION),
-        },
-        body: gzip as BodyInit,
+    const batch = (await this.#store.snapshot()).inflight;
+    if (!batch) return;
+    const gzip = collectorBase64Decode(batch.gzipBase64);
+    while (this.#alive()) {
+      const endpoint = await this.#store.update(doc => {
+        const current = doc.inflight;
+        if (!current || !doc.config.enabled || !this.#alive()) return null;
+        const active = this.#endpoints(doc.config.endpoints);
+        while (current.remaining.length) {
+          const next = current.remaining.shift()!;
+          if (active.includes(next)) return next;
+        }
+        // 全部目标均已处理（包括失败跳过），只结清该批版本。
+        collectorConfirm(doc.confirmed, doc.pending, current.records);
+        doc.inflight = null;
+        return null;
       });
-    } catch (error) {
-      await this.#fail(error instanceof Error ? error.message : String(error));
-      return;
-    }
-    if (!response.ok) {
-      const code = response.status === 401 ? "unauthorized"
-        : response.status === 429 ? "rate_limited"
-        : response.status === 400 || response.status === 413 ? "invalid_request" : "storage_failed";
-      if (code === "invalid_request" || code === "unauthorized") {
-        // 不可重试：丢弃该批次（保留队列，等待下次变化重新生成）。
-        await this.#store.update((doc) => {
-          doc.inflight = null;
-          doc.meta.lastError = `${code}: http-${response.status}`;
+      if (!endpoint || !this.#alive()) return;
+      let failure: string | null = null;
+      try {
+        const response = await (this.#deps.fetchFn ?? fetch)(collectorSubmissionUrl(endpoint), {
+          method: "POST",
+          headers: {
+            "content-type": "application/gzip",
+            [COLLECTOR_HEADERS.pubkey]: batch.pubkeyHex,
+            [COLLECTOR_HEADERS.signature]: batch.signatureHex,
+            [COLLECTOR_HEADERS.sigVersion]: String(COLLECTOR_SIG_VERSION),
+          },
+          body: gzip as BodyInit,
+          signal: AbortSignal.timeout(30_000),
         });
-        this.#log("send.rejected", { status: response.status });
-        return;
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const receipt = await response.json() as { archiveId?: string };
+        if (!receipt?.archiveId) throw new Error("missing archiveId");
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+        this.#log("send.skipped", failure);
       }
-      await this.#fail(`${code}: http-${response.status}`);
-      return;
+      await this.#store.update(doc => {
+        if (failure !== null) doc.meta.lastError = failure;
+        else doc.meta.lastSuccessAt = this.nowMs();
+      });
     }
-    const receipt = (await response.json().catch(() => ({}))) as { archiveId?: string };
-    if (!receipt.archiveId) {
-      await this.#fail("storage_failed: missing archiveId");
-      return;
-    }
-    await this.#store.update((doc) => {
-      if (!doc.inflight) return;
-      collectorConfirm(doc.confirmed, doc.pending, doc.inflight.records);
-      doc.inflight = null;
-      doc.meta.lastSuccessAt = this.nowMs();
-      doc.meta.lastError = null;
-    });
-    this.#retryDelayMs = this.#deps.retryBaseMs ?? RETRY_BASE_MS;
-    this.#log("send.ok", { archive: receipt.archiveId });
-  }
-
-  async #fail(reason: string): Promise<void> {
-    await this.#store.update((doc) => {
-      doc.meta.lastError = reason;
-    });
-    this.#log("send.failed", { reason });
-    this.#scheduleRetry();
-  }
-
-  #scheduleRetry(): void {
-    if (this.#stopped) return;
-    if (this.#retryTimer !== undefined) return;
-    const base = this.#deps.retryBaseMs ?? RETRY_BASE_MS;
-    if (this.#retryDelayMs < base) this.#retryDelayMs = base;
-    const delay = this.#retryDelayMs;
-    this.#retryDelayMs = Math.min(this.#retryDelayMs * 2, RETRY_CAP_MS);
-    this.#retryTimer = setTimeout(() => {
-      this.#retryTimer = undefined;
-      if (!this.#alive()) {
-        this.stop();
-        return;
-      }
-      void this.#sendInflight();
-    }, delay);
-    this.#retryTimer.unref?.();
   }
 }

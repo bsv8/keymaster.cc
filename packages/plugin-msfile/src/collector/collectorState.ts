@@ -14,8 +14,8 @@ const COLLECTOR_STATE_PATH = "collector/state.json";
 
 /** 采集配置。 */
 export interface CollectorPersistedConfig {
-  /** 采集服务地址，空表示未配置。 */
-  endpoint: string;
+  /** 仅保存用户添加的服务，默认地址由运行环境和钱包网络决定。 */
+  endpoints: string[];
   /** 启用开关。 */
   enabled: boolean;
 }
@@ -42,11 +42,11 @@ export interface CollectorDoc {
   };
 }
 
-/** 空文档。 */
+/** 空文档：采集开关对新钱包缺省开启；已保存配置中的显式 false 在 sanitizeDoc 中保留。 */
 export function emptyCollectorDoc(): CollectorDoc {
   return {
     version: COLLECTOR_STATE_VERSION,
-    config: { endpoint: "", enabled: false },
+    config: { endpoints: [], enabled: true },
     descriptions: {},
     confirmed: {},
     pending: {},
@@ -57,12 +57,20 @@ export function emptyCollectorDoc(): CollectorDoc {
 
 function sanitizeDoc(value: unknown): CollectorDoc {
   const doc = emptyCollectorDoc();
-  if (typeof value !== "object" || value === null) return doc;
+  // 根结构非法或版本不支持：明确抛错（调用方禁止写回），不以空文档覆盖原文件。
+  // 支持的旧文档缺少可选字段时，仍按下方兼容规则逐项补齐缺省。
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("采集状态文档根结构非法");
+  }
   const record = value as Record<string, unknown>;
-  if (record.version !== COLLECTOR_STATE_VERSION) return doc;
+  if (record.version !== COLLECTOR_STATE_VERSION) {
+    throw new Error(`不支持的采集状态文档版本：${String(record.version)}`);
+  }
   if (typeof record.config === "object" && record.config !== null) {
     const config = record.config as Record<string, unknown>;
-    if (typeof config.endpoint === "string") doc.config.endpoint = config.endpoint;
+    // 兼容原单地址配置和已签名的旧批次。
+    const addresses = Array.isArray(config.endpoints) ? config.endpoints : [config.endpoint];
+    doc.config.endpoints = addresses.filter((url): url is string => typeof url === "string" && !!url.trim());
     if (typeof config.enabled === "boolean") doc.config.enabled = config.enabled;
   }
   for (const key of ["descriptions", "confirmed", "pending"] as const) {
@@ -77,6 +85,9 @@ function sanitizeDoc(value: unknown): CollectorDoc {
     if (typeof inflight.gzipBase64 === "string" && typeof inflight.signatureHex === "string"
       && typeof inflight.pubkeyHex === "string" && typeof inflight.records === "object" && inflight.records !== null) {
       doc.inflight = {
+        remaining: Array.isArray(inflight.remaining)
+          ? inflight.remaining.filter((url): url is string => typeof url === "string")
+          : [...doc.config.endpoints],
         gzipBase64: inflight.gzipBase64,
         signatureHex: inflight.signatureHex,
         pubkeyHex: inflight.pubkeyHex,
@@ -94,41 +105,66 @@ function sanitizeDoc(value: unknown): CollectorDoc {
   return doc;
 }
 
-/** 采集状态存储：读改写串行，调用方无需加锁。 */
+/**
+ * 采集状态存储：读改写串行，调用方无需加锁。
+ *
+ * 只有确认文件不存在（新钱包）才使用空文档缺省；读取或 JSON 解析失败时
+ * 保留错误状态：snapshot/update 均拒绝（update 不执行 mutate、不写回），
+ * 下一次调用重新读取，成功后恢复。禁止把读取失败伪装成空文档再写回，
+ * 否则会覆盖已有配置、确认态与队列。
+ */
 export class CollectorStore {
-  #tail: Promise<CollectorDoc>;
+  #doc: CollectorDoc | null = null;
+  #loadAttempt: Promise<CollectorDoc> | null = null;
+  #queue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly store: BorrowedModuleFileStore) {
-    this.#tail = this.#load();
-  }
+  constructor(private readonly store: BorrowedModuleFileStore) {}
 
-  async #load(): Promise<CollectorDoc> {
-    try {
-      const object = await this.store.get(COLLECTOR_STATE_PATH);
-      if (!object) return emptyCollectorDoc();
-      return sanitizeDoc(JSON.parse(new TextDecoder().decode(object.bytes)));
-    } catch {
-      return emptyCollectorDoc();
+  async #ensureLoaded(): Promise<CollectorDoc> {
+    if (this.#doc) return this.#doc;
+    if (!this.#loadAttempt) {
+      this.#loadAttempt = (async () => {
+        const object = await this.store.get(COLLECTOR_STATE_PATH);
+        // 不存在才是新钱包；读取/解析错误向上抛，不生成空文档。
+        const doc = !object
+          ? emptyCollectorDoc()
+          : sanitizeDoc(JSON.parse(new TextDecoder().decode(object.bytes)) as unknown);
+        this.#doc = doc;
+        return doc;
+      })().finally(() => {
+        this.#loadAttempt = null;
+      });
     }
+    return this.#loadAttempt;
   }
 
   /** 原子读改写：mutate 内同步修改文档，保存后返回其返回值。 */
   update<T>(mutate: (doc: CollectorDoc) => T): Promise<T> {
-    const run = this.#tail.then(async (doc) => {
-      const result = mutate(doc);
-      await this.store.put(COLLECTOR_STATE_PATH, new TextEncoder().encode(JSON.stringify(doc)));
-      return { result, doc };
+    const run = this.#queue.then(async () => {
+      try {
+        const doc = await this.#ensureLoaded();
+        const result = mutate(doc);
+        await this.store.put(COLLECTOR_STATE_PATH, new TextEncoder().encode(JSON.stringify(doc)));
+        return result;
+      } catch (error) {
+        // 写入失败或加载失败：丢弃内存文档，下一次调用从磁盘重新读取，
+        // 不把未持久化的修改留在内存里继续被后续调用使用。
+        this.#doc = null;
+        throw error;
+      }
     });
-    // 失败不阻塞后续写入（回退到磁盘状态），但调用方仍能拿到本次错误。
-    this.#tail = run.then(
-      ({ doc }) => doc,
-      () => this.#load(),
+    this.#queue = run.then(
+      () => undefined,
+      () => undefined,
     );
-    return run.then(({ result }) => result);
+    return run;
   }
 
-  /** 只读快照（浅拷贝顶层，调用方不得直接修改后保存）。 */
+  /** 只读快照（浅拷贝顶层，调用方不得直接修改后保存）。读取失败时向上抛错，调用方据此保持禁用。 */
   snapshot(): Promise<CollectorDoc> {
-    return this.#tail.then((doc) => JSON.parse(JSON.stringify(doc)) as CollectorDoc);
+    return this.#queue.then(async () => {
+      const doc = await this.#ensureLoaded();
+      return JSON.parse(JSON.stringify(doc)) as CollectorDoc;
+    });
   }
 }

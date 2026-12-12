@@ -866,26 +866,37 @@ export type MsFileServiceStatus =
 
 /* ============== 采集上报 ============== */
 
-/** 采集提交配置；采集地址为空表示未配置。 */
+/** 按上报顺序排列的采集服务。内置服务不能移除。 */
 export interface MsFileCollectorConfig {
-  /** 采集服务地址，如 https://collector.example.com。Collector endpoint. */
-  endpoint: string;
-  /** 启用开关。Enabled flag. */
+  endpoints: string[];
+  defaultEndpoint: string | null;
   enabled: boolean;
 }
 
-/** 采集配置更新输入；字段缺省表示不改。 */
-export interface MsFileCollectorConfigInput {
-  endpoint?: string;
-  enabled?: boolean;
+/** 每次只改变一个设置，避免覆盖其他页面已保存的服务。 */
+export type MsFileCollectorConfigInput =
+  | { enabled: boolean }
+  | { add: string }
+  | { remove: string };
+
+/** 采集服务健康检查结果（GET /v1/health）；测试服务按钮展示用。 */
+export interface MsFileCollectorHealthResult {
+  /** 健康检查是否通过：HTTP 200 且响应版本为 1、状态为 "ok"。 */
+  ok: boolean;
+  /** HTTP 状态码；网络不可达等无响应情况为 null。 */
+  httpStatus: number | null;
+  /** 服务端返回的服务状态字符串（如 "ok"）；无有效响应时为 null。 */
+  status: string | null;
+  /** 失败原因（网络错误、HTTP 状态或响应不符）；通过时为 null。 */
+  error: string | null;
 }
 
 /** 采集提交状态摘要；设置页展示用。 */
 export interface MsFileCollectorStatus {
   /** 是否启用。Whether collection is enabled. */
   enabled: boolean;
-  /** 采集服务地址。Collector endpoint. */
-  endpoint: string;
+  /** 采集服务地址，按上报顺序排列。 */
+  endpoints: string[];
   /** 待提交记录数。Pending record count. */
   pendingCount: number;
   /** 是否有发送中批次。Whether a batch is in flight. */
@@ -989,6 +1000,8 @@ export interface MsFileService {
   updateCollectorConfig?(input: MsFileCollectorConfigInput): Promise<void>;
   /** 读取采集提交状态摘要（待提交数、最近成功/失败）。 */
   getCollectorStatus?(): Promise<MsFileCollectorStatus>;
+  /** 测试采集服务健康接口（GET /v1/health）；不提交文件信息，失败也返回结果不抛错。 */
+  testCollectorService?(endpoint: string, signal?: AbortSignal): Promise<MsFileCollectorHealthResult>;
   upsertSupplier(input: MsFileSupplierConfig): Promise<void>;
   deleteSupplier(supplierPublicKeyHex: string): Promise<void>;
   probeSupplier(supplierPublicKeyHex: string, signal?: AbortSignal): Promise<MsFileSupplierProbeResult>;

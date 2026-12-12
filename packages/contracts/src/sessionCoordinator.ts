@@ -297,6 +297,8 @@ export type CoordinatorMsFileControl =
   | { type: "collector.config.update"; input: MsFileCollectorConfigInput }
   /** 读取采集提交状态摘要。 */
   | { type: "collector.status" }
+  /** 测试采集服务健康接口（GET /v1/health）；endpoint 为完整提交 URL 或基地址。 */
+  | { type: "collector.health"; endpoint: string }
   /** 设置指定 Hash 的介绍并重新入队。 */
   | { type: "collector.description.set"; seedHashHex: string; description: string };
 

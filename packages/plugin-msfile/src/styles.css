@@ -106,7 +106,8 @@
 
 .msfile-settings__field.is-wide,
 .msfile-settings__form-grid > .is-wide,
-.msfile-settings__checkbox.is-wide {
+.msfile-settings__checkbox.is-wide,
+.msfile-settings__switch.is-wide {
   grid-column: 1 / -1;
 }
 
@@ -158,6 +159,76 @@ textarea.msfile-settings__control {
   gap: 8px;
   color: var(--text);
   font-size: 13px;
+}
+
+/* 苹果式拨动开关：原生 checkbox 仅作状态与键盘入口，轨道与滑块纯 CSS 呈现。 */
+.msfile-settings__switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.msfile-settings__switch input[type="checkbox"] {
+  position: absolute;
+  width: 51px;
+  height: 31px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.msfile-settings__switch-track {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 51px;
+  height: 31px;
+  padding: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+  transition: background-color .2s ease;
+}
+
+.msfile-settings__switch-thumb {
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%), 0 0 1px rgb(0 0 0 / 15%);
+  transition: transform .2s ease;
+}
+
+.msfile-settings__switch input[type="checkbox"]:checked + .msfile-settings__switch-track {
+  background: var(--success, #34c759);
+}
+
+.msfile-settings__switch input[type="checkbox"]:checked + .msfile-settings__switch-track .msfile-settings__switch-thumb {
+  transform: translateX(20px);
+}
+
+.msfile-settings__switch input[type="checkbox"]:focus-visible + .msfile-settings__switch-track {
+  outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.msfile-settings__switch input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+}
+
+.msfile-settings__switch:has(input[type="checkbox"]:disabled) {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msfile-settings__switch-track,
+  .msfile-settings__switch-thumb {
+    transition: none;
+  }
 }
 
 .msfile-settings__hint,
