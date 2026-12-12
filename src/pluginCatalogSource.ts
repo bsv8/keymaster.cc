@@ -13,7 +13,7 @@ import type {
 import { pagePlugin, pageSetup } from "@keymaster/plugin-page";
 import { marketPlugin, marketSetup } from "@keymaster/plugin-market";
 import { backgroundPlugin, backgroundSetup } from "@keymaster/plugin-background";
-import { msfilePlugin, msfileSetup } from "@keymaster/plugin-msfile";
+import { bitfsPlugin, bitfsSetup, msfilePlugin, msfileSetup } from "@keymaster/plugin-msfile";
 import { satSubscriptionPlugin, satSubscriptionSetup } from "@keymaster/plugin-sat-subscription";
 import { p2pkhPlugin, p2pkhSetup } from "@keymaster/plugin-p2pkh";
 import { connectPlugin, connectSetup } from "@keymaster/plugin-connect";
@@ -32,6 +32,7 @@ export const WEB_PLUGIN_IMPLEMENTATIONS: readonly { manifest: PluginManifest; se
   { manifest: storagePlatformPlugin, setup: storagePlatformSetup },
   { manifest: vaultPlugin, setup: vaultSetup },
   { manifest: msfilePlugin, setup: msfileSetup },
+  { manifest: bitfsPlugin, setup: bitfsSetup },
   { manifest: satSubscriptionPlugin, setup: satSubscriptionSetup },
   { manifest: connectPlugin, setup: connectSetup },
   { manifest: backgroundPlugin, setup: backgroundSetup },

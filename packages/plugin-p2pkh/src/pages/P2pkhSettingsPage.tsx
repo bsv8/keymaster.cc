@@ -13,7 +13,7 @@ export function P2pkhSettingsPage() {
 }
 function P2pkhSettingsEditor({ writer }: { writer: ChainFeePolicyWriter }) {
   const reader = useP2pkhResources();
-  const { t } = usePluginI18n();
+  const { t, language } = usePluginI18n();
   const fee = useOptionalResourceSelector<ChainFeeSnapshot, ChainFeeSnapshot | undefined>(reader, "p2pkh.chain-fee", [], snapshot => snapshot.data, undefined);
   const [draft, setDraft] = useState(() => fee ? String(fee.effectiveSatoshisPerKb) : "");
   const [dirty, setDirty] = useState(false);
@@ -43,7 +43,7 @@ function P2pkhSettingsEditor({ writer }: { writer: ChainFeePolicyWriter }) {
       <p>{t("p2pkh.settings.feeRatesHint")}</p>
       <p>{t("p2pkh.settings.feeEffective")}: {fee.effectiveSatoshisPerKb} sat/KB · {t(`p2pkh.settings.feeSource.${fee.source}`)}</p>
       <p>{t("p2pkh.settings.feeRecommended")}: {fee.recommendation ? `${fee.recommendation.fee} sat/KB` : t("p2pkh.settings.feePending")}</p>
-      {fee.updatedAtMs !== undefined ? <p>{t("p2pkh.settings.feeUpdated")}: {new Date(fee.updatedAtMs).toLocaleString()}</p> : null}
+      {fee.updatedAtMs !== undefined ? <p>{t("p2pkh.settings.feeUpdated")}: {new Date(fee.updatedAtMs).toLocaleString(language())}</p> : null}
       {fee.error ? <p role="status">{t("p2pkh.settings.feeRefreshFailed")} {fee.error}</p> : null}
       <TextInput label={t("p2pkh.settings.feeManual")} type="number" min="1" step="1" value={draft} disabled={busy}
         onChange={event => { setDraft(event.currentTarget.value); setDirty(true); }} hint="sat/KB" />

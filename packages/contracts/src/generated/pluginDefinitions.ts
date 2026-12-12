@@ -419,6 +419,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "kind": "local",
             "id": "msfile.bucket.service",
             "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "msfile.content",
+            "version": "1"
           }
         ],
         "privateProvides": [],
@@ -449,16 +454,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "本单元的 setup 或 UI 使用"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "p2pkh.protocol-spend",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "BitFS 专款交易只通过 P2PKH 受控 signer 预签；P2PKH 未启用时买方准备保持不可用",
-            "optional": true
           },
           {
             "capability": {
@@ -530,15 +525,8 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "msfile.stat",
             "msfile.seed.read",
             "msfile.block.read",
-            "msfile.seller.status",
             "msfile.import",
-            "msfile.content.read",
-            "msfile.content.status",
-            "msfile.content.open",
-            "msfile.content.price",
-            "msfile.content.range",
-            "msfile.streamseed.follow",
-            "msfile.streamseed.read"
+            "msfile.content.read"
           ]
         },
         "permissions": [],
@@ -546,13 +534,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "moduleId": "msfile",
             "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          },
-          {
-            "moduleId": "msfile",
-            "purposeId": "bitfs-journal",
             "authority": "built-in-module",
             "model": "files",
             "schemaVersion": 1
@@ -567,6 +548,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "msfile.service",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "msfile.connect-files",
             "version": "1"
           }
         ],
@@ -589,36 +575,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "shared-worker",
             "reason": "文件服务所属钱包身份"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "sat-subscription.service",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "BitFS 发现与信令使用 Channel；直接读文件不等待广播供应商",
-            "optional": true
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "woc.service",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "BitFS 资金恢复查询；缺席时文件设置仍可用",
-            "optional": true
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "woc.worker-broadcast",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "BitFS exact outbox 广播；缺席时不得派发",
-            "optional": true
           }
         ],
         "permissions": [],
@@ -632,14 +588,260 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           },
           {
             "moduleId": "msfile",
-            "purposeId": "bitfs-journal",
+            "purposeId": "app-settings",
+            "authority": "built-in-module",
+            "model": "files",
+            "schemaVersion": 1
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "bitfs",
+    "name": "BitFS",
+    "units": [
+      {
+        "id": "bitfs.window",
+        "runtime": "window-main",
+        "scopeKind": "owner-session",
+        "provides": [
+          {
+            "kind": "local",
+            "id": "bitfs.window-service",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "bitfs.management",
+            "version": "1"
+          }
+        ],
+        "privateProvides": [],
+        "dependencies": [
+          {
+            "capability": {
+              "kind": "local",
+              "id": "bitfs.coordinator-client-binding",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "买方与 Worker 通信"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "storage.file-clients",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "采购暂存和协议证据"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "msfile.content",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "读取本地文件及提交验收内容"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "msfile.service",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "预览已入库内容"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "p2pkh.protocol-spend",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "采购出资",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "i18n.service",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "交易页面翻译"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "vault.wallet-state",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "跟踪钱包作用域"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "breadcrumb.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "设置页导航"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "business.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "交易入口"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "page.ui.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "交易页面"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "resource.owned-access",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "交易页面读取本实例资源"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "登记交易和会话资源"
+          }
+        ],
+        "connect": {
+          "providerMethods": [
+            "bitfs.seller.status",
+            "bitfs.purchase",
+            "bitfs.purchase.open",
+            "bitfs.purchase.status",
+            "bitfs.purchase.price",
+            "bitfs.purchase.range",
+            "bitfs.streamseed.follow",
+            "bitfs.streamseed.read"
+          ]
+        },
+        "permissions": [],
+        "storages": [
+          {
+            "moduleId": "bitfs",
+            "purposeId": "",
             "authority": "built-in-module",
             "model": "files",
             "schemaVersion": 1
           },
           {
-            "moduleId": "msfile",
-            "purposeId": "app-settings",
+            "moduleId": "bitfs",
+            "purposeId": "journal",
+            "authority": "built-in-module",
+            "model": "files",
+            "schemaVersion": 1
+          }
+        ]
+      },
+      {
+        "id": "bitfs.coordinator-worker",
+        "runtime": "shared-worker",
+        "scopeKind": "owner-session",
+        "provides": [
+          {
+            "kind": "local",
+            "id": "bitfs.connect-service",
+            "version": "1"
+          }
+        ],
+        "privateProvides": [],
+        "dependencies": [
+          {
+            "capability": {
+              "kind": "local",
+              "id": "storage.file-clients",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "交易暂存与协议证据"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "vault.wallet-state",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "交易身份"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "msfile.connect-files",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "观察正式文件入库"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "sat-subscription.service",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "文件需求发现与信令",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "woc.service",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "查询链上交易",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "woc.worker-broadcast",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "派发已签名交易",
+            "optional": true
+          }
+        ],
+        "permissions": [],
+        "storages": [
+          {
+            "moduleId": "bitfs",
+            "purposeId": "",
+            "authority": "built-in-module",
+            "model": "files",
+            "schemaVersion": 1
+          },
+          {
+            "moduleId": "bitfs",
+            "purposeId": "journal",
             "authority": "built-in-module",
             "model": "files",
             "schemaVersion": 1
@@ -964,7 +1166,27 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "shared-worker",
-            "reason": "已声明的 MSFile 公开方法",
+            "reason": "MSFile 来源读取",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "msfile.connect-files",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "文件导入与已存文件读取",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "bitfs.connect-service",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "文件采购和 StreamSeed 交易",
             "optional": true
           }
         ],
@@ -1544,6 +1766,15 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
+              "id": "i18n.service",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "Market settings translations"
+          },
+          {
+            "capability": {
+              "kind": "local",
               "id": "page.ui.registry",
               "version": "1"
             },
@@ -1714,7 +1945,17 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "BitFS 只读工具",
+            "reason": "MSFile 来源查询",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "bitfs.window-service",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "BitFS 设置与报价查询",
             "optional": true
           },
           {

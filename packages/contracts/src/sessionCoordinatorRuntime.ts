@@ -56,7 +56,7 @@ export type CoordinatorStorageControlResultFor<C extends CoordinatorStorageContr
 export type CoordinatorStorageControlResult = CoordinatorStorageControlResultFor<CoordinatorStorageControl> | null | undefined;
 
 export type CoordinatorMsFileControlResultFor<C extends CoordinatorMsFileControl> =
-  C extends { type: "settings.get" } ? MsFileSettingsSnapshot : C extends { type: "settings.bitfsBuyer.get" } ? MsFileBitfsBuyerSettings :
+  C extends { type: "settings.get" } ? MsFileSettingsSnapshot : C extends { type: "bitfs.settings.get" } ? import("./msfile.js").BitfsSettingsSnapshot : C extends { type: "bitfs.settings.buyer.get" } ? MsFileBitfsBuyerSettings :
   C extends { type: "streamseed.program.follow" } ? MsFileStreamSeedProgramSnapshot :
   C extends { type: "streamseed.node.read" } ? MsFileStreamSeedReadResult :
   C extends { type: "streamseed.control.sign" } ? ArrayBuffer :
@@ -207,7 +207,7 @@ function ownerDataResponse(value: unknown): unknown { return copy(value); }
 const concurrencyFields = "mediaBlockReadConcurrency globalSeedReadConcurrency globalBlockReadConcurrency globalStatConcurrency";
 const price = (value: unknown) => fields(value, "seedMaxPriceSatoshis blockMaxPriceSatoshis");
 const sellerSettings = (value: unknown) => fields(value, "seedPriceSatoshis fullBlockPriceSatoshis maxBlocksPerBatch streamSeedMaxBlocksPerBatch quoteLifetimeSeconds paymentTimeoutSeconds maxConcurrentSales minRefundDelayBlocks", { supportedArbiterPublicKeys: copy });
-const buyerSettings = (value: unknown) => fields(value, "buyerAutoPurchaseEnabled maxFullBlockPriceSatoshis maxConcurrentDownloads refundDelayBlocks poolBlocks streamSeedPoolBlocks schedulerTotalSeats schedulerSeatsPerSeller schedulerFloatingSeats schedulerMode");
+const buyerSettings = (value: unknown) => fields(value, "buyerAutoPurchaseEnabled maxFullBlockPriceSatoshis maxConcurrentDownloads refundDelayBlocks poolBlocks streamSeedPoolBlocks schedulerTotalSeats schedulerSeatsPerSeller schedulerFloatingSeats schedulerRequestTimeoutMs schedulerMode");
 const supplier = (value: unknown) => fields(value, "name supplierPublicKeyHex enabled builtin", { addresses: copy });
 const appKey = (value: unknown) => fields(value, "ownerPublicKeyHex publisherPublicKeyHex appId");
 const appPolicy = (value: unknown) => fields(value, "updatedAt", { key: appKey, override: price });
@@ -236,7 +236,8 @@ function msControlResult(control: CoordinatorMsFileControl, value: unknown): unk
     case "collector.config.get": return fields(value, "endpoint enabled");
     case "collector.status": return fields(value, "enabled endpoint pendingCount inflight lastSuccessAt lastError");
     case "settings.get": return msSettings(value);
-    case "settings.bitfsBuyer.get": return buyerSettings(value);
+    case "bitfs.settings.get": return fields(value, "sellerRuntimeStatus", { sellerSettings, arbitrationServices: each(endpoint => fields(endpoint, "name publicKeyHex address")) });
+    case "bitfs.settings.buyer.get": return buyerSettings(value);
     case "settings.readConcurrency.get": return fields(value, concurrencyFields);
     case "streamseed.program.follow": return fields(value, "streamIdHex followed requestMessageId demandIdHex demandDigestHex expiresAtMs");
     case "streamseed.node.read": return fields(value, "status nodeId blockLengths content");

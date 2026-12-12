@@ -42,6 +42,7 @@ const PLATFORM_RESOURCES: I18nPluginResources = {
   namespace: COMMON_NS,
   resources: {
     en: {
+      "common.action.retry": "Retry",
       "common.action.save": "Save",
       "common.action.cancel": "Cancel",
       "common.action.confirm": "Confirm",
@@ -68,6 +69,7 @@ const PLATFORM_RESOURCES: I18nPluginResources = {
       "coordinator.unitUnavailable.unitUnknown": "Runtime unit is not registered"
     },
     "zh-CN": {
+      "common.action.retry": "重试",
       "common.action.save": "保存",
       "common.action.cancel": "取消",
       "common.action.confirm": "确认",

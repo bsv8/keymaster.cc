@@ -59,6 +59,7 @@ export interface MsFileRepository {
   putReadConcurrencySettings(settings: MsFileReadConcurrencySettings, updatedAt: number): Promise<void>;
   putMediaBlockReadConcurrency(settings: { mediaBlockReadConcurrency: number } | number, updatedAt: number): Promise<void>;
   /** 保存当前钱包的卖方交易条件。 */
+  getSellerSettings?(): Promise<MsFileSellerSettings>;
   putSellerSettings(settings: MsFileSellerSettings, updatedAt: number): Promise<void>;
   /** 读取独立文件中的买方策略；旧版文件缺失时返回关闭自动购买的安全缺省值。 */
   getBitfsBuyerSettings?(): Promise<MsFileBitfsBuyerSettings>;
@@ -118,13 +119,13 @@ export interface MsFileRepositoryStores {
   ownerPublicKeyHex: string;
   settings: BorrowedModuleFileStore;
   appSettings: BorrowedModuleFileStore;
+  bitfsSettings?(): BorrowedModuleFileStore;
 }
 
 interface StoredSettingSnapshot {
   priceLimits: MsFileGlobalPriceSettings | null;
   readConcurrency: MsFileReadConcurrencySettings;
   suppliers: MsFileSupplierConfig[];
-  sellerSettings?: MsFileSellerSettings;
 }
 
 interface StoredAppEntry {
@@ -196,8 +197,8 @@ function parseSupplier(value: unknown, index: number): MsFileSupplierConfig {
 function parseSettingFile(bytes: Uint8Array): StoredSettingSnapshot {
   const label = "MSFile setting.json";
   const record = decodeJsonObject(bytes, MAX_SETTING_FILE_BYTES, label);
-  assertKnownKeys(record, ["format", "version", "priceLimits", "readConcurrency", "suppliers", "seller"], label);
-  if (record.format !== MSFILES_SETTING_FORMAT || (record.version !== 1 && record.version !== 3)) fail(`${label} format/version is invalid`);
+  assertKnownKeys(record, ["format", "version", "priceLimits", "readConcurrency", "suppliers"], label);
+  if (record.format !== MSFILES_SETTING_FORMAT || record.version !== 4) fail(`${label} format/version is invalid`);
 
   let priceLimits: MsFileGlobalPriceSettings | null = null;
   if (record.priceLimits !== undefined) {
@@ -239,25 +240,7 @@ function parseSettingFile(bytes: Uint8Array): StoredSettingSnapshot {
       return parsed;
     });
   }
-  let sellerSettings: MsFileSellerSettings | undefined;
-  if (record.version === 3 && record.seller !== undefined) {
-    const seller = expectRecord(record.seller, `${label} seller`);
-    assertKnownKeys(seller, [
-      "seedPriceSatoshis",
-      "fullBlockPriceSatoshis",
-      "maxBlocksPerBatch",
-      "streamSeedMaxBlocksPerBatch",
-      "quoteLifetimeSeconds",
-      "paymentTimeoutSeconds",
-      "supportedArbiterPublicKeys",
-      "maxConcurrentSales",
-      "minRefundDelayBlocks",
-    ], `${label} seller`);
-    const normalized = normalizeMsFileSellerSettings(seller);
-    if (!normalized) fail(`${label} seller is invalid`);
-    sellerSettings = normalized;
-  }
-  return { priceLimits, readConcurrency, suppliers, sellerSettings };
+  return { priceLimits, readConcurrency, suppliers };
 }
 
 function parseBitfsBuyerSettingsFile(bytes: Uint8Array): MsFileBitfsBuyerSettings {
@@ -279,7 +262,7 @@ function serializeBitfsBuyerSettingsFile(settings: MsFileBitfsBuyerSettings): Ui
 function serializeSettingFile(snapshot: StoredSettingSnapshot): Uint8Array {
   const record: Record<string, unknown> = {
     format: MSFILES_SETTING_FORMAT,
-    version: 3,
+    version: 4,
     ...(snapshot.priceLimits === null ? {} : {
       priceLimits: {
         seedMaxPriceSatoshis: snapshot.priceLimits.seedMaxPriceSatoshis,
@@ -287,7 +270,6 @@ function serializeSettingFile(snapshot: StoredSettingSnapshot): Uint8Array {
       },
     }),
     readConcurrency: { ...snapshot.readConcurrency },
-    ...(snapshot.sellerSettings && { seller: snapshot.sellerSettings }),
     ...(snapshot.suppliers.length === 0 ? {} : {
       suppliers: snapshot.suppliers.map((supplier) => ({
         name: supplier.name,
@@ -386,6 +368,11 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
   // 生命周期绑定后网络不再变化；价格与文件句柄必须属于同一钱包身份。
   const defaultPrices = stores.network === undefined ? undefined : msFileDefaultPriceSettings(stores.network);
   const defaultSellerSettings = msFileDefaultSellerSettings(stores.network);
+  function bitfsSettingsStore(): BorrowedModuleFileStore {
+    const store = stores.bitfsSettings?.();
+    if (!store) throw new Error("BitFS settings are unavailable");
+    return store;
+  }
   let closed = false;
   const assertOpen = () => { if (closed) throw new Error("MSFile storage is closed"); };
 
@@ -429,12 +416,11 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
       const file = await stores.settings.get(SETTING_FILE);
       if (!file && defaultPrices === undefined) return null;
       const snapshot = file ? parseSettingFile(file.bytes) : emptySetting();
-      const seller = snapshot.sellerSettings ?? defaultSellerSettings;
       return {
         settings: snapshot.priceLimits ?? (defaultPrices === undefined ? null : { ...defaultPrices }),
         ...snapshot.readConcurrency,
         updatedAt: null,
-        sellerSettings: { ...seller, supportedArbiterPublicKeys: [...seller.supportedArbiterPublicKeys] },
+        sellerSettings: { ...defaultSellerSettings, supportedArbiterPublicKeys: [...defaultSellerSettings.supportedArbiterPublicKeys] },
       };
     },
     async putGlobalSettings(settings, updatedAt) {
@@ -467,27 +453,30 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
       snapshot.readConcurrency = normalized;
       await writeSetting(snapshot);
     },
+    async getSellerSettings() {
+      assertOpen();
+      const file = await bitfsSettingsStore().get("seller-settings.json");
+      if (!file) return defaultSellerSettings;
+      const settings = normalizeMsFileSellerSettings(decodeJsonObject(file.bytes, MAX_SETTING_FILE_BYTES, "BitFS seller settings"));
+      if (!settings) throw new Error("Invalid BitFS seller settings");
+      return settings;
+    },
     async putSellerSettings(settings, updatedAt) {
       assertOpen();
       void updatedAt;
       const normalized = normalizeMsFileSellerSettings(settings);
-      if (!normalized) throw new Error("invalid MSFile seller settings");
-      await mutateSetting((snapshot) => {
-        snapshot.sellerSettings = {
-          ...normalized,
-          supportedArbiterPublicKeys: [...normalized.supportedArbiterPublicKeys],
-        };
-      });
+      if (!normalized) throw new Error("Invalid BitFS seller settings");
+      await bitfsSettingsStore().put("seller-settings.json", encodeJsonObject({ ...normalized }));
     },
     async getBitfsBuyerSettings() {
       assertOpen();
-      const file = await stores.settings.get(BITFS_BUYER_SETTING_FILE);
+      const file = await bitfsSettingsStore().get(BITFS_BUYER_SETTING_FILE);
       return file ? parseBitfsBuyerSettingsFile(file.bytes) : { ...MSFILE_BITFS_BUYER_SETTINGS_DEFAULT };
     },
     async putBitfsBuyerSettings(settings, updatedAt) {
       assertOpen();
       void updatedAt;
-      await stores.settings.put(BITFS_BUYER_SETTING_FILE, serializeBitfsBuyerSettingsFile(settings));
+      await bitfsSettingsStore().put(BITFS_BUYER_SETTING_FILE, serializeBitfsBuyerSettingsFile(settings));
     },
     async listSuppliers() {
       assertOpen();

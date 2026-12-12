@@ -10,7 +10,6 @@ import {
   type ControlSigner,
 } from "streamseed";
 import type { MsFileP2pLaneOperation } from "../executorTransport.js";
-import { commitPurchasedMsFileContent } from "../storage/msfileSeedStore.js";
 import { createBitfsBuyerWindowSupport, type BitfsBuyerWindowRuntimeOptions } from "./buyerWindowRuntime.js";
 import { createBitfsPurchaseTasks } from "./purchaseTasks.js";
 import { createStreamSeedPurchase, StreamSeedPurchaseError, type StreamSeedVerifiedQuote } from "./streamSeedPurchase.js";
@@ -493,7 +492,6 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
           buyerAutoPurchaseEnabled: true,
           poolBlocks: settings.streamSeedPoolBlocks,
           maxFullBlockPriceSatoshis: quote.body.fullBlockPriceSatoshis.toString(10),
-          schedulerRequestTimeoutMs: 5_000,
         };
       },
       async publishDemand(seedHashHex, signal, onPrepared) {
@@ -536,8 +534,7 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
 
   async function commitNode(program: ProgramState, task: NodeTask, verified: BitfsVerifiedDownload, signal: AbortSignal): Promise<void> {
     const { seedHashHex, blockHashes, manifest } = verified;
-    await commitPurchasedMsFileContent({
-      store: options.content,
+    await options.content.commit({
       seedHashHex,
       seedBytes: verified.seedBytes,
       fileName: manifest.recommendedFilename,

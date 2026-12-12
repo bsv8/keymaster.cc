@@ -8,6 +8,7 @@ export interface MsFileWorkerStores {
   ownerPublicKeyHex: string;
   settings: BorrowedModuleFileStore;
   appSettings: BorrowedModuleFileStore;
+  bitfsSettings?(): BorrowedModuleFileStore;
 }
 
 export interface MsFileWorkerLifecyclePorts {
@@ -82,9 +83,6 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
         assertFresh();
         stores = boundStores;
         service = candidate;
-        const sellerStatus = await ports.configureSeller(candidate, owner, candidate.describeState().sellerSettings);
-        assertFresh();
-        candidate.setSellerRuntimeStatus(sellerStatus);
         ports.changed();
         return candidate;
       } catch (error) {

@@ -1,3 +1,4 @@
+import { startupText } from "./i18n/startup.js";
 // src/fatalCrashPage.ts
 // 统一系统级崩溃页（施工单 2026-06-30 001）。
 //
@@ -80,35 +81,35 @@ function buildDom(container: HTMLElement | null, snapshot: FatalErrorSnapshot): 
   const title = document.createElement("h1");
   title.style.cssText =
     "color:#e35a5a;margin:0 0 12px 0;font-size:18px;font-weight:600";
-  title.textContent = `${BRAND_WORDMARK} 启动/运行失败`;
+  title.textContent = `${BRAND_WORDMARK} ${startupText("crashTitle")}`;
   wrap.appendChild(title);
 
   const desc = document.createElement("p");
   desc.style.cssText = "margin:0 0 16px 0;color:#cfd3dc";
-  desc.textContent = "当前浏览器本地运行时发生不可恢复错误。应用已退出正常运行路径,无法继续提供服务。";
+  desc.textContent = startupText("crashDescription");
   wrap.appendChild(desc);
 
   const detailTitle = document.createElement("h2");
   detailTitle.style.cssText =
     "color:#e6e8ee;margin:16px 0 8px 0;font-size:14px;font-weight:600";
-  detailTitle.textContent = "诊断信息";
+  detailTitle.textContent = startupText("diagnostic");
   wrap.appendChild(detailTitle);
 
   const dl = document.createElement("dl");
   dl.style.cssText = "margin:0 0 16px 0;display:grid;grid-template-columns:120px 1fr;gap:4px 12px";
-  appendDlRow(dl, "阶段", sanitizeDiagnosticText(String(snapshot.phase)));
-  appendDlRow(dl, "时间", sanitizeDiagnosticText(snapshot.time));
-  appendDlRow(dl, "范围", sanitizeDiagnosticText(String(snapshot.scope)));
-  appendDlRow(dl, "来源", sanitizeDiagnosticText(String(snapshot.source)));
-  appendDlRow(dl, "应用 origin", sanitizeDiagnosticText(getAppOrigin() ?? "(unknown)"));
-  appendDlRow(dl, "摘要", sanitizeDiagnosticText(snapshot.message));
+  appendDlRow(dl, startupText("phase"), sanitizeDiagnosticText(String(snapshot.phase)));
+  appendDlRow(dl, startupText("time"), sanitizeDiagnosticText(snapshot.time));
+  appendDlRow(dl, startupText("scope"), sanitizeDiagnosticText(String(snapshot.scope)));
+  appendDlRow(dl, startupText("source"), sanitizeDiagnosticText(String(snapshot.source)));
+  appendDlRow(dl, startupText("origin"), sanitizeDiagnosticText(getAppOrigin() ?? startupText("unknown")));
+  appendDlRow(dl, startupText("summary"), sanitizeDiagnosticText(snapshot.message));
   wrap.appendChild(dl);
 
   const details = document.createElement("details");
   details.style.cssText = "margin-top:16px";
   const detailsSummary = document.createElement("summary");
   detailsSummary.style.cssText = "color:#e6e8ee;cursor:pointer;font-weight:600";
-  detailsSummary.textContent = "查看脱敏技术诊断";
+  detailsSummary.textContent = startupText("diagnosticDetails");
   details.appendChild(detailsSummary);
   const pre = document.createElement("pre");
   pre.style.cssText =
@@ -117,7 +118,7 @@ function buildDom(container: HTMLElement | null, snapshot: FatalErrorSnapshot): 
   details.appendChild(pre);
   const copy = document.createElement("button");
   copy.type = "button";
-  copy.textContent = "复制诊断信息";
+  copy.textContent = startupText("copyDiagnostic");
   copy.style.cssText = "margin-top:8px;padding:6px 10px;border-radius:4px;border:1px solid #2c333f;background:#2c333f;color:#e6e8ee;cursor:pointer;font:13px system-ui,-apple-system,sans-serif";
   const copyStatus = document.createElement("span");
   copyStatus.setAttribute("role", "status");
@@ -125,7 +126,7 @@ function buildDom(container: HTMLElement | null, snapshot: FatalErrorSnapshot): 
   copyStatus.style.cssText = "margin-left:8px;color:#cfd3dc";
   copy.addEventListener("click", () => {
     void copyDiagnosticText(diagnostic).then((copied) => {
-      copyStatus.textContent = copied ? "已复制脱敏诊断" : "复制失败，请手动选择诊断文本";
+      copyStatus.textContent = copied ? startupText("copiedDiagnostic") : startupText("copyFailed");
     });
   });
   details.appendChild(copy);
@@ -136,7 +137,7 @@ function buildDom(container: HTMLElement | null, snapshot: FatalErrorSnapshot): 
   actionRow.style.cssText = "margin-top:16px;display:flex;gap:8px;flex-wrap:wrap";
   const refresh = document.createElement("button");
   refresh.type = "button";
-  refresh.textContent = "刷新页面";
+  refresh.textContent = startupText("refresh");
   refresh.style.cssText = [
     "padding:8px 14px",
     "border-radius:4px",
@@ -179,7 +180,7 @@ function fallbackToPre(snapshot: FatalErrorSnapshot): void {
       redactionVersion: "diagnostic-v2",
       ...(snapshot.cause === undefined ? {} : { details: snapshot.cause })
     });
-    pre.textContent = `${BRAND_WORDMARK} 启动/运行失败\n${diagnostic}`;
+    pre.textContent = `${BRAND_WORDMARK} ${startupText("crashTitle")}\n${diagnostic}`;
     document.body.appendChild(pre);
   } catch {
     // final final:无法做任何事,放弃。

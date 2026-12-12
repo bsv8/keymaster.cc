@@ -1,14 +1,7 @@
-import { createBitfsBuyerWindowRuntime } from "./bitfs/buyerWindowRuntime.js";
-import { createStreamSeedBuyerWindowRuntime } from "./bitfs/streamSeedBuyerWindowRuntime.js";
-import { configureBitfsDebug } from "./bitfs/debug.js";
-import { createWindowWebRtcInterconnect } from "./bitfs/webrtcInterconnect.js";
 import { installWindowP2pExecutor } from "@keymaster/window-network/window";
-import { MsFileDemandsPage } from "./MsFileDemandsPage.js";
 import { createPublicMsFileService } from "./publicMsFileService.js";
 import { setupMsFileUriActions } from "./setupUriActions.js";
 import { URI_ACTION_REGISTRY_CAPABILITY } from "@keymaster/contracts";
-import { WOC_WORKER_BROADCAST_CAPABILITY, WOC_CAPABILITY } from "@keymaster/contracts";
-import { SAT_SUBSCRIPTION_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { STORAGE_FILE_CLIENTS_CAPABILITY } from "@keymaster/contracts";
 import { MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
@@ -17,41 +10,226 @@ import { OWNED_RESOURCE_ACCESS_CAPABILITY } from "@keymaster/contracts";
 import { I18N_SERVICE_CAPABILITY } from "@keymaster/contracts";
 // packages/plugin-msfile/src/manifest.ts
 // MSFile 插件清单：提供 `msfile.service`（页面侧 proxy）与设置菜单下的
-// /settings/local-files 本地文件页。设置真值、分 purpose K-V 与网络都在 Coordinator SharedWorker。
+// /settings/msfile 本地文件页。设置真值、分 purpose K-V 与网络都在 Coordinator SharedWorker。
 
 import type { I18nPluginResources, PluginManifest, PluginSetup, PluginContext } from "@keymaster/contracts";
 import { CENTRAL_STORAGE_DECLARATIONS } from "@keymaster/contracts";
-import { msfileErrorMessage } from "./msfileErrors.js";
+import { registerFileResources } from "./registerFileResources.js";
 import {
   BREADCRUMB_REGISTRY_CAPABILITY,
   BUSINESS_REGISTRY_CAPABILITY,
   PAGE_UI_REGISTRY_CAPABILITY,
   type VaultWalletState,
   VAULT_WALLET_STATE_CAPABILITY,
-  MSFILE_READ_CONCURRENCY_RECOMMENDED,
   MSFILE_SERVICE_CAPABILITY,
+  MSFILE_CONNECT_FILES_CAPABILITY,
   MSFILE_COORDINATOR_CONTROL_CAPABILITY,
-  P2PKH_PROTOCOL_SPEND_CAPABILITY,
   RESOURCE_REGISTRY_CAPABILITY,
   type MsFileCoordinatorControl,
   defineRuntimeUnitDependencies,
   type SessionCoordinatorClient,
 } from "@keymaster/contracts";
 import { MsFileServiceProxy } from "./msfileServiceProxy.js";
-import { MsFilePurchasesPage } from "./MsFilePurchasesPage.js";
 import { MsFileHomeFileWidget } from "./MsFileHomeFileWidget.js";
 import { MsFileSettings } from "./MsFileSettings.js";
 import { MsFileBucketHomeWidget, MsFileBucketPage } from "./MsFileBucketPage.js";
 import { MSFILE_BUCKET_SERVICE_CAPABILITY, createMsFileBucketService } from "./msfileBucketService.js";
-import { disposeAllMsFileMediaSessions, registerMsFileMediaResource } from "./msfileMediaResource.js";
+import { disposeAllMsFileMediaSessions } from "./msfileMediaResource.js";
+import { MSFILE_CONTENT_CAPABILITY, createMsFileContent } from "./msfileContent.js";
 import { MsFileP2pLane } from "./msfileLane.js";
 
 export const MSFILE_PLUGIN_ID = "msfile";
 
-const resources: I18nPluginResources = {
+export const resources: I18nPluginResources = {
   namespace: "common",
   resources: {
     en: {
+      "msfile.arbitration.settlementTx": "Settlement transaction",
+      "msfile.purchase.localFile": "Local file",
+      "msfile.purchase.quoteTimedOut": "Timed out waiting for quotes. This download has ended.",
+      "msfile.history.contentUnknown": "Seed manifest unknown",
+      "msfile.history.contentIncomplete": "Content incomplete",
+      "msfile.history.contentComplete": "Content complete",
+      "msfile.history.fundsNone": "No fee pools yet",
+      "msfile.history.fundsPending": "Settlement in progress",
+      "msfile.history.fundsSettled": "Settled",
+      "msfile.history.fundsProblem": "Unsettled funds require verification",
+      "msfile.execution.fundingReadFailed": "Could not read funding details: ",
+      "msfile.execution.openingAmount": "Pool opening amount: {{amount}}",
+      "msfile.quote.overLimit": "Above the selected limit for this file",
+      "msfile.quote.noArbitrator": "No arbitrator is available for this quote",
+      "msfile.quote.completed": "Purchase complete",
+      "msfile.quote.viewProgress": "View purchase progress",
+      "msfile.quote.alreadyPurchased": "This Seed has already been purchased",
+      "msfile.quote.finishCurrent": "Finish the current purchase first",
+      "msfile.quote.buy": "Buy this quote",
+      "msfile.quote.tailBlock": "Price for final block",
+      "msfile.quote.tailBlockHint": "Quote for the last hash in the manifest",
+      "msfile.quote.seedPending": "Unknown (awaiting Seed verification)",
+      "msfile.quote.declared": "Declared in the quote for reference",
+      "msfile.quote.estimate": "Estimated maximum content cost",
+      "msfile.quote.estimateHint": "Seed price plus the full-block prices and the final block quote. Verified content is excluded from repeat purchases.",
+      "msfile.quote.arbitrationBase": "Arbitration base fee",
+      "msfile.quote.arbitrationBaseHint": "Fixed fee per arbitration request",
+      "msfile.quote.arbitrationEntry": "Arbitration entry fee",
+      "msfile.quote.arbitrationEntryHint": "Fee per entry multiplied by the number of entries",
+      "msfile.quote.settlementFee": "Settlement network fee",
+      "msfile.quote.settlementFeeHint": "Settlement transaction size multiplied by the fee rate, rounded up",
+      "msfile.quote.poolAmount": "Fee pool amount",
+      "msfile.quote.poolAmountHint": "Content budget for this pool plus the settlement network fee",
+      "msfile.quote.openingFee": "Pool opening network fee",
+      "msfile.quote.openingFeeHint": "Opening transaction size multiplied by the fee rate, rounded up",
+      "msfile.quote.walletAmount": "Amount required from wallet",
+      "msfile.quote.walletAmountHint": "Fee pool amount plus its opening network fee, including any balance returned when the pool closes",
+      "msfile.execution.contentBudget": "Content budget",
+      "msfile.execution.feeReserve": "Settlement network fee reserve",
+      "msfile.execution.poolNotOpen": "Pool not opened",
+      "msfile.execution.poolSettling": "Settling pool funds",
+      "msfile.execution.poolSettled": "Settled",
+      "msfile.pools.states.opening-presign": "Opening presign pending",
+      "msfile.pools.states.funding-pending": "Opening result awaiting verification",
+      "msfile.pools.states.funding-failed": "Opening failed; input release awaiting verification",
+      "msfile.pools.states.open": "Pool open",
+      "msfile.pools.states.recovery-pending": "Return awaiting verification",
+      "msfile.pools.states.closed": "Pool closed",
+      "msfile.purchases.task.stopping": "New work stopped; completing work in progress",
+      "msfile.purchases.task.stopped": "New work stopped",
+      "msfile.purchases.task.insufficientFunds": "Insufficient funds",
+      "msfile.quote.sellerCount": "Sellers: {{count}}",
+      "msfile.quote.batchSize": "Maximum blocks per batch",
+      "msfile.quote.arbitratorCount": "{{count}}",
+      "msfile.quote.amountPending": "Pending",
+      "msfile.execution.insufficientFunds": "Insufficient funds. No new purchases are being started. Issued authorizations or outstanding commitments: {{status}}. Adding funds will not resume this task automatically.",
+      "msfile.arbitration.title": "Arbitration and file recovery",
+      "msfile.arbitration.manual": "Signing in again shows progress. Choose an action below to submit arbitration, broadcast or retrieve a file.",
+      "msfile.arbitration.refresh": "Refresh status",
+      "msfile.arbitration.empty": "No pending arbitration or file recovery records.",
+      "msfile.arbitration.seller": "Seller",
+      "msfile.arbitration.buyer": "Buyer",
+      "msfile.arbitration.retrieve": "Retrieve file through arbitration",
+      "msfile.arbitration.check": "Check settlement status",
+      "msfile.arbitration.resume": "Request arbitration or resume settlement",
+      "msfile.settings.sellerInvalid": "Check the seller price, quote lifetime, arbitrator public key, concurrency limit and minimum refund wait in blocks.",
+      "msfile.settings.buyerInvalid": "Check the automatic price limit per block, file task count, refund wait in blocks, scheduler batch size and slots. Use positive integers and fewer flexible slots than total slots. Set the stall timeout to 100–60000 ms.",
+      "msfile.settings.buyerUnavailable": "This MSFile connection does not support BitFS buyer settings.",
+      "msfile.settings.paymentWait": "Payment wait timeout (seconds)",
+      "msfile.settings.paymentWaitHelp": "Defaults to 60 seconds for this online delivery. After signing in again, use the arbitration record to continue manually.",
+      "msfile.settings.fixedArbitrator": "Fixed arbitration service (cannot be edited or removed)",
+      "msfile.settings.arbitratorMissing": "No arbitration service configured.",
+      "msfile.pools.unverified": "Awaiting verification",
+      "msfile.pools.title": "Pending fee pools",
+      "msfile.pools.description": "Fee pools have their own records. Deleting files or purchase history leaves unsettled funds here for settlement or refunds.",
+      "msfile.pools.loadFailed": "Unable to load fee pools:",
+      "msfile.pools.loading": "Reading fee pool records…",
+      "msfile.pools.empty": "No pending fee pools.",
+      "msfile.pools.file": "Related file",
+      "msfile.pools.seller": "Seller",
+      "msfile.pools.status": "Status",
+      "msfile.pools.amount": "Pool amount",
+      "msfile.pools.balance": "Funds in pool",
+      "msfile.pools.returnPending": "Pending return",
+      "msfile.pools.actions": "Actions",
+      "msfile.pools.historyDeleted": "· Purchase history deleted",
+      "msfile.pools.inputs": ", input release awaiting verification",
+      "msfile.pools.manage": "Manage funds",
+      "msfile.pools.clear": "Clear settled record",
+      "msfile.pools.evidenceMissing": "Recovery evidence is missing. Review this pool.",
+      "msfile.purchase.taskCreated": "Purchase task created. See progress and funding below.",
+      "msfile.purchase.quotesReceived": "Seller quotes are available. Review them to choose a seller.",
+      "msfile.purchase.summary": "File summary",
+      "msfile.purchase.file": "File",
+      "msfile.purchase.searching": "Looking up file",
+      "msfile.purchase.history": "Purchase history",
+      "msfile.purchase.size": "Size",
+      "msfile.purchase.unknown": "Pending confirmation",
+      "msfile.purchase.blocks": "File blocks",
+      "msfile.purchase.localStatus": "Local status",
+      "msfile.purchase.available": "Complete file available",
+      "msfile.purchase.notChecked": "Unchecked",
+      "msfile.purchase.checking": "Checking",
+      "msfile.purchase.noCompleteFile": "Complete file unavailable",
+      "msfile.purchase.identifier": "File identifier",
+      "msfile.purchase.otherTab": "Another tab is downloading this file. This tab shows its progress.",
+      "msfile.purchase.stopped": "The download stopped. Progress was saved.",
+      "msfile.purchase.continue": "Resume download",
+      "msfile.purchase.priceFilter": "Seller price filter",
+      "msfile.purchase.priceLimit": "Maximum price per full block",
+      "msfile.purchase.filePriceLimit": "Maximum price per full block for this file",
+      "msfile.purchase.priceUnit": "sats per full block",
+      "msfile.purchase.priceHint": "This limit filters quotes. Settlement uses the seller’s quote. Quote changes do not raise your selected limit.",
+      "msfile.purchase.preview": "Preview and save",
+      "msfile.quote.configuration": "Sellers and purchase settings",
+      "msfile.quote.title": "Seller quotes",
+      "msfile.quote.description": "Compare unit prices and recent speeds, then choose a seller.",
+      "msfile.quote.preparing": "Preparing purchase. Checking the quote, funds and seller connection…",
+      "msfile.quote.signed": "Verified seller quotes",
+      "msfile.quote.seller": "Seller",
+      "msfile.quote.preparingAction": "Preparing purchase…",
+      "msfile.quote.existing": "Purchase already in progress",
+      "msfile.quote.seedPrice": "Price per Seed",
+      "msfile.quote.blockPrice": "Price per full block",
+      "msfile.quote.speed": "Recent speed",
+      "msfile.quote.unknown": "Unknown",
+      "msfile.quote.upperBound": "Maximum content cost for the complete file",
+      "msfile.quote.viewPurchase": "View purchase details",
+      "msfile.quote.details": "Quote details and fees",
+      "msfile.quote.awaiting": "Request sent. Valid quotes will appear here as they arrive.",
+      "msfile.quote.costHint": "The estimate uses Seed and block prices. The purchase budget is split among sellers for the remaining content. Network fees are separate. The wallet receives any balance when a pool closes.",
+      "msfile.quote.requestDetails": "Request details",
+      "msfile.quote.requestId": "Request ID",
+      "msfile.quote.requestExpiry": "Request expires",
+      "msfile.quote.feeHint": "Fees are determined when preparing to open a pool. Confirmed amounts appear in purchase progress and settlement details. Pending amounts may be nonzero.",
+      "msfile.quote.expiry": "Quote expires",
+      "msfile.quote.arbitrators": "Available arbitrators",
+      "msfile.quote.sellerKey": "Seller public key",
+      "msfile.execution.title": "Content progress and settlement",
+      "msfile.execution.task": "Current purchase task",
+      "msfile.execution.existing": "This file already has an active purchase. Open its details to manage it.",
+      "msfile.execution.manage": "Manage task",
+      "msfile.execution.breakdown": "Fee breakdown",
+      "msfile.execution.content": "Content verification",
+      "msfile.execution.settlement": "Settlement",
+      "msfile.execution.noPool": "No fee pools yet",
+      "msfile.execution.settled": "Fee pools settled",
+      "msfile.execution.checking": "Checking each pool",
+      "msfile.execution.accounting": "Content verification and settlement have separate records. Change outside the pools and received refunds remain available.",
+      "msfile.execution.sellerPools": "Fee pools by seller",
+      "msfile.execution.fundingStatus": "Funding status",
+      "msfile.execution.payable": "Signed amount payable to seller",
+      "msfile.execution.fees": "Known or estimated miner fees",
+      "msfile.execution.poolFunds": "Funds in pool",
+      "msfile.execution.pendingReturn": "Pending return",
+      "msfile.execution.actions": "Actions",
+      "msfile.execution.details": "Settlement details",
+      "msfile.execution.loading": "Loading funding details by pool…",
+      "msfile.execution.amounts": "How amounts are calculated",
+      "msfile.execution.amountHelp": "Signed seller payments are local commitments and may not yet be on-chain. Pool funds may include these commitments and pending returns. Adding the columns would count some funds twice. Miner fees include known pool-opening fees and estimated settlement fees. The observed settlement transaction determines the final fee.",
+      "msfile.history.clear": "Clear purchase history",
+      "msfile.history.clearConfirm": "Confirm clearing purchase history",
+      "msfile.history.clearDescription": "Clear purchase history and removable logs for the current Key. Completed files, unsettled fee pools and required evidence are kept. Pools and refunds remain available in the separate table below.",
+      "msfile.history.back": "Back",
+      "msfile.history.deleted": "Purchase history was deleted. The original fee pool recovery records and required evidence are kept here.",
+      "msfile.history.status": "Task, content and funding status",
+      "msfile.history.content": "Content status",
+      "msfile.history.liability": "Issued approvals or outstanding commitments",
+      "msfile.history.settlement": "Settlement",
+      "msfile.history.downloading": "This file is downloading.",
+      "msfile.history.discardPartial": "Delete this partial file? Unsettled fee pools and required payment evidence will be kept.",
+      "msfile.history.deletePartial": "Delete partial file",
+      "msfile.history.removeRecovered": "Clear resolved recovery record",
+      "msfile.history.remove": "Delete this purchase record",
+      "msfile.history.removeConfirm": "Confirm purchase record deletion",
+      "msfile.history.removeDescription": "Delete the history and removable logs for this purchase. Completed files are kept. Unsettled pools and needed evidence remain under Pending fee pools for settlement or refunds.",
+      "msfile.settings.reportingUnsupported": "The current MSFile runtime does not support reporting.",
+      "msfile.bucket.notice.editUnsupported": "Editing file details is unavailable for this source.",
+      "msfile.bucket.notice.editDone": "File details updated.",
+      "msfile.bucket.status.editing": "Saving file details…",
+      "msfile.bucket.action.edit": "Edit",
+      "msfile.bucket.action.editTitle": "Edit file details",
+      "msfile.bucket.action.save": "Save",
+      "msfile.bucket.action.editBody": "Change the name or description of this file.",
+      "msfile.bucket.action.editName": "File name",
+      "msfile.bucket.action.editDescription": "Description",
       "msfile.settings.seller.maxBlocksPerBatch": "Static files: maximum blocks sold per batch (1–64)",
       "msfile.settings.seller.streamSeedMaxBlocksPerBatch": "StreamSeed: maximum blocks sold per batch (1–64)",
       "msfile.purchases.file": "File",
@@ -147,7 +325,7 @@ const resources: I18nPluginResources = {
       "msfile.settings.group": "Local files",
       "msfile.settings.menu": "Local files",
       "msfile.settings.page.title": "Local files",
-      "msfile.settings.page.description": "Configure local file price limits, suppliers, and Connect App authorizations.",
+      "msfile.settings.page.description": "Configure file sources, reading limits, and Connect App access.",
       "msfile.settings.crumb.settings": "Settings",
       "msfile.settings.section.spend": "Spending controls",
       "msfile.settings.section.spend.desc": "Set the maximum amount Keymaster may pay for a Seed or Block.",
@@ -181,6 +359,8 @@ const resources: I18nPluginResources = {
       "msfile.settings.bitfsBuyer.schedulerSeatsPerSeller": "Download scheduler: parallel seats per seller (1–16)",
       "msfile.settings.bitfsBuyer.schedulerTotalSeats": "Download scheduler: total seats per task (2–16)",
       "msfile.settings.bitfsBuyer.schedulerFloatingSeats": "Download scheduler: floating seats for unmeasured sellers",
+      "msfile.settings.bitfsBuyer.schedulerRequestTimeoutMs": "Download scheduler: request stall timeout in milliseconds (100–60000)",
+      "msfile.settings.bitfsBuyer.schedulerRequestTimeoutMsHint": "A request stalls after this long without new bytes. Applies to new tasks only; started purchases keep the value from creation.",
       "msfile.settings.bitfsBuyer.schedulerMode": "Download scheduler",
       "msfile.settings.bitfsBuyer.schedulerMode.on": "On (scheduler decides)",
       "msfile.settings.bitfsBuyer.schedulerMode.off": "Off (no new purchases)",
@@ -293,6 +473,7 @@ const resources: I18nPluginResources = {
       "msfile.home.space": "Files",
       "msfile.home.title": "Get a file by Seed",
       "msfile.home.description": "Enter a Seed Hash to query suppliers and safely preview or download the original file.",
+      "msfile.home.noCandidate": "No source has this file.",
       "msfile.home.seedHash.label": "Seed Hash",
       "msfile.home.seedHash.hint": "Only 64 lowercase hexadecimal characters are accepted; the input is not rewritten.",
       "msfile.home.fetch": "Find file",
@@ -532,6 +713,192 @@ const resources: I18nPluginResources = {
       "msfile.bucket.error.default": "Bucket storage operation failed. Try again."
     },
     "zh-CN": {
+      "msfile.arbitration.settlementTx": "结算交易",
+      "msfile.purchase.localFile": "本地文件",
+      "msfile.purchase.quoteTimedOut": "等报价的时间已到，本次下载已结束。",
+      "msfile.history.contentUnknown": "Seed 清单未知",
+      "msfile.history.contentIncomplete": "内容未完整",
+      "msfile.history.contentComplete": "内容已完整",
+      "msfile.history.fundsNone": "尚无费用池",
+      "msfile.history.fundsPending": "仍在结算",
+      "msfile.history.fundsSettled": "已结清",
+      "msfile.history.fundsProblem": "存在未决资金，需核对",
+      "msfile.execution.fundingReadFailed": "资金明细暂不可读：",
+      "msfile.execution.openingAmount": "本池开池金额：{{amount}}",
+      "msfile.quote.overLimit": "超过本文件已选上限",
+      "msfile.quote.noArbitrator": "此报价没有可用仲裁方",
+      "msfile.quote.completed": "购买完成",
+      "msfile.quote.viewProgress": "查看购买进度",
+      "msfile.quote.alreadyPurchased": "该 Seed 已购买",
+      "msfile.quote.finishCurrent": "请先完成当前购买",
+      "msfile.quote.buy": "购买此报价",
+      "msfile.quote.tailBlock": "末项 Block 单价",
+      "msfile.quote.tailBlockHint": "清单末项 Hash 的报价",
+      "msfile.quote.seedPending": "未知（待 Seed 验证）",
+      "msfile.quote.declared": "报价声明，仅供参考",
+      "msfile.quote.estimate": "文件内容费参考上界",
+      "msfile.quote.estimateHint": "Seed 单价＋其余块完整单价＋末项报价；已验收内容不重复购买",
+      "msfile.quote.arbitrationBase": "仲裁基础费",
+      "msfile.quote.arbitrationBaseHint": "一次仲裁请求的固定费用",
+      "msfile.quote.arbitrationEntry": "仲裁条目费",
+      "msfile.quote.arbitrationEntryHint": "每条费用 × 本次仲裁条目数",
+      "msfile.quote.settlementFee": "结算矿工费",
+      "msfile.quote.settlementFeeHint": "结算交易字节数 × 矿工费率，向上取整",
+      "msfile.quote.poolAmount": "费用池金额",
+      "msfile.quote.poolAmountHint": "本池分配的内容预算＋结算矿工费",
+      "msfile.quote.openingFee": "开池矿工费",
+      "msfile.quote.openingFeeHint": "开池交易字节数 × 矿工费率，向上取整",
+      "msfile.quote.walletAmount": "需动用钱包金额",
+      "msfile.quote.walletAmountHint": "费用池金额＋开池矿工费；含关池可退回的余款",
+      "msfile.execution.contentBudget": "内容额度",
+      "msfile.execution.feeReserve": "结算矿工费预留",
+      "msfile.execution.poolNotOpen": "尚未开池",
+      "msfile.execution.poolSettling": "池内结算中",
+      "msfile.execution.poolSettled": "已结清",
+      "msfile.pools.states.opening-presign": "开池预签待处理",
+      "msfile.pools.states.funding-pending": "开池结果待核对",
+      "msfile.pools.states.funding-failed": "开池未成功，待核对释放",
+      "msfile.pools.states.open": "费用池未关闭",
+      "msfile.pools.states.recovery-pending": "回款结果待核对",
+      "msfile.pools.states.closed": "池已关闭",
+      "msfile.purchases.task.stopping": "已停止新增，已有工作收尾",
+      "msfile.purchases.task.stopped": "已停止新增",
+      "msfile.purchases.task.insufficientFunds": "资金不足",
+      "msfile.quote.sellerCount": "{{count}} 位卖家",
+      "msfile.quote.batchSize": "每批最多块数",
+      "msfile.quote.arbitratorCount": "{{count}} 位",
+      "msfile.quote.amountPending": "待确定",
+      "msfile.execution.insufficientFunds": "资金不足，已停止新增购买。已发授权／未决责任：{{status}}；充值不会自动恢复本任务。",
+      "msfile.arbitration.title": "仲裁与文件取回",
+      "msfile.arbitration.manual": "重新登录仅显示进度。请选择下方操作继续；不会自动提交仲裁、广播或取回文件。",
+      "msfile.arbitration.refresh": "刷新状态",
+      "msfile.arbitration.empty": "暂无待处理的仲裁或文件取回记录。",
+      "msfile.arbitration.seller": "卖方",
+      "msfile.arbitration.buyer": "买方",
+      "msfile.arbitration.retrieve": "从仲裁取回文件",
+      "msfile.arbitration.check": "检查结算状态",
+      "msfile.arbitration.resume": "申请仲裁／继续结算",
+      "msfile.settings.sellerInvalid": "卖方设置不合法：请检查价格、报价期限、仲裁方公钥、并发上限和最低退款等待区块数。",
+      "msfile.settings.buyerInvalid": "BitFS 买方设置不合法：请检查单块自动购买上限、文件任务数、退款等待区块数、调度器批次块与席位数（正整数，浮动位须小于总席位），以及请求停摆超时（100–60000 毫秒）。",
+      "msfile.settings.buyerUnavailable": "当前 MSFile 连接不支持 BitFS 买方设置。",
+      "msfile.settings.paymentWait": "付款等待超时（秒）",
+      "msfile.settings.paymentWaitHelp": "缺省 60 秒。仅本次在线交付计时；重新登录后请在仲裁记录中手动操作。",
+      "msfile.settings.fixedArbitrator": "固定仲裁服务（不可删除或修改）",
+      "msfile.settings.arbitratorMissing": "尚未配置仲裁服务。",
+      "msfile.pools.unverified": "待核对",
+      "msfile.pools.title": "待处理费用池",
+      "msfile.pools.description": "费用池在任务执行时独立记录。删除文件或采购历史后，未结清资金仍在这里管理；删除操作不会自动关池或退款。",
+      "msfile.pools.loadFailed": "费用池读取失败：",
+      "msfile.pools.loading": "正在读取费用池账本…",
+      "msfile.pools.empty": "当前没有待处理费用池。",
+      "msfile.pools.file": "关联文件",
+      "msfile.pools.seller": "卖家",
+      "msfile.pools.status": "状态",
+      "msfile.pools.amount": "池金额",
+      "msfile.pools.balance": "池内资金",
+      "msfile.pools.returnPending": "待到账回款",
+      "msfile.pools.actions": "操作",
+      "msfile.pools.historyDeleted": "· 采购历史已删除",
+      "msfile.pools.inputs": "，输入释放待核对",
+      "msfile.pools.manage": "管理资金",
+      "msfile.pools.clear": "清理已结清记录",
+      "msfile.pools.evidenceMissing": "恢复证据缺失，需核查",
+      "msfile.purchase.taskCreated": "已建立购买任务，执行与资金状态见下方进度。",
+      "msfile.purchase.quotesReceived": "已收到卖家报价，请查看报价并选择购买。",
+      "msfile.purchase.summary": "文件摘要",
+      "msfile.purchase.file": "文件",
+      "msfile.purchase.searching": "正在查询文件",
+      "msfile.purchase.history": "购买历史",
+      "msfile.purchase.size": "大小",
+      "msfile.purchase.unknown": "待确认",
+      "msfile.purchase.blocks": "文件块数",
+      "msfile.purchase.localStatus": "本地状态",
+      "msfile.purchase.available": "完整文件可用",
+      "msfile.purchase.notChecked": "尚未查询",
+      "msfile.purchase.checking": "查询中",
+      "msfile.purchase.noCompleteFile": "尚未发现完整文件",
+      "msfile.purchase.identifier": "文件标识",
+      "msfile.purchase.otherTab": "此文件由另一个标签页下载。当前只显示进度。",
+      "msfile.purchase.stopped": "此次下载已停止，已保存下载进度。",
+      "msfile.purchase.continue": "继续下载",
+      "msfile.purchase.priceFilter": "卖家价格筛选",
+      "msfile.purchase.priceLimit": "完整 Block 最高价",
+      "msfile.purchase.filePriceLimit": "本文件完整 Block 最高价",
+      "msfile.purchase.priceUnit": "sats / 完整块",
+      "msfile.purchase.priceHint": "单价筛选条件，实际按卖家报价结算；报价变化不会自动提高已选上限。",
+      "msfile.purchase.preview": "预览与保存",
+      "msfile.quote.configuration": "卖家与购买配置",
+      "msfile.quote.title": "卖家报价",
+      "msfile.quote.description": "比较单价与最近速度，选择卖家购买文件。",
+      "msfile.quote.preparing": "正在准备购买：核对报价、资金与卖家连接，请勿重复操作…",
+      "msfile.quote.signed": "已验签卖家报价",
+      "msfile.quote.seller": "卖家",
+      "msfile.quote.preparingAction": "正在准备购买…",
+      "msfile.quote.existing": "已有购买任务",
+      "msfile.quote.seedPrice": "Seed 单价",
+      "msfile.quote.blockPrice": "完整 Block 单价",
+      "msfile.quote.speed": "最近速度",
+      "msfile.quote.unknown": "未知",
+      "msfile.quote.upperBound": "整份文件内容费上界",
+      "msfile.quote.viewPurchase": "查看购买详情",
+      "msfile.quote.details": "报价详情与费用",
+      "msfile.quote.awaiting": "需求已发出，尚未收到有效报价；页面会继续刷新报价。",
+      "msfile.quote.costHint": "内容费参考按 Seed 和文件块单价计算；实际按剩余内容在卖家间分配采购预算，另计链上矿工费。关池余款退回钱包。",
+      "msfile.quote.requestDetails": "查询详情",
+      "msfile.quote.requestId": "需求编号",
+      "msfile.quote.requestExpiry": "需求有效至",
+      "msfile.quote.feeHint": "具体费用在开池准备过程中确定，已确定金额见购买进度与结算详情。未确定金额不代表零。",
+      "msfile.quote.expiry": "报价有效至",
+      "msfile.quote.arbitrators": "可选仲裁方",
+      "msfile.quote.sellerKey": "卖家公钥",
+      "msfile.execution.title": "内容进度与资金结算",
+      "msfile.execution.task": "当前购买任务",
+      "msfile.execution.existing": "该文件已有进行中采购任务，请前往购买详情管理。",
+      "msfile.execution.manage": "管理任务",
+      "msfile.execution.breakdown": "已计算费用分项",
+      "msfile.execution.content": "内容验收",
+      "msfile.execution.settlement": "资金结算",
+      "msfile.execution.noPool": "尚无费用池",
+      "msfile.execution.settled": "费用池已结清",
+      "msfile.execution.checking": "逐池核对中",
+      "msfile.execution.accounting": "内容验收与资金结算分别记录；池外找零和已到账退款可正常使用。",
+      "msfile.execution.sellerPools": "各卖家费用池",
+      "msfile.execution.fundingStatus": "资金状态",
+      "msfile.execution.payable": "已签应付卖家",
+      "msfile.execution.fees": "已知／预计矿工费",
+      "msfile.execution.poolFunds": "池内资金",
+      "msfile.execution.pendingReturn": "待到账回款",
+      "msfile.execution.actions": "操作",
+      "msfile.execution.details": "结算详情",
+      "msfile.execution.loading": "正在读取逐池资金明细…",
+      "msfile.execution.amounts": "金额口径",
+      "msfile.execution.amountHelp": "已签应付卖家是本地付款承诺，尚不代表已上链；池内资金可能包含这笔应付金额。待到账回款属于池内待结算的一部分，以上列不能相加作为资产总额。矿工费包含开池已知费用和当前结算候选的预计费用，最终以已观察的结算交易为准。",
+      "msfile.history.clear": "清空采购历史",
+      "msfile.history.clearConfirm": "确认清空采购历史",
+      "msfile.history.clearDescription": "清空当前 Key 的全部采购历史与可清理日志，保留正式文件。未结清费用池和必要证据继续保留在下方独立表中；不会自动关池或退款。",
+      "msfile.history.back": "返回",
+      "msfile.history.deleted": "采购历史已删除；这里只保留原费用池的资金恢复记录和必要证据。",
+      "msfile.history.status": "任务、内容与资金状态",
+      "msfile.history.content": "内容状态",
+      "msfile.history.liability": "已发授权／未决责任",
+      "msfile.history.settlement": "资金结算",
+      "msfile.history.downloading": "此文件正在下载。",
+      "msfile.history.discardPartial": "删除此文件的半成品？未结费用池和必要付款证据会保留。",
+      "msfile.history.deletePartial": "删除半成品",
+      "msfile.history.removeRecovered": "清理已处理的恢复记录",
+      "msfile.history.remove": "删除本次采购记录",
+      "msfile.history.removeConfirm": "确认删除采购记录",
+      "msfile.history.removeDescription": "删除本次文件任务的采购历史和可清理日志，保留正式文件。未结清费用池及必要证据继续保留在“待处理费用池”，不会自动关池或退款。",
+      "msfile.settings.reportingUnsupported": "当前 MSFile 运行单元不支持采集上报。",
+      "msfile.bucket.notice.editUnsupported": "当前来源不支持编辑文件信息。",
+      "msfile.bucket.notice.editDone": "文件信息已更新。",
+      "msfile.bucket.status.editing": "正在保存文件信息…",
+      "msfile.bucket.action.edit": "编辑",
+      "msfile.bucket.action.editTitle": "编辑文件信息",
+      "msfile.bucket.action.save": "保存",
+      "msfile.bucket.action.editBody": "修改此文件的名称或说明。",
+      "msfile.bucket.action.editName": "文件名",
+      "msfile.bucket.action.editDescription": "说明",
       "msfile.settings.seller.maxBlocksPerBatch": "静态文件每批最多出售的块数（1–64）",
       "msfile.settings.seller.streamSeedMaxBlocksPerBatch": "StreamSeed 每批最多出售的块数（1–64）",
       "msfile.purchases.file": "文件",
@@ -661,6 +1028,8 @@ const resources: I18nPluginResources = {
       "msfile.settings.bitfsBuyer.schedulerSeatsPerSeller": "调度器：每个卖家的并行下载席位（1–16）",
       "msfile.settings.bitfsBuyer.schedulerTotalSeats": "调度器：任务内总席位（2–16）",
       "msfile.settings.bitfsBuyer.schedulerFloatingSeats": "调度器：未测速卖家浮动位",
+      "msfile.settings.bitfsBuyer.schedulerRequestTimeoutMs": "调度器：请求停摆超时（毫秒，100–60000）",
+      "msfile.settings.bitfsBuyer.schedulerRequestTimeoutMsHint": "连续这么久没有新字节即判停摆。仅用于新建任务，已开始的购买沿用创建时的值。",
       "msfile.settings.bitfsBuyer.schedulerMode": "下载调度器",
       "msfile.settings.bitfsBuyer.schedulerMode.on": "开启（由调度器决策）",
       "msfile.settings.bitfsBuyer.schedulerMode.off": "关闭（停止新购买）",
@@ -772,6 +1141,7 @@ const resources: I18nPluginResources = {
       "msfile.home.space": "文件",
       "msfile.home.title": "通过 Seed 获取文件",
       "msfile.home.description": "输入 Seed Hash，查询供应商并安全预览或下载原文件。",
+      "msfile.home.noCandidate": "当前没有供应商可以提供这个文件。",
       "msfile.home.seedHash.label": "Seed Hash",
       "msfile.home.seedHash.hint": "只接受 64 位小写十六进制字符，不会自动修改输入。",
       "msfile.home.fetch": "查询文件",
@@ -1025,17 +1395,16 @@ const msfilePluginDefinition = {
   units: [{
     id: "msfile.window",
     runtime: "window-main",
-    connect: { providerMethods: ["msfile.stat", "msfile.seed.read", "msfile.block.read", "msfile.seller.status", "msfile.import", "msfile.content.read", "msfile.content.status", "msfile.content.open", "msfile.content.price", "msfile.content.range", "msfile.streamseed.follow", "msfile.streamseed.read"] },
+    connect: { providerMethods: ["msfile.stat", "msfile.seed.read", "msfile.block.read", "msfile.import", "msfile.content.read"] },
     scopeKind: "owner-session",
-    provides: [MSFILE_SERVICE_CAPABILITY, MSFILE_COORDINATOR_CONTROL_CAPABILITY, MSFILE_BUCKET_SERVICE_CAPABILITY],
+    provides: [MSFILE_SERVICE_CAPABILITY, MSFILE_COORDINATOR_CONTROL_CAPABILITY, MSFILE_BUCKET_SERVICE_CAPABILITY, MSFILE_CONTENT_CAPABILITY],
     // 桶存储页面直接读写 `<owner>/msfiles/` 文件根（seeds/storage/meta）；
     // 句柄由 Host 绑定，页面通过 Storage 直接读写当前钱包的 IndexedDB。
-    storages: [CENTRAL_STORAGE_DECLARATIONS.msfilesFiles, CENTRAL_STORAGE_DECLARATIONS.bitfsJournalFiles],
+    storages: [CENTRAL_STORAGE_DECLARATIONS.msfilesFiles],
     dependencies: defineRuntimeUnitDependencies([
       { capability: STORAGE_FILE_CLIENTS_CAPABILITY, sourceRuntime: "window-main", reason: "声明存储客户端及用途授权" },
       { capability: MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY, sourceRuntime: "window-main", reason: "声明本插件的受限 Coordinator 连接" },
       { capability: I18N_SERVICE_CAPABILITY, sourceRuntime: "window-main", reason: "本单元的 setup 或 UI 使用" },
-      { capability: P2PKH_PROTOCOL_SPEND_CAPABILITY, optional: true, reason: "BitFS 专款交易只通过 P2PKH 受控 signer 预签；P2PKH 未启用时买方准备保持不可用" },
       { capability: BREADCRUMB_REGISTRY_CAPABILITY, reason: "注册本地文件设置页面包屑" },
       { capability: BUSINESS_REGISTRY_CAPABILITY, reason: "注册首页文件获取投影和本地文件设置入口" },
       { capability: VAULT_WALLET_STATE_CAPABILITY, reason: "active key 变化时取消首页文件任务" },
@@ -1051,55 +1420,25 @@ const msfilePluginDefinition = {
     // 文件设置与协议证据归 MSFile；App 管理设置使用既有平台 purpose。
     storages: [
       CENTRAL_STORAGE_DECLARATIONS.msfilesFiles,
-      CENTRAL_STORAGE_DECLARATIONS.bitfsJournalFiles,
       CENTRAL_STORAGE_DECLARATIONS.appSettingsFiles,
     ],
-    provides: [MSFILE_SERVICE_CAPABILITY],
+    provides: [MSFILE_SERVICE_CAPABILITY, MSFILE_CONNECT_FILES_CAPABILITY],
     dependencies: defineRuntimeUnitDependencies([
       { capability: STORAGE_FILE_CLIENTS_CAPABILITY, sourceRuntime: "shared-worker", reason: "文件设置、协议证据与 App 管理设置的受限句柄" },
       { capability: VAULT_WALLET_STATE_CAPABILITY, sourceRuntime: "shared-worker", reason: "文件服务所属钱包身份" },
-      { capability: SAT_SUBSCRIPTION_SERVICE_CAPABILITY, sourceRuntime: "shared-worker", optional: true, reason: "BitFS 发现与信令使用 Channel；直接读文件不等待广播供应商" },
-      { capability: WOC_CAPABILITY, sourceRuntime: "shared-worker", optional: true, reason: "BitFS 资金恢复查询；缺席时文件设置仍可用" },
-      { capability: WOC_WORKER_BROADCAST_CAPABILITY, sourceRuntime: "shared-worker", optional: true, reason: "BitFS exact outbox 广播；缺席时不得派发" },
     ]),
   }],
   i18n: resources,
   setup(ctx: PluginContext) {
-    const diagnosticsMode = (import.meta as ImportMeta & { readonly env?: { readonly MODE?: string } }).env?.MODE;
-    const diagnosticsEnabled = diagnosticsMode === "dev" || diagnosticsMode === "development";
-    configureBitfsDebug(diagnosticsEnabled);
-    ctx.onDispose(() => configureBitfsDebug(false));
     const coordinator = ctx.capability(MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY).bind(ctx.consumer, ctx.scope) as MsFileCoordinatorControl | undefined;
     if (!coordinator) throw new Error("MSFile Coordinator control is unavailable");
     ctx.provide(MSFILE_COORDINATOR_CONTROL_CAPABILITY, coordinator);
-    const protocolSpend = () => ctx.optionalCapability(P2PKH_PROTOCOL_SPEND_CAPABILITY);
     const contentStore = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
-    const journal = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "bitfs-journal");
-    const lane = new MsFileP2pLane(protocolSpend);
+    const lane = new MsFileP2pLane();
     const service = new MsFileServiceProxy(coordinator);
     service.usePageContent(contentStore);
-    const buyer = createBitfsBuyerWindowRuntime({
-      coordinator, service, content: contentStore, journal, lifecycle: ctx.scope.signal,
-      lane: (operation, signal) => lane.handle(operation, signal),
-    });
-    lane.buyer = buyer;
-    const streamSeedBuyer = createStreamSeedBuyerWindowRuntime({
-      coordinator, service, content: contentStore, journal, lifecycle: ctx.scope.signal,
-      lane: (operation, signal) => lane.handle(operation, signal),
-      programStreamId: seed => streamSeedBuyer.programStreamId(seed),
-    });
-    lane.streamSeedBuyer = streamSeedBuyer;
-    service.connectStream = {
-      follow: streamSeedBuyer.followProgram,
-      async read(streamId, nodeId, offset, length, signal) {
-        const reply = await coordinator.msfileControl({ type: "streamseed.node.read", streamIdHex: streamId, nodeId, offset, length }, signal);
-        if (reply.status !== "ok" || !reply.value) throw new Error("StreamSeed 媒体读取不可用");
-        return reply.value as import("@keymaster/contracts").MsFileStreamSeedReadResult;
-      },
-    };
-    service.buyer = buyer;
-    const stopNetwork = installWindowP2pExecutor(coordinator, "msfile", lane, createWindowWebRtcInterconnect);
-    void streamSeedBuyer.resumeFollows().catch(() => undefined);
+    ctx.provide(MSFILE_CONTENT_CAPABILITY, createMsFileContent(contentStore, ctx.scope.signal));
+    const stopNetwork = installWindowP2pExecutor(coordinator, "msfile", lane);
     ctx.onDispose(stopNetwork);
     ctx.provide(MSFILE_SERVICE_CAPABILITY, createPublicMsFileService(service, () => ctx.scope.assertActive()));
     // 桶存储服务复用同一 owner 文件根；MasterSeed 算法来自官方 SDK。
@@ -1108,7 +1447,6 @@ const msfilePluginDefinition = {
     const bucketService = createMsFileBucketService({
       store: contentStore,
       coordinator,
-      buyer,
       onStored: (meta) => {
         void coordinator.msfileControl({
           type: "collector.notify-stored",
@@ -1122,88 +1460,7 @@ const msfilePluginDefinition = {
       },
     });
     ctx.provide(MSFILE_BUCKET_SERVICE_CAPABILITY, bucketService);
-    const resources_ = ctx.capability(RESOURCE_REGISTRY_CAPABILITY);
-    const walletStateForUi = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
-    resources_.register({ id: "msfile.ui.vault-status", scope: "global", key: () => ["msfile.ui.vault-status"],
-      load: async () => walletStateForUi.snapshot().status, subscribe: (_args, _context, invalidate) => walletStateForUi.subscribe(invalidate), invalidation: "immediate" });
-    registerMsFileMediaResource(resources_, service);
-    const resourceId = "msfile.status";
-    resources_.register<
-      {
-        status: import("@keymaster/contracts").MsFileServiceStatus;
-        globalSettings: import("@keymaster/contracts").MsFileGlobalPriceSettings | null;
-        supplierGeneration: number;
-        mediaBlockReadConcurrency: number;
-        globalSeedReadConcurrency: number;
-        globalBlockReadConcurrency: number;
-        globalStatConcurrency: number;
-        approvals: import("@keymaster/contracts").MsFilePendingApprovalView[];
-        error?: { code: string; message: string };
-      },
-      readonly string[]
-    >({
-      id: resourceId,
-      scope: "global",
-      key: () => [resourceId],
-      load: async () => {
-        let globalSettings: import("@keymaster/contracts").MsFileGlobalPriceSettings | null = null;
-        let supplierGeneration = 0;
-        let mediaBlockReadConcurrency = MSFILE_READ_CONCURRENCY_RECOMMENDED.mediaBlockReadConcurrency;
-        let globalSeedReadConcurrency = MSFILE_READ_CONCURRENCY_RECOMMENDED.globalSeedReadConcurrency;
-        let globalBlockReadConcurrency = MSFILE_READ_CONCURRENCY_RECOMMENDED.globalBlockReadConcurrency;
-        let globalStatConcurrency = MSFILE_READ_CONCURRENCY_RECOMMENDED.globalStatConcurrency;
-        let error: { code: string; message: string } | undefined;
-        try {
-          const snapshot = await service.getSettingsSnapshot();
-          globalSettings = snapshot.globalSettings;
-          supplierGeneration = snapshot.supplierGeneration;
-          mediaBlockReadConcurrency = snapshot.mediaBlockReadConcurrency;
-          globalSeedReadConcurrency = snapshot.globalSeedReadConcurrency;
-          globalBlockReadConcurrency = snapshot.globalBlockReadConcurrency;
-          globalStatConcurrency = snapshot.globalStatConcurrency;
-        } catch (cause) {
-          // 仍按 null 阻止继续读取，但保留具体原因，不能让存储或恢复异常
-          // 在资源边界变成只有 unavailable 的空快照。
-          const code = cause && typeof cause === "object" && "code" in cause && typeof cause.code === "string"
-            ? cause.code : "msfile_unavailable";
-          error = { code, message: msfileErrorMessage(cause, code) };
-        }
-        return {
-          status: service.status(),
-          globalSettings,
-          supplierGeneration,
-          mediaBlockReadConcurrency,
-          globalSeedReadConcurrency,
-          globalBlockReadConcurrency,
-          globalStatConcurrency,
-          approvals: service.listPendingApprovals(),
-          ...(error ? { error } : {}),
-        };
-      },
-      subscribe: (_args, _context, invalidate) => service.subscribe(invalidate),
-      invalidation: "immediate"
-    });
-
-    // active-key 资源只携带生命周期标识，不携带文件、Seed 或 Block 字节。
-    // Resource Store 会在 active key 切换时销毁旧记录并取消其加载。
-    const lifecycleResourceId = "msfile.home.lifecycle";
-    resources_.register<
-      import("@keymaster/contracts").VaultLifecycleSnapshot,
-      readonly string[]
-    >({
-      id: lifecycleResourceId,
-      scope: "active-key",
-      key: (_args, context) => [lifecycleResourceId, context.activePublicKeyHex ?? "none"],
-      load: async (_args, context) => {
-        const walletState = walletStateForUi;
-        return walletState.snapshot();
-      },
-      subscribe: (_args, context, invalidate) => {
-        const walletState = walletStateForUi;
-        return walletState.subscribe(() => invalidate());
-      },
-      invalidation: "immediate"
-    });
+    registerFileResources(ctx, service, "msfile");
 
     // business.registry 支持在 home 域尚未加载时追加入口；home 插件加载后
     // 显示侧栏入口。钱包内部资源和 Seed URI 继续使用正式文件页，
@@ -1227,24 +1484,10 @@ const msfilePluginDefinition = {
       kind: "page",
       render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileBucketPage) }),
     });
-    pages.view.register({ id: "msfile.demands", path: "/msfile/demands", kind: "page",
-      label: { key: "msfile.demands.title", fallback: "File demands" },
-      render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileDemandsPage) }),
-    });
-    pages.view.register({
-      id: "msfile.purchases", path: "/msfile/purchases", kind: "page",
-      label: { key: "msfile.purchases.title", fallback: "Purchase history" },
-      render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFilePurchasesPage) }),
-    });
-    pages.view.register({
-      id: "msfile.purchase.detail", path: "/msfile/purchases/:sessionId", kind: "page",
-      label: { key: "msfile.purchases.detailTitle", fallback: "Purchase details" },
-      render: location => createElement(MsFileResourceProvider, { reader, children: createElement(MsFilePurchasesPage, { sessionId: location.params.sessionId }) }),
-    });
     const settingsRouteId = "msfile.settings";
     pages.view.register({
       id: settingsRouteId,
-      path: "/settings/local-files",
+      path: "/settings/msfile",
       label: { key: "msfile.settings.menu", fallback: "Local files" },
       kind: "page",
       render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileSettings) }),
@@ -1264,17 +1507,6 @@ const msfilePluginDefinition = {
         routeId: entryRouteId,
         visibleWhen: ({ unlocked }) => unlocked
       },
-    });
-    business.registerFeature(MSFILE_PLUGIN_ID, "home", {
-      id: "home.msfile-purchases", label: { key: "msfile.purchases.title", fallback: "Purchase history" }, order: 615,
-      icon: "Receipt",
-      entry: { path: "/msfile/purchases", routeId: "msfile.purchases", visibleWhen: ({ unlocked }) => unlocked,
-        activeWhen: path => path.startsWith("/msfile/purchases/") },
-    });
-    business.registerFeature(MSFILE_PLUGIN_ID, "home", { id: "home.msfile-demands", order: 612,
-      label: { key: "msfile.demands.title", fallback: "File demands" },
-      icon: "Inbox",
-      entry: { path: "/msfile/demands", routeId: "msfile.demands", visibleWhen: ({ unlocked }) => unlocked },
     });
     // 桶存储文件：正式页面入口 `/msfile/storage`，首页 MSFile 空间复用同一组件。
     business.registerFeature(MSFILE_PLUGIN_ID, "home", {
@@ -1296,7 +1528,7 @@ const msfilePluginDefinition = {
       order: 30,
       icon: "Folder",
       entry: {
-        path: "/settings/local-files",
+        path: "/settings/msfile",
         routeId: settingsRouteId,
         visibleWhen: ({ unlocked }) => unlocked
       }
@@ -1305,7 +1537,7 @@ const msfilePluginDefinition = {
     breadcrumbs.register({
       id: "msfile.settings.crumbs",
       order: 30,
-      match: (path) => path === "/settings/local-files",
+      match: (path) => path === "/settings/msfile",
       resolve: () => [
         { label: { key: "msfile.settings.crumb.settings", fallback: "Settings" } },
         { label: { key: "msfile.settings.page.title", fallback: "Local files" } }

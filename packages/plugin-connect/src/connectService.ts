@@ -1,3 +1,4 @@
+import type { BitfsConnectService, MsFileConnectFiles, MsFileFileService } from "@keymaster/contracts";
 import { planApplicationPayment } from "./applicationPayment.js";
 import { Transaction } from "@bsv/sdk";
 import { applicationPublicKey, applicationMessageDigest, paymentSigningObject } from "keymaster-connect/signing";
@@ -237,6 +238,10 @@ export interface ConnectExecutionLease {
   waitForUser<T>(wait: () => Promise<T>): Promise<T>;
 }
 /** ConnectService 构造依赖。 */
+function isFileMethod(method: string): boolean {
+  return method.startsWith("msfile.") || method.startsWith("bitfs.");
+}
+
 export interface ConnectServiceDeps {
   /** 提供实例撤销时立即失效，早于异步 dispose。 */
   runtimeSignal?: AbortSignal;
@@ -269,7 +274,9 @@ export interface ConnectServiceDeps {
    * 缺失时只让 `msfile.*` fail closed；不得影响其他方法族。
    */
   msfileService?: MsFileService;
-  getMsfileService?: () => MsFileService | undefined;
+  getMsfileService?: () => MsFileFileService | undefined;
+  getMsfileFiles?: () => MsFileConnectFiles | undefined;
+  getBitfsService?: () => BitfsConnectService | undefined;
   /** Keymaster 本地 catalog resolver；不得反向依赖 plugin-market。 */
   /** 延迟读取 resolver，避免 protocol -> apps capability 初始化循环。 */
   /** 自定义 source window（默认取 `window.opener`）。 */
@@ -717,7 +724,7 @@ export class ConnectServiceImpl implements ConnectService {
   }
 
   /** MSFile capability 是可选依赖；缺失时 `msfile.*` fail closed。 */
-  private currentMsfileService(): MsFileService | undefined {
+  private currentMsfileService(): MsFileFileService | undefined {
     if (this.deps.getMsfileService) {
       try {
         return this.deps.getMsfileService();
@@ -870,7 +877,7 @@ export class ConnectServiceImpl implements ConnectService {
       if (rec.walletPublicKeyHex) sessionIds.add(rec.walletPublicKeyHex);
       if (
         rec.phase === "executing" &&
-        rec.method.startsWith("msfile.")
+        isFileMethod(rec.method)
       ) {
         rec.cancelRequested = true;
         rec.abortController?.abort();
@@ -1329,7 +1336,7 @@ export class ConnectServiceImpl implements ConnectService {
       if (rec.walletPublicKeyHex) sessionIds.add(rec.walletPublicKeyHex);
       if (
         rec.phase === "executing" &&
-        rec.method.startsWith("msfile.")
+        isFileMethod(rec.method)
       ) {
         rec.cancelRequested = true;
         rec.abortController?.abort();
@@ -1343,7 +1350,7 @@ export class ConnectServiceImpl implements ConnectService {
   }
 
   /** 退出只尽力中止本运行的读取；能力已撤销或迟到结果不能产生未处理异常。 */
-  private abortMsfileSessionBestEffort(service: MsFileService | undefined, sessionId: string): void {
+  private abortMsfileSessionBestEffort(service: MsFileFileService | undefined, sessionId: string): void {
     try {
       void service?.abortSession(sessionId).catch(error => {
         traceDev("connect.lifecycle", "msfile.abort.failed", () => ({ error }));
@@ -2060,8 +2067,8 @@ export class ConnectServiceImpl implements ConnectService {
       errorCode: "",
       errorMessage: ""
     };
-    if (method === "msfile.content.status" || method === "msfile.content.range" || method === "msfile.content.price"
-      || method === "msfile.streamseed.read" || (method === "msfile.streamseed.follow" && (rec.params as MethodParams<"msfile.streamseed.follow">).enabled === false)) {
+    if (method === "bitfs.purchase.status" || method === "bitfs.purchase.range" || method === "bitfs.purchase.price"
+      || method === "bitfs.streamseed.read" || (method === "bitfs.streamseed.follow" && (rec.params as MethodParams<"bitfs.streamseed.follow">).enabled === false)) {
       const context = rec.protocol;
       this.directRequests.add(context);
       try {
@@ -2228,7 +2235,7 @@ export class ConnectServiceImpl implements ConnectService {
             await this.scheduleFailFastRequest(recordId, "internal_error", "storage_error"); return;
           }
         }
-        if (method.startsWith("msfile.") && !session.origin) {
+        if (isFileMethod(method) && !session.origin) {
           // 无 verified App Identity 的 session 不允许
           // 进入执行；对外用稳定 code fail-fast。
           const identityCode: ProtocolErrorCode =
@@ -2244,8 +2251,8 @@ export class ConnectServiceImpl implements ConnectService {
     }
 
     if (this.isTerminalPhase(rec.phase)) return;
-    if (method === "msfile.content.read" || method === "msfile.content.open") {
-      const params = rec.params as MethodParams<"msfile.content.read">;
+    if (method === "bitfs.purchase" || method === "bitfs.purchase.open") {
+      const params = rec.params as MethodParams<"bitfs.purchase">;
       if (params.clientRequestId !== undefined) {
         try {
           rec.msfileRead = await this.claimMsfileRead(rec, params.seedHashHex, params.clientRequestId);
@@ -2270,7 +2277,7 @@ export class ConnectServiceImpl implements ConnectService {
       return;
     }
     // Payment must first obtain a real frozen preview; its external approval is requested before submit, not at the internal wallet signer.
-    if (method === "payment.pay" || method === "payment.commit" || method === "application.sign_payment" || method === "application.sign_message" || method === "msfile.import" || method === "msfile.content.read" || method === "msfile.content.open" || method === "msfile.streamseed.follow") {
+    if (method === "payment.pay" || method === "payment.commit" || method === "application.sign_payment" || method === "application.sign_message" || method === "msfile.import" || method === "bitfs.purchase" || method === "bitfs.purchase.open" || method === "bitfs.streamseed.follow") {
       rec.autoExecuteAfterUnlock = true;
       this.applyManualPhaseDecision(recordId, origin, true);
       return;
@@ -2298,7 +2305,7 @@ export class ConnectServiceImpl implements ConnectService {
 
     // MSFile 请求可自动执行，仍受解锁与会话校验约束。
     if (
-      parsed.method.startsWith("msfile.")
+      isFileMethod(parsed.method)
     ) {
       // MSFile 为自动执行业务；价格确认
       // 由 msfile.service gateway 内部处理，不占用 popup 命令流 confirm UI。
@@ -2553,7 +2560,7 @@ export class ConnectServiceImpl implements ConnectService {
       try { return (await readApplicationPermissions(this.deps.storageRepository, this.permKey(_rec))).includes(parsed.method); }
       catch { return false; } // unknown permission never silently authorizes execution
     }
-    if (parsed.method.startsWith("chain.") || parsed.method.startsWith("application.") || parsed.method === "msfile.seller.status") return true;
+    if (parsed.method.startsWith("chain.") || parsed.method.startsWith("application.") || parsed.method === "bitfs.seller.status") return true;
     if (parsed.method === "payment.prepare" || parsed.method === "payment.cancel" || parsed.method === "payment.status" || parsed.method === "feepool.prepare" || parsed.method === "feepool.commit") return true;
     // connect.* 走 manual 路径（施工单 2026-06-28 001）：
     //   - connect.login：用户必须明确确认当前钱包；
@@ -3073,7 +3080,7 @@ export class ConnectServiceImpl implements ConnectService {
       await this.rememberChannelSessionFromResult(rec, result);
       if (
       rec.cancelRequested &&
-      rec.method.startsWith("msfile.") &&
+      isFileMethod(rec.method) &&
       rec.phase !== "rejected" &&
       rec.phase !== "failed"
     ) {
@@ -3150,15 +3157,22 @@ export class ConnectServiceImpl implements ConnectService {
     "connect.launch": rec => this.executeConnectLaunch(rec),
     "channel.publish": rec => this.executeChannelPublish(rec),
     "channel.subscription_set": rec => this.executeChannelSubscriptionSet(rec),
-    "msfile.seller.status": async rec => (await this.requireConnectContent(rec)).sellerStatus(),
+    "bitfs.seller.status": async rec => (await this.requireBitfs(rec)).sellerStatus(),
     "msfile.import": rec => this.executeMsfileImport(rec),
-    "msfile.content.read": rec => this.executeMsfileReadOperation(rec, false),
-    "msfile.content.status": rec => this.executeMsfileReadStatus(rec),
-    "msfile.content.open": rec => this.executeMsfileReadOperation(rec, true),
-    "msfile.content.price": rec => this.executeMsfileDownloadPrice(rec),
-    "msfile.content.range": rec => this.executeMsfileContentRange(rec),
-    "msfile.streamseed.follow": rec => this.executeStreamFollow(rec),
-    "msfile.streamseed.read": rec => this.executeStreamRead(rec),
+    "msfile.content.read": async rec => {
+      const { seedHashHex } = rec.params as MethodParams<"msfile.content.read">;
+      const files = await this.requireConnectFiles(rec);
+      const content = await files.readLocal(seedHashHex, rec.protocol.signal);
+      if (!content) throw protocolError("msfile_content_not_found", "File is absent from wallet storage");
+      return content;
+    },
+    "bitfs.purchase": rec => this.executeMsfileReadOperation(rec, false),
+    "bitfs.purchase.status": rec => this.executeMsfileReadStatus(rec),
+    "bitfs.purchase.open": rec => this.executeMsfileReadOperation(rec, true),
+    "bitfs.purchase.price": rec => this.executeMsfileDownloadPrice(rec),
+    "bitfs.purchase.range": rec => this.executeMsfileContentRange(rec),
+    "bitfs.streamseed.follow": rec => this.executeStreamFollow(rec),
+    "bitfs.streamseed.read": rec => this.executeStreamRead(rec),
     "msfile.stat": rec => this.executeMsfileStat(rec),
     "msfile.seed.read": rec => this.executeMsfileSeedRead(rec),
     "msfile.block.read": rec => this.executeMsfileBlockRead(rec),
@@ -3207,7 +3221,7 @@ export class ConnectServiceImpl implements ConnectService {
   private async requireMsfileContext(
     rec: RequestRecord,
     walletPublicKeyHex: string
-  ): Promise<{ service: MsFileService; context: MsFileConnectAppContext }> {
+  ): Promise<{ service: MsFileFileService; context: MsFileConnectAppContext }> {
     const service = this.currentMsfileService();
     if (!service) throw protocolError("msfile_unavailable", "MSFile service is unavailable");
     const session = await this.requireConnectSession(rec, walletPublicKeyHex);
@@ -3226,20 +3240,41 @@ export class ConnectServiceImpl implements ConnectService {
     };
   }
 
-  private async requireConnectContent(rec: RequestRecord): Promise<NonNullable<MsFileService["connectContent"]>> {
-    const { service } = await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
-    if (!service.connectContent) throw protocolError("internal_error", "BitFS content service is unavailable");
+  private async requireConnectFiles(rec: RequestRecord): Promise<MsFileConnectFiles> {
+    await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
+    const files = this.deps.getMsfileFiles?.();
+    if (!files) throw protocolError("msfile_unavailable", "MSFile content service is unavailable");
     this.receiver.assertCurrent(rec.protocol);
-    return service.connectContent;
+    return files;
+  }
+
+  private async requireBitfs(rec: RequestRecord): Promise<BitfsConnectService> {
+    await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
+    const trade = this.deps.getBitfsService?.();
+    if (!trade) throw protocolError("msfile_unavailable", "BitFS is unavailable");
+    this.receiver.assertCurrent(rec.protocol);
+    return trade;
+  }
+
+  private async requireConnectContent(rec: RequestRecord): Promise<NonNullable<MsFileService["connectContent"]>> {
+    const files = await this.requireConnectFiles(rec);
+    const trade = await this.requireBitfs(rec);
+    return {
+      ...files,
+      ...trade,
+      async readRange(hash, taskId, offset, length, signal) {
+        const local = await files.readRange(hash, undefined, offset, length, signal);
+        return local.fileSizeBytes !== undefined || !taskId ? local : trade.readRange(hash, taskId, offset, length, signal);
+      },
+    };
   }
 
   private async executeMsfileImport(rec: RequestRecord): Promise<{ seedHashHex: string }> {
     const input = rec.params as MethodParams<"msfile.import">;
-    const content = await this.requireConnectContent(rec);
-    if (!content.sellerStatus().ready) throw protocolError("msfile_unavailable", "BitFS seller is not ready");
-    rec.approvalSummary = `导入并出售 ${input.fileName}（${input.content.bytes.byteLength} 字节），价格使用当前 Key 的售卖设置。`;
+    await this.requireConnectFiles(rec);
+    rec.approvalSummary = `导入文件 ${input.fileName}（${input.content.bytes.byteLength} 字节）。`;
     await this.askForExecutionApproval(rec);
-    await this.requireConnectContent(rec);
+    const content = await this.requireConnectFiles(rec);
     return content.importFile({ fileName: input.fileName, content: input.content }, rec.protocol.signal);
   }
 
@@ -3328,7 +3363,7 @@ export class ConnectServiceImpl implements ConnectService {
   }
 
   private async executeMsfileReadStatus(rec: RequestRecord): Promise<ConnectPublic.MsFileReadStatus> {
-    const { clientRequestId } = rec.params as MethodParams<"msfile.content.status">;
+    const { clientRequestId } = rec.params as MethodParams<"bitfs.purchase.status">;
     const key = await this.msfileReadKey(rec, clientRequestId);
     return toPublicMsFileReadStatus(await this.projectMsfileReadStatus(rec, key, await this.getMsfileRead(key)));
   }
@@ -3336,7 +3371,7 @@ export class ConnectServiceImpl implements ConnectService {
   private releaseStreamFollows(): void {
     const ids = new Set([...this.streamFollows.values()].map(follow => follow.streamId));
     this.streamFollows.clear();
-    const stream = this.currentMsfileService()?.connectStream;
+    const stream = this.deps.getBitfsService?.()?.stream;
     for (const id of ids) {
       void Promise.resolve().then(() => stream?.follow(id, false)).catch(error => {
         traceDev("connect.lifecycle", "streamseed.stop.failed", () => ({ error }));
@@ -3345,14 +3380,11 @@ export class ConnectServiceImpl implements ConnectService {
   }
 
   private async requireConnectStream(rec: RequestRecord) {
-    const { service } = await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
-    this.receiver.assertCurrent(rec.protocol);
-    if (!service.connectStream) throw protocolError("msfile_unavailable", "StreamSeed service is unavailable");
-    return service.connectStream;
+    return (await this.requireBitfs(rec)).stream;
   }
 
-  private async executeStreamFollow(rec: RequestRecord): Promise<ConnectPublic.MethodResult<"msfile.streamseed.follow">> {
-    const { clientRequestId, streamId, enabled, mode } = rec.params as MethodParams<"msfile.streamseed.follow">;
+  private async executeStreamFollow(rec: RequestRecord): Promise<ConnectPublic.MethodResult<"bitfs.streamseed.follow">> {
+    const { clientRequestId, streamId, enabled, mode } = rec.params as MethodParams<"bitfs.streamseed.follow">;
     const key = await this.msfileReadKey(rec, clientRequestId);
     const prior = this.streamFollows.get(key);
     if (prior && (prior.streamId !== streamId || prior.mode !== mode)) {
@@ -3367,7 +3399,7 @@ export class ConnectServiceImpl implements ConnectService {
       return { followed: false, firstNodeId: "0" };
     }
     if (prior) return { followed: true, firstNodeId: "0" };
-    const policy = await this.currentMsfileService()?.getBitfsBuyerSettings?.();
+    const policy = await this.deps.getBitfsService?.()?.getBuyerSettings();
     if (!policy) throw protocolError("msfile_unavailable", "StreamSeed spending policy is unavailable");
     rec.approvalSummary = `获取直播媒体 ${streamId}，每完整块最高 ${policy.maxFullBlockPriceSatoshis} 聪。`;
     await this.askForExecutionApproval(rec);
@@ -3377,8 +3409,8 @@ export class ConnectServiceImpl implements ConnectService {
     return { followed: result.followed, firstNodeId: "0" };
   }
 
-  private async executeStreamRead(rec: RequestRecord): Promise<ConnectPublic.MethodResult<"msfile.streamseed.read">> {
-    const { clientRequestId, nodeId, blockOffset, length } = rec.params as MethodParams<"msfile.streamseed.read">;
+  private async executeStreamRead(rec: RequestRecord): Promise<ConnectPublic.MethodResult<"bitfs.streamseed.read">> {
+    const { clientRequestId, nodeId, blockOffset, length } = rec.params as MethodParams<"bitfs.streamseed.read">;
     const key = await this.msfileReadKey(rec, clientRequestId);
     const follow = this.streamFollows.get(key);
     if (!follow) return { status: "stopped" };
@@ -3392,7 +3424,7 @@ export class ConnectServiceImpl implements ConnectService {
   }
 
   private async executeMsfileDownloadPrice(rec: RequestRecord): Promise<ConnectPublic.MsFileDownloadPriceResult> {
-    const { clientRequestId, maxFullBlockPriceSatoshis } = rec.params as MethodParams<"msfile.content.price">;
+    const { clientRequestId, maxFullBlockPriceSatoshis } = rec.params as MethodParams<"bitfs.purchase.price">;
     const content = await this.requireConnectContent(rec);
     const walletMaxFullBlockPriceSatoshis = this.msfileWalletBlockPriceMax(rec);
     if (clientRequestId !== undefined && maxFullBlockPriceSatoshis !== undefined) {
@@ -3431,7 +3463,7 @@ export class ConnectServiceImpl implements ConnectService {
 
   private async observeMsfileDownload(
     status: ConnectMsFileReadRecord,
-    content: NonNullable<MsFileService["connectContent"]>,
+    content: Pick<MsFileConnectFiles, "hasLocal"> & Pick<BitfsConnectService, "snapshot">,
     signal: AbortSignal,
     active = false,
   ): Promise<ConnectMsFileReadRecord> {
@@ -3463,8 +3495,10 @@ export class ConnectServiceImpl implements ConnectService {
     update: (status: ConnectMsFileReadRecord) => Promise<void>,
   ): Promise<void> {
     const signal = this.deps.runtimeSignal;
-    const content = this.currentMsfileService()?.connectContent;
-    if (!signal || !content) return;
+    const files = this.deps.getMsfileFiles?.();
+    const trade = this.deps.getBitfsService?.();
+    if (!signal || !files || !trade) return;
+    const content = { hasLocal: files.hasLocal, snapshot: trade.snapshot };
     while (!signal.aborted) {
       const next = await this.observeMsfileDownload(status, content, signal);
       signal.throwIfAborted();
@@ -3488,7 +3522,7 @@ export class ConnectServiceImpl implements ConnectService {
   }
 
   private async executeMsfileContentRange(rec: RequestRecord): Promise<ConnectPublic.MsFileContentRangeResult> {
-    const { clientRequestId, offset, length } = rec.params as MethodParams<"msfile.content.range">;
+    const { clientRequestId, offset, length } = rec.params as MethodParams<"bitfs.purchase.range">;
     const key = await this.msfileReadKey(rec, clientRequestId);
     const timeout = AbortSignal.timeout(length === 0 ? 25_000 : 55_000);
     const signal = AbortSignal.any([rec.protocol.signal, timeout]);
@@ -3540,7 +3574,7 @@ export class ConnectServiceImpl implements ConnectService {
     open: boolean,
     update?: (patch: Partial<ConnectMsFileReadRecord>) => Promise<void>,
   ): Promise<ConnectPublic.MsFileContentResult | undefined> {
-    const { seedHashHex, maxFullBlockPriceSatoshis } = rec.params as MethodParams<"msfile.content.read">;
+    const { seedHashHex, maxFullBlockPriceSatoshis } = rec.params as MethodParams<"bitfs.purchase">;
     const walletPriceMax = this.msfileWalletBlockPriceMax(rec);
     if (maxFullBlockPriceSatoshis !== undefined && BigInt(maxFullBlockPriceSatoshis) > BigInt(walletPriceMax)) {
       throw protocolError("msfile_price_limit_exceeded", "完整块单价超出钱包允许的上限。");
@@ -3580,7 +3614,7 @@ export class ConnectServiceImpl implements ConnectService {
       await update?.({ phase: "available" });
       return result;
     }
-    const policy = await this.currentMsfileService()?.getBitfsBuyerSettings?.();
+    const policy = await this.deps.getBitfsService?.()?.getBuyerSettings();
     if (maxFullBlockPriceSatoshis === undefined && policy?.buyerAutoPurchaseEnabled) {
       await update?.({ phase: "awaiting-approval" });
       rec.approvalSummary = `允许按钱包自动购买设置发现并购买此文件，完整块上限 ${policy.maxFullBlockPriceSatoshis} 聪。`;
@@ -6106,8 +6140,8 @@ export class ConnectServiceImpl implements ConnectService {
       decision,
       status,
       textSummary: rec.approvalSummary ?? this.summarizeText(rec.params),
-      ...(rec.method === "msfile.content.read" || rec.method === "msfile.content.open"
-        ? { seedHashHex: (rec.params as MethodParams<"msfile.content.read">).seedHashHex }
+      ...(rec.method === "bitfs.purchase" || rec.method === "bitfs.purchase.open"
+        ? { seedHashHex: (rec.params as MethodParams<"bitfs.purchase">).seedHashHex }
         : {}),
       claimsSummary: this.summarizeClaims(rec.params),
       contentType: this.summarizeContentType(rec.params),
@@ -6378,7 +6412,7 @@ export class ConnectServiceImpl implements ConnectService {
 
   private isRequestCancellable(rec: RequestRecord): boolean {
     return rec.phase === "confirming" || rec.phase === "waiting_unlock_manual" ||
-      rec.phase === "executing" && (rec.method === "msfile.content.read" || rec.method === "msfile.content.open" ||
+      rec.phase === "executing" && (rec.method === "bitfs.purchase" || rec.method === "bitfs.purchase.open" ||
         rec.method.startsWith("chain.") && rec.method !== "chain.broadcast");
   }
 

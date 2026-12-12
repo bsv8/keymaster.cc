@@ -1,3 +1,5 @@
+import { AiDisplayError, aiErrorText } from "./displayError.js";
+import type { I18nText } from "@keymaster/contracts";
 import type { AiRepository } from "./repository.js";
 import { defaultSettings } from "./repository.js";
 import { complete } from "./providers.js";
@@ -8,8 +10,8 @@ export class AiRuntime {
   settings: Settings = defaultSettings();
   conversations: Conversation[] = [];
   selectedId: string | null = null;
-  error = "";
-  readonly failures = new Map<string, string>();
+  error: I18nText = "";
+  readonly failures = new Map<string, I18nText>();
   ready = false;
   readonly tools = new ToolRegistry(() => this.settings.disabledTools, () => this.assertActive(), () => this.assertEnabled());
   private revision = 0;
@@ -24,7 +26,7 @@ export class AiRuntime {
     this.tools.register({ id: "result_show", source: "系统", description: "展示单文件 HTML，整个钱包只复用一个结果 Tab，替换当前展示，可手工关闭；会话中的重新展示按钮可回看每次调用的 HTML。CSS/JS 必须内嵌，不允许外部资源、钱包 API 或加载时自动提交。桥：await window.keymasterAI.ready; await window.keymasterAI.submit({action:'选择',values:{...}})。反馈以 kind=ai_tab_feedback 用户消息回到本会话。提供 tabId 更新，省略则创建。", parameters: object({ title: string(120), html: string(1_000_000), tabId: string(100) }, ["title", "html"]), available: () => true, execute: async (args, context) => {
       const conversation = this.get(context.conversationId);
       const existing = args.tabId ? conversation.artifacts.find(item => item.id === args.tabId) : undefined;
-      if (args.tabId && !existing) throw new Error("该 Tab 不属于本会话或不存在");
+      if (args.tabId && !existing) throw new AiDisplayError("tabMissing", "该 Tab 不属于本会话或不存在");
       const artifact: Artifact = { id: existing?.id ?? crypto.randomUUID(), title: args.title as string, html: args.html as string };
       const artifacts = existing ? conversation.artifacts.map(item => item.id === existing.id ? artifact : item) : [...conversation.artifacts, artifact];
       const next = { ...conversation, artifacts };
@@ -32,8 +34,8 @@ export class AiRuntime {
       return { tabId: artifact.id, status: "shown" };
     } });
   }
-  assertActive() { if (this.disposed) throw new Error("AI 会话已失效"); this.checkActive(); }
-  assertEnabled() { this.assertActive(); if (!this.settings.enabled) throw new Error("AI 已关闭"); }
+  assertActive() { if (this.disposed) throw new AiDisplayError("inactive", "AI 会话已失效"); this.checkActive(); }
+  assertEnabled() { this.assertActive(); if (!this.settings.enabled) throw new AiDisplayError("disabled", "AI 已关闭"); }
   disable() {
     for (const controller of this.running.values()) controller.abort();
     this.closeResults();
@@ -41,7 +43,7 @@ export class AiRuntime {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.revision;
   changed = () => { this.revision++; for (const listener of this.listeners) listener(); };
-  report(error: unknown) { if (this.disposed) return; this.error = error instanceof Error ? error.message : "AI 操作失败"; this.changed(); }
+  report(error: unknown) { if (this.disposed) return; this.error = aiErrorText(error, { key: "ai.error.operation", fallback: "AI operation failed." }); this.changed(); }
   async initialize() {
     const [settings, conversations] = await Promise.all([this.repo.settings(), this.repo.conversations()]);
     this.assertActive();
@@ -69,7 +71,7 @@ export class AiRuntime {
     return missing.length ? { ...conversation, messages: [...conversation.messages, ...missing.map(call => ({ ...message("tool", JSON.stringify({ error: "执行被中断，结果未知；没有自动重试。请重新查询业务状态。" })), callId: call.id, name: call.name }))] } : conversation;
   }
   selected() { return this.conversations.find(item => item.id === this.selectedId); }
-  get(id: string) { const item = this.conversations.find(item => item.id === id); if (!item) throw new Error("AI 会话不存在"); return item; }
+  get(id: string) { const item = this.conversations.find(item => item.id === id); if (!item) throw new AiDisplayError("conversationMissing", "AI 会话不存在"); return item; }
   select(id: string) { this.assertActive(); this.get(id); this.selectedId = id; this.error = ""; this.changed(); }
   busy(id: string) { return this.running.has(id) || this.editing.has(id); }
   isRunning(id: string) { return this.running.has(id); }
@@ -97,7 +99,7 @@ export class AiRuntime {
   }
   async setSelection(id: string, selection: Selection) {
     this.assertActive();
-    if (this.busy(id)) throw new Error("请先停止当前回复再切换模型");
+    if (this.busy(id)) throw new AiDisplayError("stopBeforeSwitch", "请先停止当前回复再切换模型");
     this.get(id); this.editing.add(id); this.changed();
     try {
       await this.updateSettings(settings => ({ ...settings, defaults: { ...selection } }));
@@ -109,7 +111,7 @@ export class AiRuntime {
     this.conversations = this.conversations.map(item => item.id === conversation.id ? conversation : item); this.changed();
   }
   async remove(id: string) {
-    if (this.busy(id)) throw new Error("请先停止该会话");
+    if (this.busy(id)) throw new AiDisplayError("stopBeforeRemove", "请先停止该会话");
     this.assertActive(); await this.repo.deleteConversation(id); this.assertActive();
     this.closeResults(id); this.conversations = this.conversations.filter(item => item.id !== id);
     if (this.selectedId === id) this.selectedId = this.conversations[0]?.id ?? null;
@@ -121,8 +123,8 @@ export class AiRuntime {
     this.assertEnabled();
     const initial = this.get(id);
     const provider = this.settings.providers.find(item => item.id === initial.selection.providerId);
-    if (!provider || !initial.selection.model) throw new Error("请配置供应商并选择模型");
-    if (this.busy(id)) throw new Error("该会话正在处理，请稍后再提交");
+    if (!provider || !initial.selection.model) throw new AiDisplayError("setup", "请配置供应商并选择模型");
+    if (this.busy(id)) throw new AiDisplayError("busy", "该会话正在处理，请稍后再提交");
     if (!text.trim()) return;
     const startedAt = performance.now();
     const controller = new AbortController(); this.running.set(id, controller); this.failures.delete(id); this.error = ""; this.changed();
@@ -146,21 +148,21 @@ export class AiRuntime {
           await this.persist({ ...this.get(id), messages: [...this.get(id).messages, { ...message("tool", content), callId: call.id, name: call.name }] });
         }
       }
-      throw new Error("本轮工具调用较多，已暂停；请检查结果后再继续");
+      throw new AiDisplayError("toolLimit", "本轮工具调用较多，已暂停；请检查结果后再继续");
     } catch (error) {
       if (!this.disposed) {
         this.assertActive();
         const repaired = this.repair(this.get(id));
         if (repaired !== this.get(id)) await this.persist(repaired);
       }
-      const failure = controller.signal.aborted ? new Error("AI 执行已停止；已提交的业务操作不因此回滚") : error;
-      if (!this.disposed) this.failures.set(id, failure instanceof Error ? failure.message : "AI 执行失败");
+      const failure = controller.signal.aborted ? new AiDisplayError("aborted", "AI 执行已停止；已提交的业务操作不因此回滚") : error;
+      if (!this.disposed) this.failures.set(id, aiErrorText(failure, { key: "ai.error.run", fallback: "AI processing failed." }));
       throw failure;
     } finally { this.running.delete(id); if (!this.disposed) this.changed(); }
   }
   async feedback(id: string, tabId: string, payload: { action: string; values: Record<string, Json> }) {
     this.assertActive();
-    if (!this.get(id).artifacts.some(item => item.id === tabId)) throw new Error("结果 Tab 已失效");
+    if (!this.get(id).artifacts.some(item => item.id === tabId)) throw new AiDisplayError("tabExpired", "结果 Tab 已失效");
     await new Promise<void>((resolve, reject) => {
       void this.send(id, JSON.stringify({ kind: "ai_tab_feedback", tabId, ...payload }), resolve).catch(error => { this.report(error); reject(error); });
     });

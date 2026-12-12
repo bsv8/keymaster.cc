@@ -235,16 +235,17 @@ export type CoordinatorBitfsBuyerWalletOperation = (
 
 export type CoordinatorMsFileControl =
   | { type: "settings.get" }
+  | { type: "bitfs.settings.get" }
   | { type: "settings.readConcurrency.get" }
   | { type: "settings.readConcurrency.update"; input: MsFileReadConcurrencySettings }
   | { type: "settings.readConcurrency.reset" }
   | { type: "settings.global.update"; input: MsFileGlobalPriceSettings }
   /** 保存当前 Key 的 BitFS 卖方设置。 */
-  | { type: "settings.seller.update"; input: MsFileSellerSettings }
+  | { type: "bitfs.settings.seller.update"; input: MsFileSellerSettings }
   /** 读取当前 Key 的 BitFS 自动购买策略。 */
-  | { type: "settings.bitfsBuyer.get" }
+  | { type: "bitfs.settings.buyer.get" }
   /** 保存当前 Key 的 BitFS 自动购买策略。 */
-  | { type: "settings.bitfsBuyer.update"; input: MsFileBitfsBuyerSettings }
+  | { type: "bitfs.settings.buyer.update"; input: MsFileBitfsBuyerSettings }
   /** 发布或复用指定 Seed 的 ChannelProtocol Hash 需求；不触发资金操作。 */
   | { type: "bitfs.demand.publish"; seedHashHex: string }
   | { type: "bitfs.buyer.wallet"; seedHashHex: string; operation: CoordinatorBitfsBuyerWalletOperation }
@@ -257,7 +258,6 @@ export type CoordinatorMsFileControl =
   /** 删除一个采购任务历史；未结池保留资金恢复证据。 */
   | { type: "bitfs.purchase.history.delete"; seedHashHex: string; sessionId: string }
   /** 删除文件、暂存副本与采购历史，未结池独立保留。 */
-  | { type: "bucket.delete-file"; seedHashHex: string }
   | { type: "bitfs.demands.monitor" }
   | { type: "bitfs.purchase.reconcile"; seedHashHex: string; sessionId: string }
   /** 只读历史仲裁进度；不自动续跑。 */
@@ -355,7 +355,7 @@ export interface WindowP2pIdentitySignResult {
  * Window executor lease 与两个独立 typed signer RPC。
  * 请求绑定实际 MessagePort；lock/key switch/Worker 重启会清空 lease。
  */
-export type WindowNetworkDomain = "msfile" | "sat-subscription";
+export type WindowNetworkDomain = "msfile" | "bitfs" | "sat-subscription";
 
 export type CoordinatorClientRequestWithWindowP2pExecutor =
   | { kind: "window-p2p.executor.acquire"; clientId: string; requestId: string; ownerPublicKeyHex: string; expectedSessionEpoch: SessionEpoch; network?: WindowNetworkDomain; /** 生产 executor 的专用双工 RPC 端口。 */ executorPort?: MessagePort }
@@ -903,6 +903,11 @@ export type WocCoordinatorControl = P2pkhCoordinatorControl & ChainFeePolicyCoor
 export type P2pkhBroadcastAssemblyControl = Pick<SessionCoordinatorClient, "p2pkhBroadcast">;
 
 /** MSFile 插件 Coordinator 面。 */
+export type CoordinatorBitfsControl = Extract<CoordinatorMsFileControl, { type: `bitfs.${string}` | `streamseed.${string}` }>;
+export function isBitfsControl(control: CoordinatorMsFileControl): control is CoordinatorBitfsControl {
+  return control.type.startsWith("bitfs.") || control.type.startsWith("streamseed.");
+}
+
 export type MsFileCoordinatorControl = CoordinatorSessionControl & Pick<SessionCoordinatorClient,
   "msfileControl" | "msfileGrant" | "msfileData" | "msfileCancel" | "msfileSessionAbort"
 > & WindowP2pCoordinatorControl;

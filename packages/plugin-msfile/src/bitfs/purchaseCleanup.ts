@@ -7,7 +7,7 @@ import { bitfsSessionNeedsFundingRecovery, bitfsContentLockKey, withBitfsContent
 /** 清理用户明确选定的文件/采购历史。未结池仍是执行时原有账本记录，绝不在此创建池。 */
 export async function deleteBitfsPurchaseData(input: {
   journal: BorrowedModuleFileStore; content: BorrowedModuleFileStore; ledger: BitfsFundingLedger;
-  owner: string; seed: string; sessionId?: string; deleteContent: boolean; assertActive(): void;
+  owner: string; seed: string; sessionId?: string; assertActive(): void;
 }) {
   const { journal, content, ledger, owner, seed } = input;
   if (!/^(02|03)[0-9a-f]{64}$/.test(owner) || !/^[0-9a-f]{64}$/.test(seed)) throw new Error("采购删除身份无效");
@@ -37,18 +37,10 @@ export async function deleteBitfsPurchaseData(input: {
     // 先持久化边界。后续失败可重试，迟到内容只能写恢复隔离区。
     await markBitfsDeletedHistory(journal, seed, selected.map(s => s.sessionId), [...removedIds]);
     input.assertActive();
-    if (input.deleteContent) {
-      await content.delete(`meta/${seed}.json`);
-      await content.delete(`seeds/${seed}.ms`);
-      await deleteBitfsPrefix(content, `storage/${seed}/`);
+    const alreadyHidden = await readBitfsHiddenHistory(journal, seed);
+    const selectedIds = new Set(selected.map(s => s.sessionId));
+    if (taskRows.every(task => task.sessionIds.every(id => selectedIds.has(id) || alreadyHidden.has(id)))) {
       await deleteBitfsPrefix(content, `bitfs-staging/by-seed/${seed}/`);
-    } else {
-      const alreadyHidden = await readBitfsHiddenHistory(journal, seed);
-      const selectedIds = new Set(selected.map(s => s.sessionId));
-      // 闲置报价不拥有内容；最后一个普通采购任务删掉后不再为闲置报价留副本。
-      if (taskRows.every(task => task.sessionIds.every(id => selectedIds.has(id) || alreadyHidden.has(id)))) {
-        await deleteBitfsPrefix(content, `bitfs-staging/by-seed/${seed}/`);
-      }
     }
     // 已关闭池由账本自身串行、条件写清理。未终态交易和其它池不受影响。
     for (const account of accounts) await ledger.forgetClosedPools({ ownerPublicKeyHex: owner, seedHashHex: seed, network: account.network, poolIds: [...removedIds], nowMs: Date.now() });

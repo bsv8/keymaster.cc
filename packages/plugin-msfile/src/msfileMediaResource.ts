@@ -2,7 +2,7 @@
 // React 不直接订阅 session；Resource Store 负责失效、重渲染和 active-key
 // 生命周期，session 本身仍只保存在内存中，不进入 K-V 或 Coordinator 事件。
 
-import type { MsFileService } from "@keymaster/contracts";
+import type { MsFileFileService } from "@keymaster/contracts";
 import type { ResourceRegistry } from "@keymaster/contracts";
 import {
   createMsFileNativeMediaSession,
@@ -28,7 +28,7 @@ export interface MsFileMediaResourceInput {
   globalStatConcurrency: number;
 }
 
-let configuredService: MsFileService | undefined;
+let configuredService: MsFileFileService | undefined;
 interface MediaSessionEntry {
   version: number;
   session: MsFileMediaSession;
@@ -152,12 +152,12 @@ export function disposeAllMsFileMediaSessions(): void {
   sourceInputs.clear();
 }
 
-export function registerMsFileMediaResource(resources: ResourceRegistry, service: MsFileService): void {
+export function registerMsFileMediaResource(resources: ResourceRegistry, service: MsFileFileService, id = MSFILE_MEDIA_RESOURCE_ID): void {
   configuredService = service;
   resources.register<MsFileMediaSnapshot, readonly string[]>({
-    id: MSFILE_MEDIA_RESOURCE_ID,
+    id,
     scope: "active-key",
-    key: (args) => [MSFILE_MEDIA_RESOURCE_ID, args[0] ?? "none", args[1] ?? "none"],
+    key: (args) => [id, args[0] ?? "none", args[1] ?? "none"],
     load: async (args) => sessionFor(args).snapshot(),
     subscribe: (args, _context, invalidate) => sessionFor(args).subscribe(invalidate),
     equals: (previous, next) => previous === next,

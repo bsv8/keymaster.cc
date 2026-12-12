@@ -87,6 +87,11 @@ const vaultResources: I18nPluginResources = {
   namespace: "vault",
   resources: {
     en: {
+      "vault.network.main": "Main network",
+      "vault.network.test": "Test network",
+      "vault.autolock.switching": "The auto-lock service is restarting. Please wait.",
+      "vault.network.bsv": "BSV network",
+      "vault.network.fixed": "The network is fixed after the wallet is created.",
       "vault.lock.retry": "Retry cleanup",
       "vault.lock.retryFailed": "Cleanup retry failed. Please try again.",
       "vault.lock.requestFailed": "Lock request failed. Please try again.",
@@ -359,6 +364,11 @@ const vaultResources: I18nPluginResources = {
       "vault.autolock.saveFailed": "Save failed. Please try again later."
     },
     "zh-CN": {
+      "vault.network.main": "主网",
+      "vault.network.test": "测试网",
+      "vault.autolock.switching": "自动锁服务正在切换，请稍候。",
+      "vault.network.bsv": "BSV 网络",
+      "vault.network.fixed": "网络在创建钱包后不可修改。",
       "vault.lock.retry": "重试清理",
       "vault.lock.retryFailed": "重试清理失败，请再次重试",
       "vault.lock.requestFailed": "锁定请求失败，请重试",

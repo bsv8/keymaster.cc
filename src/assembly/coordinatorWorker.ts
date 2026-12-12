@@ -1,3 +1,4 @@
+import { isBitfsControl } from "@keymaster/contracts";
 import { serviceOverride } from "@keymaster/contracts";
 import { createConnectWorkerPlugin } from "@keymaster/plugin-connect/worker";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS } from "@keymaster/plugin-connect/assembly";
@@ -27,7 +28,7 @@ import { SAT_SUBSCRIPTION_RESOURCE_LIMITS } from "@keymaster/contracts";
 import { createVaultWorkerRuntime } from "@keymaster/plugin-vault/worker";
 import { createStorageWorkerPlugin } from "@keymaster/platform-storage/worker";
 import { createSatSubscriptionWorkerPlugin, createSatWorkerLifecycle, type SatWorkerRuntimeState } from "@keymaster/plugin-sat-subscription/worker";
-import { createMsfileWorkerPlugin, createMsFileWorkerLifecycle, productArbitrationServices } from "@keymaster/plugin-msfile/worker";
+import { createMsfileControl, isMsfileMutationControl as isFileWrite, createBitfsWorkerPlugin, createMsfileWorkerPlugin, createMsFileWorkerLifecycle, productArbitrationServices } from "@keymaster/plugin-msfile/worker";
 import { createP2pkhWorkerRuntime, createP2pkhWorkerOperations } from "@keymaster/plugin-p2pkh/worker";
 import { createWocWorkerRuntime } from "@keymaster/plugin-woc/worker";
 
@@ -788,7 +789,7 @@ function isStorageConflictError(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "storage_conflict");
 }
 
-const msfileWorkerProjection = createMsFileWorkerProjection({ session: () => ({ epoch: coordinatorState.sessionEpoch, unlocked: coordinatorState.vaultStatus === "unlocked" }), service: () => msfileWorkerLifecycle.service(), configChanged: () => Promise.allSettled([...msfileNetworks.values()].map(network => network.syncWindowP2pExecutorConfig())), pump: () => msfileWorkerRequests.pumpMsfileDataWaiters(), publish: event => { publishTopicEvent("msfile.state", event); } });
+const msfileWorkerProjection = createMsFileWorkerProjection({ session: () => ({ epoch: coordinatorState.sessionEpoch, unlocked: coordinatorState.vaultStatus === "unlocked" }), service: () => msfileWorkerLifecycle.service(), configChanged: () => Promise.allSettled([...msfileNetworks.values(), ...bitfsNetworks.values()].map(network => network.syncWindowP2pExecutorConfig())), pump: () => msfileWorkerRequests.pumpMsfileDataWaiters(), publish: event => { publishTopicEvent("msfile.state", event); } });
 function emitMsFileState() { msfileWorkerProjection.emitMsFileState(); }
 
 const networkSession = () => ({ vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex });
@@ -809,17 +810,19 @@ const signNetworkIdentity: WindowP2pWorkerPorts["signing"] = {
 };
 type WindowNetwork = ReturnType<typeof createWindowP2pWorkerRuntime>;
 const msfileNetworks = new Map<string, WindowNetwork>();
+const bitfsNetworks = new Map<string, WindowNetwork>();
 let msfileSellerNetwork: WindowNetwork | undefined;
 
 function currentMsfileSellerNetwork(): WindowNetwork | undefined {
   if (msfileSellerNetwork?.windowP2pExecutorLease?.transportReady) return msfileSellerNetwork;
-  msfileSellerNetwork = [...msfileNetworks.values()].find(network => network.windowP2pExecutorLease?.transportReady);
+  msfileSellerNetwork = [...bitfsNetworks.values()].find(network => network.windowP2pExecutorLease?.transportReady);
   return msfileSellerNetwork;
 }
 
-function createMsfileNetwork(peerId: string): WindowNetwork {
+function createFileNetwork(peerId: string, domain: "msfile" | "bitfs"): WindowNetwork {
+  const networks = domain === "bitfs" ? bitfsNetworks : msfileNetworks;
   const network = createWindowP2pWorkerRuntime({
-    network: "msfile",
+    network: domain,
     session: networkSession,
     configuration: () => msfileWorkerProjection.windowP2pExecutorConcurrencyConfig,
     admission: networkAdmission,
@@ -828,10 +831,11 @@ function createMsfileNetwork(peerId: string): WindowNetwork {
     events: {
       changed: () => emitMsFileState(),
       ready() {
-        if (currentMsfileSellerNetwork() === network) refreshMsfileSellerTransport();
+        if (domain === "bitfs" && currentMsfileSellerNetwork() === network) refreshMsfileSellerTransport();
       },
       revoked(lease) {
-        if (msfileNetworks.get(peerId) === network) msfileNetworks.delete(peerId);
+        if (networks.get(peerId) === network) networks.delete(peerId);
+        if (domain !== "bitfs") return;
         msfileBitfsRuntime.disconnectWindowTransport(lease.leaseId);
         if (msfileSellerNetwork === network) {
           msfileSellerNetwork = undefined;
@@ -839,7 +843,7 @@ function createMsfileNetwork(peerId: string): WindowNetwork {
           refreshMsfileSellerTransport();
         }
       },
-      sellerEvent: (event, lease) => handleBitfsSellerStreamEvent(event, lease),
+      sellerEvent: (event, lease) => { if (domain === "bitfs") return handleBitfsSellerStreamEvent(event, lease); },
     },
   });
   return network;
@@ -857,9 +861,14 @@ function refreshMsfileSellerTransport(): void {
 }
 
 function clearMsfileNetworks(): void {
-  msfileSellerNetwork = undefined;
   for (const network of msfileNetworks.values()) network.clearWindowP2pExecutorLeaseLocked();
   msfileNetworks.clear();
+}
+
+function clearBitfsNetworks(): void {
+  msfileSellerNetwork = undefined;
+  for (const network of bitfsNetworks.values()) network.clearWindowP2pExecutorLeaseLocked();
+  bitfsNetworks.clear();
 }
 
 const satNetworkConfig = {
@@ -891,14 +900,16 @@ const windowNetworkRoute = defineWorkerRequestRoute<WindowP2pExecutorRequest>({
   async execute(request, call) {
     if (request.kind === "window-p2p.executor.acquire") {
       if (request.network === "sat-subscription") return satNetwork.executeWindowP2pExecutorRequest(request, call.peerId);
-      const network = msfileNetworks.get(call.peerId) ?? createMsfileNetwork(call.peerId);
+      const domain = request.network === "bitfs" ? "bitfs" : "msfile";
+      const networks = domain === "bitfs" ? bitfsNetworks : msfileNetworks;
+      const network = networks.get(call.peerId) ?? createFileNetwork(call.peerId, domain);
       const response = await network.executeWindowP2pExecutorRequest(request, call.peerId);
-      if (network.windowP2pExecutorLease) msfileNetworks.set(call.peerId, network);
+      if (network.windowP2pExecutorLease) networks.set(call.peerId, network);
       return response;
     }
     const network = request.leaseId === satNetwork.windowP2pExecutorLease?.leaseId
       ? satNetwork
-      : msfileNetworks.get(call.peerId);
+      : [msfileNetworks.get(call.peerId), bitfsNetworks.get(call.peerId)].find(item => item?.windowP2pExecutorLease?.leaseId === request.leaseId);
     if (network) return network.executeWindowP2pExecutorRequest(request, call.peerId);
     return {
       requestId: request.requestId,
@@ -911,7 +922,13 @@ const windowNetworkRoute = defineWorkerRequestRoute<WindowP2pExecutorRequest>({
 });
 
 /* ---------- MSFile runtime state（施工单 KMMF-005/006） ---------- */
-let msfileWorkerChainAccess: (() => WocWorkerChainPort | undefined) | undefined;
+let bitfsStores: { settings: BorrowedModuleFileStore; journal: BorrowedModuleFileStore } | undefined;
+function bitfsStore(purpose: "settings" | "journal"): BorrowedModuleFileStore {
+  if (testDomainUnitReadiness) return createWorkerModuleFileStore("bitfs", purpose === "journal" ? "journal" : "");
+  if (!bitfsStores) throw new Error("BitFS storage is unavailable");
+  return bitfsStores[purpose];
+}
+
 let testMsfileRuntimeOverride: MsFileServiceImpl | undefined;
 type MsFileRuntimeStores = import("@keymaster/plugin-msfile/worker").MsFileWorkerStores;
 const msfileWorkerRequests = createMsFileWorkerRequests({
@@ -925,7 +942,7 @@ const msfileWorkerRequests = createMsFileWorkerRequests({
     cancelClient(peerId) { msfileNetworks.get(peerId)?.cancelIdentityClient(peerId); satNetwork.cancelIdentityClient(peerId); },
     cancel(peerId, requestId) { msfileNetworks.get(peerId)?.cancelIdentityRequest(peerId, requestId); satNetwork.cancelIdentityRequest(peerId, requestId); },
   },
-  control: { execute: (request, signal) => msfileBitfsRuntime.executeMsfileControl(request, signal), mutates: control => msfileBitfsRuntime.isMsfileMutationControl(control) },
+  control: { execute: (request, signal) => executeMsfileControl(request, signal), mutates: control => isMsfileMutationControl(control) },
   io: { run: (operation, signal, execute, options) => withCoordinatorFinalIoLease(operation, signal, execute, { ...options, auditOperation: options.auditOperation }) },
 });
 
@@ -947,18 +964,16 @@ const msfileWorkerLifecycle = createMsFileWorkerLifecycle({
   configureSeller: (service, owner, settings) => configureMsfileSellerRuntime(service, owner, settings),
   changed: () => emitMsFileState(),
   revokeOperations() {
-    stopMsfileSellerRuntime();
     for (const pending of msfileWorkerRequests.msfileRequests.values()) pending.controller.abort();
     msfileWorkerRequests.msfileRequests.clear();
     msfileWorkerRequests.msfileGrants.clear();
-    msfileBitfsRuntime.revoke();
     msfileWorkerProjection.lastMsFileState = undefined;
   },
 });
 
 const msfileFundingRuntime = createWorkerFundingRuntime({
   session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch }),
-  journalStore: () => createWorkerModuleFileStore("msfile", "bitfs-journal"),
+  journalStore: () => bitfsStore("journal"),
   protocol: () => p2pkhWorkerRuntime.transfer.ensureProtocol(),
   submitWalletExact: input => p2pkhWorkerRuntime.transfer.submitWalletExact(input),
   observeBusinessReceipt: input => p2pkhWorkerRuntime.transfer.observeBusinessReceipt(input),
@@ -975,13 +990,15 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
   session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration }),
   service: () => msfileWorkerLifecycle.service(),
   ensureService: () => ensureMsfileRuntime(),
-  files: (purpose) => createWorkerModuleFileStore("msfile", purpose),
+  files: purpose => purpose === "content"
+    ? createWorkerModuleFileStore("msfile", "")
+    : bitfsStore(purpose === "journal" ? "journal" : "settings"),
   woc: () => testDomainUnitReadiness ? p2pkhWocService : msfileWorkerLifecycle.chain(),
   walletIdentity: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity(),
   effectiveFeeRate: () => currentWalletFeeRate(),
   crypto: (owner) => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner),
   blockHeight: readCoordinatorBitfsBlockHeight,
-  executor: (operation, signal?: AbortSignal) => testDomainUnitReadiness ? msfileBridge.request(operation, signal) : msfileWorkerLifecycle.executor(operation, signal),
+  executor: (operation, signal?: AbortSignal) => bitfsBridge.request(operation, signal),
   network: bitfsNetwork,
   availability: coordinatorUnitAvailability,
   subscribeAvailability: subscribeCoordinatorUnitAvailability,
@@ -1023,10 +1040,10 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
   },
   unknownPublishFailure: isUnknownChannelPublishFailure,
   executorLease: () => currentMsfileSellerNetwork()?.windowP2pExecutorLease,
-  buyerExecutorLease: peerId => (msfileNetworks.get(peerId) ?? (testDomainUnitReadiness ? currentMsfileSellerNetwork() : undefined))?.windowP2pExecutorLease,
-  isWindowLeaseActive: leaseId => [...msfileNetworks.values()].some(network => network.windowP2pExecutorLease?.leaseId === leaseId),
+  buyerExecutorLease: peerId => (bitfsNetworks.get(peerId) ?? (testDomainUnitReadiness ? currentMsfileSellerNetwork() : undefined))?.windowP2pExecutorLease,
+  isWindowLeaseActive: leaseId => [...bitfsNetworks.values()].some(network => network.windowP2pExecutorLease?.leaseId === leaseId),
   async buyerExecutor(leaseId, operation, signal) {
-    const network = [...msfileNetworks.values()].find(entry => entry.windowP2pExecutorLease?.leaseId === leaseId);
+    const network = [...bitfsNetworks.values()].find(entry => entry.windowP2pExecutorLease?.leaseId === leaseId);
     if (!network) throw new Error("BitFS 下载标签页已断开");
     const result = await network.requestWindowP2pExecutorOperation(operation, signal);
     const lease = network.windowP2pExecutorLease;
@@ -1142,7 +1159,7 @@ async function ensureMsfileRuntime(expectedInstanceId?: string, boundStores?: Ms
     ownerPublicKeyHex: coordinatorState.activePublicKeyHex.trim().toLowerCase(),
     settings: createWorkerModuleFileStore("msfile", ""), appSettings: workerStorageClients.moduleFiles("msfile", "app-settings"),
   };
-  const runtime = await msfileWorkerLifecycle.ensure(stores, assertScopeActive);
+  const runtime = await msfileWorkerLifecycle.ensure(stores && { ...stores, bitfsSettings: () => bitfsStore("settings") }, assertScopeActive);
   const unit = activateCoordinatorOwnerWorkerUnit("msfile.coordinator-worker", expectedInstanceId);
   coordinatorWorkerUnitRegistry.ready(unit.unitId, unit.instanceId);
   return runtime;
@@ -1193,6 +1210,9 @@ function releaseSatRuntime(reason: string): Promise<void> {
 }
 
 function releaseMsfileRuntime(_reason: string): void {
+  stopMsfileSellerRuntime();
+  msfileBitfsRuntime.revoke();
+  clearBitfsNetworks();
   msfileWorkerLifecycle.revoke();
   const unit = coordinatorWorkerUnitRegistry.get("msfile.coordinator-worker");
   if (unit) stopCoordinatorWorkerUnit(unit.unitId, unit.instanceId);
@@ -1531,6 +1551,7 @@ function abortCoordinatorPeerInflight(peerId: string): void {
     if (request.clientId === peerId) { request.controller.abort(); msfileWorkerRequests.msfileRequests.delete(requestId); }
   }
   msfileNetworks.get(peerId)?.disconnectClient(peerId);
+  bitfsNetworks.get(peerId)?.disconnectClient(peerId);
   satNetwork.disconnectClient(peerId);
   for (const [grantId, grant] of msfileWorkerRequests.msfileGrants) if (grant.clientId === peerId) msfileWorkerRequests.msfileGrants.delete(grantId);
   // 浏览授权是专属授权：peer 一旦脱离 committed session，它名下签发的授权当场作废，
@@ -2496,18 +2517,34 @@ type ChannelSeenMessageKind = "private" | "public" | "hash-request";
 /* ---------- Window P2P executor lease（施工单 001 §3.2） ----------
  * Coordinator 内存真值：同一 epoch+owner 同时最多一个 Window executor。
  * lock / key switch / Worker 重启直接清空；port 断开立即回收。 */
-const msfileBridge = {
-  get available() { return currentMsfileSellerNetwork()?.windowP2pExecutorLease?.sessionEpoch === coordinatorState.sessionEpoch; },
-  request(operation: import("@keymaster/contracts/window-p2p").WindowP2pExecutorOperation, signal?: AbortSignal) {
-    const network = currentMsfileSellerNetwork();
-    if (!network) return Promise.reject(new Error("MSFile network is unavailable"));
-    return network.requestWindowP2pExecutorOperation(operation, signal);
-  },
-};
+function createFileBridge(domain: "msfile" | "bitfs", current: () => WindowNetwork | undefined) {
+  return {
+    get available() { return !!current()?.windowP2pExecutorLease?.transportReady; },
+    request(operation: import("@keymaster/contracts/window-p2p").WindowP2pExecutorOperation, signal?: AbortSignal) {
+      const network = current();
+      if (!network) return Promise.reject(new Error(`${domain} network is unavailable`));
+      return network.requestWindowP2pExecutorOperation(operation, signal);
+    },
+  };
+}
+const msfileBridge = createFileBridge("msfile", () => [...msfileNetworks.values()].find(network => network.windowP2pExecutorLease?.transportReady));
+const bitfsBridge = createFileBridge("bitfs", currentMsfileSellerNetwork);
 const windowP2pExecutorTransport = createWindowP2pMsFileTransport(msfileBridge);
 
-const executeMsfileControl = msfileBitfsRuntime.executeMsfileControl;
-const isMsfileMutationControl = msfileBitfsRuntime.isMsfileMutationControl;
+const executeFileControl = createMsfileControl({
+  session: networkSession,
+  service: () => msfileWorkerLifecycle.service(),
+  ensureService: () => ensureMsfileRuntime(),
+  files: () => createWorkerModuleFileStore("msfile", ""),
+  crypto: owner => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner),
+  diagnosticsEnabled: () => devServicesEnabled,
+});
+const executeMsfileControl: typeof executeFileControl = (request, signal) => isBitfsControl(request.control)
+  ? msfileBitfsRuntime.executeBitfsControl(request, signal)
+  : executeFileControl(request, signal);
+const isMsfileMutationControl = (control: Parameters<typeof isFileWrite>[0]) => isBitfsControl(control)
+  ? msfileBitfsRuntime.isBitfsMutationControl(control)
+  : isFileWrite(control);
 
 function enqueueCoordinatorRequest(request: CoordinatorClientRequest, actualClientId: string, requestSignal?: AbortSignal): Promise<CoordinatorResponse> {
   const requestId = "requestId" in request ? request.requestId : generateRequestId();
@@ -3513,9 +3550,7 @@ const coordinatorRuntimePlugins = [
   }),
   createMsfileWorkerPlugin({
     bridge: msfileBridge,
-    refreshSellerIndex: msfileBitfsRuntime.refreshSellerIndex,
     bindBridge: msfileWorkerLifecycle.bindBridge,
-    bindChain: msfileWorkerLifecycle.bindChain,
     async start(instanceId, stores, assertActive) {
       const service = await ensureMsfileRuntime(instanceId, stores, assertActive);
       const revoke = () => {
@@ -3524,6 +3559,34 @@ const coordinatorRuntimePlugins = [
         clearMsfileNetworks();
       };
       return { service, revoke, async dispose() { await msfileWorkerLifecycle.disposeInstance(service); } };
+    },
+  }),
+  createBitfsWorkerPlugin({
+    bridge: bitfsBridge,
+    bindChain: msfileWorkerLifecycle.bindChain,
+    bindStores(settings, journal) {
+      const binding = { settings, journal };
+      bitfsStores = binding;
+      return () => { if (bitfsStores === binding) bitfsStores = undefined; };
+    },
+    async getBuyerSettings() { return (await ensureMsfileRuntime()).getBitfsBuyerSettings(); },
+    contentStored: msfileBitfsRuntime.refreshSellerIndex,
+    sellerReady() {
+      const state = msfileWorkerLifecycle.service()?.describeState().sellerRuntimeStatus;
+      return state === "ready" || state === "selling";
+    },
+    async start(owner, signal) {
+      const service = await ensureMsfileRuntime();
+      const settings = await service.loadSellerSettings();
+      signal.throwIfAborted();
+      const status = await configureMsfileSellerRuntime(service, owner, settings);
+      signal.throwIfAborted();
+      service.setSellerRuntimeStatus(status);
+    },
+    stop() {
+      stopMsfileSellerRuntime();
+      msfileBitfsRuntime.revoke();
+      clearBitfsNetworks();
     },
     async control(control, identity, scopeSignal) {
       const operation = isMsfileMutationControl(control) ? "write" : "read";

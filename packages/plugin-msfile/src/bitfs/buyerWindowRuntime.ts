@@ -4,14 +4,13 @@ import type {
 import { isValidMsFileHashHex, traceDev } from "@keymaster/contracts";
 import { hexToBytes } from "bitcoin-libp2p/identity";
 import {
-  createBitfsBuyer, createBitfsBuyerDownloadPlan, createBitfsSessionJournal, downloadIntentPath,
+  createBitfsBuyer, createBitfsBuyerDownloadPlan, createBitfsSessionJournal,
   type BitfsBuyerFunding, type BitfsBuyerOptions, type BitfsBuyerSnapshot, type BitfsBuyerTransportEvent,
 } from "keymaster-bitfs";
 import type { MsFileP2pLaneOperation } from "../executorTransport.js";
-import type { MsFileServiceProxy } from "../msfileServiceProxy.js";
-import { commitPurchasedMsFileContent } from "../storage/msfileSeedStore.js";
+import type { createBitfsWindowSettings } from "./windowService.js";
+import type { MsFileContent } from "../msfileContent.js";
 import { bitfsDownloadLockName, tryBitfsDownloadLock } from "./buyerDownloadLock.js";
-import { createMsFileLocalContentSource } from "./localContentSource.js";
 import { createBitfsPurchaseTasks } from "./purchaseTasks.js";
 import { readSchedulerTaskState, schedulerTaskFields } from "./schedulerHost/taskState.js";
 
@@ -20,8 +19,9 @@ type WireEvent = { type?: string; sessionId?: unknown; frame?: unknown; bytesIn?
 
 export interface BitfsBuyerWindowRuntimeOptions {
   coordinator: MsFileCoordinatorControl;
-  service: MsFileServiceProxy;
-  content: BorrowedModuleFileStore;
+  service: Pick<ReturnType<typeof createBitfsWindowSettings>, "getSettingsSnapshot" | "getBitfsBuyerSettings">;
+  content: MsFileContent;
+  staging: BorrowedModuleFileStore;
   journal: BorrowedModuleFileStore;
   lifecycle: AbortSignal;
   lane(operation: MsFileP2pLaneOperation, signal: AbortSignal): Promise<unknown>;
@@ -31,8 +31,7 @@ export interface BitfsBuyerWindowRuntimeOptions {
 
 /** 普通 BitFS 与 StreamSeed 节点购买共用的身份、钱包、资金和入库端口。 */
 export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOptions) {
-  const { coordinator, service, content, journal, lifecycle, lane } = options;
-  const localSource = createMsFileLocalContentSource(content);
+  const { coordinator, service, content, staging, journal, lifecycle, lane } = options;
   let identityKey: string | undefined;
   let generation = Date.now();
   const failures = new Map<string, NonNullable<MsFileBitfsDemandSnapshot["failure"]>>();
@@ -83,8 +82,8 @@ export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOp
 
   const bytes = (value: Uint8Array): ArrayBuffer => Uint8Array.from(value).buffer;
   const buyerOptions: Omit<BitfsBuyerOptions, "publishDemand" | "withdrawDemand" | "commit" | "onStopped" | "onError"> = {
-    identity, content, journal, lifecycle,
-    settings: async () => ({ ...await service.getBitfsBuyerSettings(), schedulerRequestTimeoutMs: 5_000 }),
+    identity, content: staging, journal, lifecycle,
+    settings: async () => ({ ...(await service.getBitfsBuyerSettings()) }),
     signer(seed, taskSignal) {
       const publicKey = hexToBytes(identity().owner);
       return {
@@ -134,13 +133,13 @@ export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOp
     },
     feeRate: () => BigInt(coordinator.getChainFeeSnapshots()[identity().network].effectiveSatoshisPerKb),
   };
-  return { identity, wallet, buyerOptions, localSource, failures };
+  return { identity, wallet, buyerOptions, failures };
 }
 
 export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOptions) {
-  const { coordinator, service, content, journal, lifecycle, lane } = options;
+  const { coordinator, service, content, staging, journal, lifecycle, lane } = options;
   const journalSessions = createBitfsSessionJournal(journal);
-  const { identity, buyerOptions, localSource, failures } = createBitfsBuyerWindowSupport(options);
+  const { identity, buyerOptions, failures } = createBitfsBuyerWindowSupport(options);
   const buyer = createBitfsBuyer({
     ...buyerOptions,
     async publishDemand(seedHashHex, signal, onPrepared) {
@@ -157,8 +156,8 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       const { seedHashHex, sessionId, blockHashes, manifest } = verified;
       const details = () => ({ seedHashHex, sessionId, blockCount: blockHashes.length, fileSizeBytes: manifest.fileSizeBytes });
       traceDev("keymaster.bitfs.buyer-window", "store.start", details);
-      await commitPurchasedMsFileContent({
-        store: content, seedHashHex, seedBytes: verified.seedBytes,
+      await content.commit({
+        seedHashHex, seedBytes: verified.seedBytes,
         fileName: manifest.recommendedFilename, mediaType: manifest.mediaType ?? "application/octet-stream", signal,
         readBlock: (_index, hash) => verified.readBlock(hash),
       });
@@ -187,7 +186,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
     const held = (!taskId || active !== undefined) && locks?.held?.some(lock => lock.name === bitfsDownloadLockName(current.owner, seed)) === true;
     // 下载运行时在任务结束后撤掉报价。完成状态来自持久任务和当前本地内容。
     if (!held && !active && latest?.state === "ended" && latest.endReason === "completed") {
-      const localFile = await localSource.stat(seed, lifecycle);
+      const localFile = await content.stat(seed, lifecycle);
       traceDev("keymaster.bitfs.buyer-window", "completion.read", () => ({
         seedHashHex: seed, taskId: latest.taskId, localStatus: localFile?.status ?? "absent",
       }));
@@ -195,9 +194,8 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
         return { ...snapshot, completedPurchase: { taskId: latest.taskId, localFile } };
       }
     }
-    const intent = await journal.get(downloadIntentPath(seed));
     const partial = Boolean(!held && rows.some(task => task.state === "ended" && task.endReason !== "completed")
-      && (await content.list({ prefix: `bitfs-staging/by-seed/${seed}/`, limit: 1 })).files.length);
+      && (await staging.list({ prefix: `bitfs-staging/by-seed/${seed}/`, limit: 1 })).files.length);
     const purchase = active ? await journalSessions.get(active.sessionIds.at(-1) ?? active.taskId) : undefined;
     const progress = purchase && await journalSessions.getEvidence(purchase.sessionId, "purchase-manifest")
       ? await createBitfsBuyerDownloadPlan({ ownerPublicKeyHex: current.owner, seedHashHex: seed,
@@ -208,7 +206,8 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       existingPurchaseSessionId: active?.taskId ?? null,
       taskId: active?.taskId ?? (held ? undefined : latest?.taskId),
       taskEndReason: !active && !held ? latest?.endReason : undefined,
-      downloadReadOnly: held, interrupted: !held && Boolean(active || intent || partial),
+      // 询价也会保存 intent。只有采购任务或已保存的内容才进入续下入口。
+      downloadReadOnly: held, interrupted: !held && Boolean(active || partial),
       purchase: purchase && progress ? {
         sessionId: purchase.sessionId, phase: held ? "requesting-blocks" : "connection-closed",
         openingAmountSatoshis: null, verifiedBlockCount: progress.completedBlockCount,

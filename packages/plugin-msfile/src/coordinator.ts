@@ -194,5 +194,3 @@ export { createWorkerFundingRuntime } from "./bitfs/workerFundingRuntime.js";
 export { createBitfsWorkerRuntime } from "./bitfs/workerRuntime.js";
 
 export { createPublicMsFileService } from "./publicMsFileService.js";
-
-export { createMsFileWorkerBitfsService } from "./msfileWorkerBitfsService.js";

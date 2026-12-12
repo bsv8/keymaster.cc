@@ -1,3 +1,5 @@
+import { operationText } from "./applicationText.js";
+import { usePluginI18n, usePluginLocale } from "@keymaster/runtime";
 import { requiresApplicationApproval } from "./applicationPermissions.js";
 // packages/plugin-connect/src/ConnectCommandFeed.tsx
 // popup 命令流 feed 组件（活请求区 + 历史区 两段渲染）。
@@ -18,7 +20,7 @@ import { requiresApplicationApproval } from "./applicationPermissions.js";
 
 import { useState } from "react";
 import { Button, PageHeader } from "@keymaster/ui";
-import { APPLICATION_OPERATION_LABELS, formatShortPublicKey } from "@keymaster/contracts";
+import { formatShortPublicKey } from "@keymaster/contracts";
 import { interpretLockingScript } from "keymaster-connect/script";
 import type {
   P2pkhTransferAssetId,
@@ -262,6 +264,7 @@ export function CommandCard({
   kind: "live" | "history";
   showHeader?: boolean;
 }) {
+  const locale = usePluginLocale();
   // 展开态**必须**按 recordId 稳定绑定：组件 key={c.id} 由 React 保证，
   // 这里只在自己状态机内维护 expanded 布尔值。
   const [expanded, setExpanded] = useState<boolean>(initiallyExpanded);
@@ -293,7 +296,7 @@ export function CommandCard({
         onClick={() => setExpanded((v) => !v)}
       >
         <span className="protocol-feed__card-method">
-          <span>{APPLICATION_OPERATION_LABELS[command.method] ?? "应用操作"}</span>
+          <span>{operationText(t, command.method)}</span>
         </span>
         <span className={`protocol-feed__card-decision protocol-feed__card-decision--${command.decision}`}>
           {decisionLabel}
@@ -324,7 +327,7 @@ export function CommandCard({
           </span>
         ) : null}
         <span className="protocol-feed__card-time">
-          {new Date(command.updatedAt).toLocaleString()}
+          {new Date(command.updatedAt).toLocaleString(locale)}
         </span>
       </button>}
       {(!showHeader || expanded) ? (
@@ -459,6 +462,7 @@ function ConfirmCardBody({
   command: ProtocolCommandRecord;
   now: number;
 }) {
+  const { t: translate } = usePluginI18n();
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -472,17 +476,17 @@ function ConfirmCardBody({
       />
       <ConfirmDetails t={t} command={command} />
       {command.paymentPreview ? <PaymentPreviewDetails command={command} /> : null}
-      {command.applicationKey && requiresApplicationApproval(command.method) ? <label className="application-remember"><input type="checkbox" checked={remember} disabled={busy} onChange={event => setRemember(event.target.checked)} />以后自动同意此应用的同类请求（仅 {command.method}）</label> : null}
-      {remember && command.method === "payment.pay" ? <p className="application-warning">此应用后续付款将自动同意，不设金额上限。可在应用 → 设置取消。</p> : null}
+      {command.applicationKey && requiresApplicationApproval(command.method) ? <label className="application-remember"><input type="checkbox" checked={remember} disabled={busy} onChange={event => setRemember(event.target.checked)} />{translate("connect.command.remember", { method: command.method })}</label> : null}
+      {remember && command.method === "payment.pay" ? <p className="application-warning">{translate("connect.command.paymentAlwaysAllow")}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       <div className="protocol-popup__actions">
-        <Button disabled={busy || remainingSeconds === 0} onClick={async () => { setBusy(true); setError(undefined); try { await service.confirmByUser(command.id, remember); } catch { setError("批准失败，请检查连接与许可存储后重试。"); } finally { setBusy(false); } }}>
+        <Button disabled={busy || remainingSeconds === 0} onClick={async () => { setBusy(true); setError(undefined); try { await service.confirmByUser(command.id, remember); } catch { setError(t("connect.command.confirmSaveFailed")); } finally { setBusy(false); } }}>
           {t("connect.confirm.confirm", { defaultValue: "确认" })}
         </Button>
         <Button
           variant="ghost"
           disabled={busy}
-          onClick={async () => { try { await service.rejectByUser(command.id, command.phase); } catch { setError("拒绝结果未能写入历史，请重试。"); } }}
+          onClick={async () => { try { await service.rejectByUser(command.id, command.phase); } catch { setError(translate("connect.command.rejectionSaveFailed")); } }}
         >
           {t("connect.confirm.cancel", { defaultValue: "取消" })}
         </Button>
@@ -501,14 +505,16 @@ export function ApplicationRequestDetails({ command }: { command: ProtocolComman
 }
 
 function FileSeedHashDetails({ seedHashHex }: { seedHashHex?: string }) {
+  const { t: translate } = usePluginI18n();
   if (!seedHashHex) return null;
   return <>
-    <dt>文件种子哈希</dt>
+    <dt>{translate("connect.command.seedHash")}</dt>
     <dd><code>{seedHashHex}</code></dd>
   </>;
 }
 
 function PaymentPreviewDetails({ command, readOnly = false }: { command: ProtocolCommandRecord; readOnly?: boolean }) {
+  const { t: translate } = usePluginI18n();
   const payment = command.paymentPreview;
   if (!payment) return null;
   const businessTotal = (() => {
@@ -525,17 +531,17 @@ function PaymentPreviewDetails({ command, readOnly = false }: { command: Protoco
     try { return (BigInt(businessTotal) + BigInt(payment.feeSats)).toString(); } catch { return businessTotal; }
   })();
   const outputs = Array.isArray((payment as { outputs?: unknown }).outputs) ? (payment as { outputs: Array<{ vout: number; scriptHex: string; valueSats: string; role: string }> }).outputs : [];
-  return <section className="application-payment-preview"><h3>冻结付款预览</h3><dl>
-    <dt>App / 实际来源</dt><dd>{payment.appName}<br /><code>{payment.origin}</code></dd>
-    <dt>发行人公钥</dt><dd><code>{payment.publisherPublicKeyHex}</code></dd>
-    <dt>业务输出总额</dt><dd>{businessTotal} sat</dd>
-    <dt>矿工费</dt><dd>{fee} sat</dd>
-    <dt>自有找零</dt><dd>{change} sat</dd>
-    <dt>钱包实际支出</dt><dd>{actualSpend} sat（含费）</dd>
-    <dt>{readOnly ? "付款计划摘要" : "批准绑定已保存计划"}</dt><dd><code>{(payment as { planDigest?: string }).planDigest ?? ""}</code></dd>
+  return <section className="application-payment-preview"><h3>{translate("connect.payment.preview.title")}</h3><dl>
+    <dt>{translate("connect.payment.preview.origin")}</dt><dd>{payment.appName}<br /><code>{payment.origin}</code></dd>
+    <dt>{translate("connect.payment.preview.publisher")}</dt><dd><code>{payment.publisherPublicKeyHex}</code></dd>
+    <dt>{translate("connect.payment.preview.amount")}</dt><dd>{businessTotal} sat</dd>
+    <dt>{translate("connect.payment.preview.fee")}</dt><dd>{fee} sat</dd>
+    <dt>{translate("connect.payment.preview.change")}</dt><dd>{change} sat</dd>
+    <dt>{translate("connect.payment.preview.spend")}</dt><dd>{actualSpend} {translate("connect.payment.preview.includingFees")}</dd>
+    <dt>{readOnly ? translate("connect.payment.preview.digest") : translate("connect.payment.preview.approvePlan")}</dt><dd><code>{(payment as { planDigest?: string }).planDigest ?? ""}</code></dd>
   </dl>
     <div className="application-payment-outputs">
-      <h4>业务输出（按 App 顺序）</h4>
+      <h4>{translate("connect.payment.preview.outputs")}</h4>
       <ol>
         {outputs.map((output, index) => (
           <li key={output.vout ?? index} data-output-role={output.role} data-output-index={output.vout ?? index}>
@@ -544,43 +550,44 @@ function PaymentPreviewDetails({ command, readOnly = false }: { command: Protoco
         ))}
       </ol>
     </div>
-    {!readOnly && <p className="application-warning">身份已验证不等于交易安全，请核对实际收款方、用途与花费。批准仅提交已冻结的原计划，不重新选币。</p>}
+    {!readOnly && <p className="application-warning">{translate("connect.payment.preview.warning")}</p>}
   </section>;
 }
 
 function PaymentOutputExplanation({ output }: { output: { vout: number; scriptHex: string; valueSats: string; role: string } }) {
+  const { t: translate } = usePluginI18n();
   const scriptHex = (output.scriptHex ?? "").toLowerCase();
   const amountText = `${output.valueSats} sat`;
-  const interpreted = interpretOutputScript(scriptHex, output.valueSats);
+  const interpreted = interpretOutputScript(scriptHex, output.valueSats, translate);
   return <div className="application-payment-output">
     <div><strong>#{output.vout}</strong> [{output.role}] [{interpreted.kindLabel}] {amountText}</div>
     <div>{interpreted.detail}</div>
-    <div>完整脚本 <code>{scriptHex}</code></div>
+    <div>{translate("connect.payment.preview.script")} <code>{scriptHex}</code></div>
   </div>;
 }
 
-function interpretOutputScript(scriptHex: string, valueSats: string): { kindLabel: string; detail: React.ReactNode } {
-  const amountText = `${valueSats} sat`;
+function interpretOutputScript(scriptHex: string, valueSats: string, t: ReturnType<typeof usePluginI18n>["t"]): { kindLabel: string; detail: React.ReactNode } {
+  const amountText = t("connect.payment.output.amount", { amount: `${valueSats} sat` });
   const amountSats = Number(valueSats);
   const amount = Number.isSafeInteger(amountSats) ? amountSats : 0;
   try {
     const interpreted = interpretLockingScript(scriptHex, amount);
     if (interpreted.kind === "p2pkh") {
-      return { kindLabel: "P2PKH", detail: <>收款地址 <code>{interpreted.addressMainnet}</code> / <code>{interpreted.addressTestnet}</code>，金额 {amountText}</> };
+      return { kindLabel: "P2PKH", detail: <>{t("connect.payment.output.address")} <code>{interpreted.addressMainnet}</code> / <code>{interpreted.addressTestnet}</code> · {amountText}</> };
     }
     if (interpreted.kind === "p2pk") {
-      return { kindLabel: "P2PK", detail: <>收款公钥 <code>{interpreted.publicKeyHex}</code>，金额 {amountText}</> };
+      return { kindLabel: "P2PK", detail: <>{t("connect.payment.output.publicKey")} <code>{interpreted.publicKeyHex}</code> · {amountText}</> };
     }
     if (interpreted.kind === "multisig") {
-      return { kindLabel: `标准多签 ${interpreted.m}/${interpreted.n}`, detail: <>所需签名数 {interpreted.m}，公钥列表 <code>{interpreted.publicKeysHex.join(", ")}</code>，金额 {amountText}</> };
+      return { kindLabel: t("connect.payment.output.multisig", { required: interpreted.m, total: interpreted.n }), detail: <>{t("connect.payment.output.signatures", { count: interpreted.m })} · {t("connect.payment.output.keys")} <code>{interpreted.publicKeysHex.join(", ")}</code> · {amountText}</> };
     }
     if (interpreted.kind === "op_return") {
-      return { kindLabel: "数据输出", detail: <>数据输出，数据 <code>{interpreted.dataHex || "(空)"}</code>{interpreted.dataText ? <>（文本：{interpreted.dataText}）</> : null}，金额 {amountText}</> };
+      return { kindLabel: t("connect.payment.output.data"), detail: <>{t("connect.payment.output.data")} <code>{interpreted.dataHex || t("connect.payment.output.empty")}</code>{interpreted.dataText ? <> ({t("connect.payment.output.dataText", { text: interpreted.dataText })})</> : null} · {amountText}</> };
     }
   } catch {
     // 按未知脚本展示，不误导。
   }
-  return { kindLabel: "未知脚本", detail: <>不认识此脚本，无法解释其用途，金额 {amountText}</> };
+  return { kindLabel: t("connect.payment.output.unknown"), detail: <>{t("connect.payment.output.unknownUsage")} · {amountText}</> };
 }
 
 /* ============== queued 卡（已确认，等待执行） ============== */
@@ -635,6 +642,8 @@ function ReadOnlyBody({
   t: (key: string, values?: { defaultValue?: string }) => string;
   command: ProtocolCommandRecord;
 }) {
+  const { t: translate } = usePluginI18n();
+  const { t: displayText, language } = usePluginI18n();
   return (
     <dl>
       <dt>{t("connect.feed.origin", { defaultValue: "来源站点" })}</dt>
@@ -745,7 +754,7 @@ function ReadOnlyBody({
           </dd>
         </>
       ) : null}
-      {command.paymentStatus ? <><dt>付款执行结果</dt><dd>{command.paymentStatus === "accepted" || command.paymentStatus === "already_known" ? "节点已接受（不等于区块确认）" : command.paymentStatus === "not_signed" ? "未签名" : command.paymentStatus === "failed" ? "失败" : "待核实"} · {command.paymentStatus}</dd></> : null}
+      {command.paymentStatus ? <><dt>{translate("connect.payment.preview.result")}</dt><dd>{command.paymentStatus === "accepted" || command.paymentStatus === "already_known" ? translate("connect.payment.execution.acceptedDetail") : command.paymentStatus === "not_signed" ? translate("connect.payment.execution.notSigned") : command.paymentStatus === "failed" ? translate("connect.payment.execution.failedShort") : translate("connect.payment.execution.verify")} · {command.paymentStatus}</dd></> : null}
       {command.errorCode ? (
         <>
           <dt>{t("connect.feed.error", { defaultValue: "错误" })}</dt>
@@ -764,13 +773,13 @@ function ReadOnlyBody({
       ) : null}
       <dt>{t("connect.feed.timeline", { defaultValue: "时间" })}</dt>
       <dd>
-        created: {new Date(command.createdAt).toLocaleString()}
+        {displayText("connect.command.created", { date: new Date(command.createdAt).toLocaleString(language()) })}
         <br />
-        updated: {new Date(command.updatedAt).toLocaleString()}
+        {displayText("connect.command.updated", { date: new Date(command.updatedAt).toLocaleString(language()) })}
         {command.finishedAt > 0 ? (
           <>
             <br />
-            finished: {new Date(command.finishedAt).toLocaleString()}
+            {displayText("connect.command.finished", { date: new Date(command.finishedAt).toLocaleString(language()) })}
           </>
         ) : null}
       </dd>
@@ -811,7 +820,7 @@ function RequestSummary({
     <dl className="protocol-popup__list">
       <dt>{t("connect.feed.method", { defaultValue: "方法" })}</dt>
       <dd>
-        <span>{APPLICATION_OPERATION_LABELS[command.method] ?? "应用操作"}</span>
+        <span>{operationText(t, command.method)}</span>
       </dd>
       <dt>{t("connect.feed.origin", { defaultValue: "来源站点" })}</dt>
       <dd>

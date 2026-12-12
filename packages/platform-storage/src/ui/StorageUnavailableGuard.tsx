@@ -70,14 +70,15 @@ export function StorageUnavailableGuard({ service, children }: { service: Storag
 }
 
 function CorruptWalletActions({ service }: { service: StorageRpcProxy }) {
+  const { t: translate } = usePluginI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   async function clear(recovery: "keep-wallet" | "all") {
     const scope = recovery === "keep-wallet"
-      ? "将永久清除本地应用数据、文件、授权和交易恢复记录，保留钱包密钥和网络配置。"
-      : "将永久清除本地钱包密钥、网络配置及全部业务数据。没有密钥备份时，可能无法恢复钱包。";
-    if (!window.confirm(`${scope}\n此操作无法撤销，是否继续？`)) return;
+      ? translate("storage.guard.clearAppsScope")
+      : translate("storage.guard.clearAllScope");
+    if (!window.confirm(`${scope}\n${translate("storage.guard.recoveryConfirm")}`)) return;
     setError("");
     setBusy(true);
     try {
@@ -85,7 +86,7 @@ function CorruptWalletActions({ service }: { service: StorageRpcProxy }) {
       // 清除成功后，Worker 会通知各页面重新启动钱包。
     } catch (cause) {
       console.error("Wallet recovery clear failed", storageErrorCode(cause));
-      setError("清除失败。请重新打开钱包查看当前状态。");
+      setError(translate("storage.guard.clearFailed"));
       setBusy(false);
     }
   }
@@ -109,9 +110,9 @@ function CorruptWalletActions({ service }: { service: StorageRpcProxy }) {
     } catch (cause) {
       const code = storageErrorCode(cause);
       console.error("Wallet recovery export failed", code);
-      setError(code === "storage_not_found" ? "缺少加密密钥文件，无法导出。"
-        : code === "storage_wallet_corrupt" || code === "storage_limit_exceeded" ? "加密密钥文件损坏或格式无效，无法导出。"
-          : "无法读取加密密钥文件，请重试。");
+      setError(code === "storage_not_found" ? translate("storage.guard.noKey")
+        : code === "storage_wallet_corrupt" || code === "storage_limit_exceeded" ? translate("storage.guard.invalidKey")
+          : translate("storage.guard.readKeyFailed"));
     } finally {
       setBusy(false);
     }
@@ -119,9 +120,9 @@ function CorruptWalletActions({ service }: { service: StorageRpcProxy }) {
 
   return <>
     <div style={{ display: "grid", gap: 8, justifyContent: "center" }}>
-      <Button variant="secondary" disabled={busy} onClick={() => void clear("keep-wallet")}>清除应用数据，保留钱包和网络</Button>
-      <Button variant="danger" disabled={busy} onClick={() => void clear("all")}>清除全部数据（含钱包）</Button>
-      <Button disabled={busy} onClick={() => void exportWallet()}>导出钱包</Button>
+      <Button variant="secondary" disabled={busy} onClick={() => void clear("keep-wallet")}>{translate("storage.guard.clearApps")}</Button>
+      <Button variant="danger" disabled={busy} onClick={() => void clear("all")}>{translate("storage.guard.clearAll")}</Button>
+      <Button disabled={busy} onClick={() => void exportWallet()}>{translate("storage.guard.export")}</Button>
     </div>
     {error && <p role="alert">{error}</p>}
   </>;

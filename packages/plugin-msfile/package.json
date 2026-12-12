@@ -25,10 +25,10 @@
     "@multiformats/multiaddr": "13.0.3",
     "bitcoin-libp2p": "0.3.2",
     "bsv8-channel-protocol": "0.6.0",
-    "bitfs-protocol": "0.6.0",
-    "streamseed": "0.1.0",
-    "keymaster-bitfs": "0.3.0",
-    "keymaster-trade-scheduler": "0.4.0",
+    "bitfs-protocol": "0.7.0",
+    "streamseed": "0.3.0",
+    "keymaster-bitfs": "0.3.2",
+    "keymaster-trade-scheduler": "0.4.1",
     "cborg": "5.1.6"
   },
   "scripts": {}

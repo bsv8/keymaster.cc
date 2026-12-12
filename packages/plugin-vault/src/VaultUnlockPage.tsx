@@ -52,7 +52,7 @@ export function VaultUnlockPage() {
           disabled={busy || wallet.status !== "locked"}
           error={error ?? undefined}
         />
-        <Button type="submit" loading={busy} disabled={!password || wallet.status !== "locked"}>
+        <Button type="submit" loading={busy} loadingLabel={t("common.status.loading")} disabled={!password || wallet.status !== "locked"}>
           {t("vault.unlock.submit", { defaultValue: "解锁" })}
         </Button>
       </form>

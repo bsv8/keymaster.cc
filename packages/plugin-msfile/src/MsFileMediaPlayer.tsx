@@ -1,4 +1,4 @@
-import { useMsFileResources } from "./MsFileResourceContext.js";
+import { useMsFileResources, useMsFileMediaResourceId } from "./MsFileResourceContext.js";
 // 首页媒体播放器适配器。
 // 组件只负责绑定原生媒体元素和展示快照；Range、Block 完整性和
 // Service Worker 桥接都由 @keymaster/msfile-media 管理。
@@ -98,6 +98,7 @@ export function MsFileMediaPlayer(props: MsFileMediaPlayerProps) {
     globalStatConcurrency,
   } = props;
   const reader = useMsFileResources();
+  const resourceId = useMsFileMediaResourceId();
   const elementRef = useRef<HTMLAudioElement | HTMLVideoElement>(null);
   const debugRef = useRef<HTMLPreElement>(null);
   const mediaArgs = msFileMediaResourceArgs({
@@ -113,7 +114,7 @@ export function MsFileMediaPlayer(props: MsFileMediaPlayerProps) {
   });
   const resourceSnapshot = useResourceViewSelector<MsFileMediaSnapshot, MsFileMediaSnapshot | undefined>(
     reader,
-    MSFILE_MEDIA_RESOURCE_ID,
+    resourceId,
     mediaArgs,
     (resource) => resource.data,
   );

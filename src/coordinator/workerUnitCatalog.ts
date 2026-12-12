@@ -92,9 +92,10 @@ const COORDINATOR_WORKER_UNIT_RUNTIME_DETAILS = [
     serviceIds: ["msfile.service"],
     // `<owner>/msfiles/` 文件根；`bitfs-journal` 保存不可逆协议证据；
     // App 管理设置使用平台 app-settings purpose。
-    storagePurposes: ["", "bitfs-journal", "app-settings"],
+    storagePurposes: ["", "app-settings"],
     finalIoAuditEntries: [],
   },
+  { unitId: "bitfs.coordinator-worker", taskIds: [], serviceIds: ["bitfs.connect-service"], storagePurposes: ["", "journal"], finalIoAuditEntries: [] },
   {
     unitId: "sat-subscription.coordinator-worker",
     taskIds: [],

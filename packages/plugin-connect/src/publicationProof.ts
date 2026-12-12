@@ -16,10 +16,25 @@ export function verifyLoginPublicationProof(value:unknown,eventOrigin:string){
  if(value===undefined||value===null)return null;
  if(typeof value!=='string'||!value)throw new PublicationProofValidationError('invalid_request','publicationProof must be a non-empty record string');
  try{const proof=decodePublicationRecord(value),p=proof.publication;
- if(!p.url||canonicalOrigin(new URL(p.url.address).origin)!==canonicalOrigin(eventOrigin))throw new PublicationProofValidationError('invalid_origin','publication origin mismatch');
+ const origin = canonicalOrigin(eventOrigin);
+ const entries = p.urls?.map(({ address, icon }) => ({
+  url: address,
+  origin: canonicalOrigin(new URL(address).origin),
+  display: { name: p.name, description: p.description, icon },
+ }));
+ const currentEntry = entries?.find(entry => entry.origin === origin);
+ if (!currentEntry || !entries) throw new PublicationProofValidationError('invalid_origin', 'publication origin mismatch');
  const bytes=new TextEncoder().encode('keymaster.app-publication.v1\0'+canonicalPublicationJSON(p));
  const hex=(s:string)=>Uint8Array.from(s.match(/../g)!,b=>parseInt(b,16));
  if(!secp256k1.verify(hex(proof.signatureHex),sha256(bytes),hex(p.appPublicKeyHex),{prehash:false,format:'compact',lowS:true}))throw new Error('publication signature mismatch');
- return {appPublicKeyHex:p.appPublicKeyHex, publication:{appPublicKeyHex:p.appPublicKeyHex,appVersion:p.appVersion,name:p.name,description:p.description,icon:p.url.icon,urls:[{url:p.url.address,origin:eventOrigin,display:{name:p.name,description:p.description,icon:p.url.icon}}],files:[]},display:{name:p.name,description:p.description,icon:p.url.icon}};
+ return {
+  appPublicKeyHex: p.appPublicKeyHex,
+  publication: {
+   appPublicKeyHex: p.appPublicKeyHex, appVersion: p.appVersion,
+   name: p.name, description: p.description, icon: entries[0]!.display.icon,
+   urls: entries, files: [],
+  },
+  display: currentEntry.display,
+ };
  }catch(error){if(error instanceof PublicationProofValidationError)throw error;throw new PublicationProofValidationError('invalid_request',error instanceof Error?error.message:'invalid publication proof')}
 }

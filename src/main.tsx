@@ -28,6 +28,7 @@ import { App } from "./App.js";
 import { AppCrashBoundary } from "./AppCrashBoundary.js";
 import { bootstrapPhaseForContext, bootstrapPlugins, getBootstrapErrorContext } from "./bootstrapPlugins.js";
 import { renderFatalCrashPage } from "./fatalCrashPage.js";
+import { startupText } from "./i18n/startup.js";
 import { observeCoordinatorRelease, prepareCoordinatorRelease } from "./coordinator/windowRelease.js";
 import { formatStartupErrorSummary } from "./startupErrorSummary.js";
 import { installGlobalFatalHandlers } from "./installGlobalFatalHandlers.js";
@@ -88,9 +89,9 @@ function checkEnvironment(): string | null {
   const capability = installInsecureContextCryptoFallback();
   if (!capability.subtle) {
     return [
-      "当前浏览器没有可用的密码加密后端。",
-      "请使用 HTTPS、localhost，或升级到支持本地兼容后端的现代浏览器。",
-      `当前主机：${window.location.host}`
+      startupText("cryptoUnavailable"),
+      startupText("cryptoHelp"),
+      `${startupText("currentHost")}: ${window.location.host}`
     ].join("\n");
   }
   return null;
@@ -106,7 +107,7 @@ function restartPageRuntime(failed: boolean): void {
   if (container) {
     const message = document.createElement("p");
     message.setAttribute("role", "status");
-    message.textContent = "正在重新启动钱包…";
+    message.textContent = startupText("restarting");
     container.replaceChildren(message);
   }
   void start(failed);
@@ -137,22 +138,22 @@ async function start(resetFailed = false) {
         container.replaceChildren(status);
         if (retry) {
           const button = document.createElement("button");
-          button.textContent = "重新检查";
+          button.textContent = startupText("recheck");
           button.addEventListener("click", () => { window.location.reload(); });
           container.append(button);
         }
       };
-      const release = await prepareCoordinatorRelease(() => showReleaseStatus("正在等待钱包后台完成当前操作并更新…"));
+      const release = await prepareCoordinatorRelease(() => showReleaseStatus(startupText("updating")));
       if (release === "reload") {
         window.location.reload();
         return;
       }
       if (release !== "ready") {
         const message = release === "legacy"
-          ? "上一版钱包后台仍在运行。请关闭所有钱包标签页，再重新打开钱包。"
+          ? startupText("legacy")
           : release === "stale-page"
-            ? "当前页面版本与发布版本不一致，请重新检查。"
-            : "钱包后台还在等待完成当前操作。请稍后重新检查。";
+            ? startupText("stalePage")
+            : startupText("updatePending");
         showReleaseStatus(message, true);
         return;
       }
@@ -180,7 +181,7 @@ async function start(resetFailed = false) {
     root.render(
       <StrictMode>
         <AppCrashBoundary>
-          {resetFailed && <p role="alert">重置未完成。钱包运行已重新启动，请检查数据后重试。</p>}
+          {resetFailed && <p role="alert">{startupText("resetFailed")}</p>}
           <PluginHostProvider host={host}>
             <App />
           </PluginHostProvider>

@@ -11,3 +11,4 @@ export { MSFILE_SEED_META_FORMAT, MSFILE_SEED_META_VERSION, MsFileSeedStoreError
 export { assembleMsFileBytes, assembleMsFileParts, createMsFileBlockPlan, extractMsFileReadBytes, FileAssemblyError, parseMsFileUint64, parseSeedBlockPlan, readMsFileBlocksWithWorkerPool, sanitizeMsFileFilename, validateMsFileBlockResponse,  } from "./fileAssembly.js";
 export { createMsFileIsolatedHtmlBlobUrl, decodeMsFileUtf8, decideMsFileHomePreview, firstMsFileBytes, hasMsFilePreviewSignature, normalizeMsFileMediaType,  } from "./filePreviewPolicy.js";
 export { MsFileServiceError, type MsFileServiceErrorCode } from "./msfileErrors.js";
+export { bitfsPlugin, bitfsSetup } from "./bitfsManifest.js";

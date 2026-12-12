@@ -131,11 +131,12 @@ export function BackgroundSettingsPage() {
 }
 
 function BackgroundSettingsContent() {
+  const { t: translate } = usePluginI18n();
   // owner-session 在锁定过渡中会先撤销 capability；路由树卸载前若有一帧
   // 仍命中本页，不能把这个正常的 unavailable 状态升级成 React fatal。
   const backgroundService = useOptionalPluginCapability(BACKGROUND_SERVICE_CAPABILITY);
   if (!backgroundService) {
-    return <div className="background-settings" role="status">后台任务服务正在切换，请稍候。</div>;
+    return <div className="background-settings" role="status">{translate("background.settings.switching")}</div>;
   }
   return <AvailableBackgroundSettingsPage backgroundService={backgroundService} />;
 }
@@ -448,12 +449,12 @@ function CustomIntervalEditor({
 }
 
 function ChainFeeReadout() {
-  const { t } = usePluginI18n();
+  const { t, language } = usePluginI18n();
   const reader = useBackgroundResources();
   const fee = useOptionalResourceSelector<ChainFeeSnapshot | null, ChainFeeSnapshot | null>(reader, "background.chain-fees", [], value => value.data ?? null, null);
   return <section className="background-settings__section"><h4>{t("background.settings.feeReadout")}</h4>
     {fee ? <div><p>{fee.network === "main" ? "Mainnet" : "Testnet"}: {fee.effectiveSatoshisPerKb} · {t(`background.settings.feeSource.${fee.source}`)}</p>
-      <p>WoC: {fee.recommendation?.fee ?? "—"}{fee.updatedAtMs === undefined ? "" : ` · ${new Date(fee.updatedAtMs).toLocaleString()}`}</p>
+      <p>WoC: {fee.recommendation?.fee ?? "—"}{fee.updatedAtMs === undefined ? "" : ` · ${new Date(fee.updatedAtMs).toLocaleString(language())}`}</p>
       {fee.error ? <p role="status">{t("background.settings.feeRefreshFailed")}</p> : null}
     </div> : <p>—</p>}
   </section>;
@@ -461,7 +462,7 @@ function ChainFeeReadout() {
 
 /** 通过 Resource Store 订阅 Coordinator 广播的高度变化。 */
 function ChainHeightReadout() {
-  const { t } = usePluginI18n();
+  const { t, language } = usePluginI18n();
   const resources = useBackgroundResources();
   // 资源未注册时（例如 WOC 单元尚未装配）回落为空快照，不抛错。
   const chainHeight = useOptionalResourceSelector<ChainHeightSnapshot | null, ChainHeightSnapshot | null>(
@@ -480,7 +481,7 @@ function ChainHeightReadout() {
         {chainHeight?.available
           ? t("background.settings.chainHeightValue", {
               defaultValue: "区块高度 {{height}}", network: chainHeight.network,
-              height: chainHeight.height.toLocaleString()
+              height: chainHeight.height.toLocaleString(language())
             })
           : t("background.settings.chainHeightPending", { defaultValue: "尚未取得节点高度：等待后台同步任务完成第一次读取。" })}
       </p>

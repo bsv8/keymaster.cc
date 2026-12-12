@@ -153,7 +153,7 @@ export function MsFileBucketPage() {
 }
 
 function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) {
-  const { t } = usePluginI18n();
+  const { t, language } = usePluginI18n();
   const reader = useMsFileResources();
   const vault = useResourceViewSelector<import("@keymaster/contracts").VaultStatus, import("@keymaster/contracts").VaultStatus>(reader, "msfile.ui.vault-status", [], snapshot => snapshot.data ?? "locked");
   const lifecycle = useResourceViewSelector<BucketLifecycleResource, BucketLifecycleResource>(
@@ -499,7 +499,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
       await service.remove(entry.seedHashHex, { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (preview?.seedHashHex === entry.seedHashHex) releasePreview();
-      setNotice({ kind: "ok", text: t("msfile.bucket.notice.deleteDone", { defaultValue: "文件、暂存副本和可清理采购记录已删除；遗留费用池请到“待处理费用池”管理。" }) });
+      setNotice({ kind: "ok", text: t("msfile.bucket.notice.deleteDone", { defaultValue: "文件已删除。" }) });
       await reload();
     } catch (cause) {
       if (!controller.signal.aborted && !isCancellation(cause)) setNotice({ kind: "error", text: bucketError(cause).message });
@@ -575,8 +575,8 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
         </div>
       </header>
 
-      <AppLink to="/msfile/purchases#pending-pools">待处理费用池</AppLink>
-      <AppLink to="/msfile/purchases">{t("msfile.purchases.title", { defaultValue: "购买历史" })}</AppLink>
+      <AppLink to="/bitfs/purchases#pending-pools">{t("msfile.pools.title")}</AppLink>
+      <AppLink to="/bitfs/purchases">{t("msfile.purchases.title", { defaultValue: "购买历史" })}</AppLink>
 
       <div className="msfile-bucket__upload">
         <label className="msfile-bucket__file-label" htmlFor="msfile-bucket-file">
@@ -694,7 +694,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
                 {
                   key: "storedAt",
                   header: t("msfile.bucket.column.storedAt", { defaultValue: "存入时间" }),
-                  render: (entry) => entry.meta ? new Date(entry.meta.storedAt).toLocaleString() : "—",
+                  render: (entry) => entry.meta ? new Date(entry.meta.storedAt).toLocaleString(language()) : "—",
                 },
                 {
                   key: "actions",
@@ -746,7 +746,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
 
       <Modal
         open={deleteTarget !== null}
-        title={t("msfile.bucket.action.deleteConfirmTitle", { defaultValue: "删除文件及采购记录？" })}
+        title={t("msfile.bucket.action.deleteConfirmTitle", { defaultValue: "删除文件？" })}
         onClose={() => setDeleteTarget(null)}
         closeButtonLabel={t("msfile.bucket.action.cancel", { defaultValue: "取消" })}
         footer={(
@@ -756,7 +756,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
           </div>
         )}
       >
-        <p>{t("msfile.bucket.action.deleteConfirmBody", { defaultValue: "将删除该文件的种子、元数据、全部文件块、采购暂存副本及可清理采购日志。进行中内容任务将停止；未结清费用池和必要恢复证据独立保留，不会自动关池或退款。" })}</p>
+        <p>{t("msfile.bucket.action.deleteConfirmBody", { defaultValue: "将删除该文件的种子、元数据和全部文件块。" })}</p>
         {deleteTarget ? (
           <p className="msfile-bucket__hint">
             {deleteTarget.meta?.fileName ?? t("msfile.bucket.metaMissing", { defaultValue: "元数据缺失" })} · <code title={deleteTarget.seedHashHex}>{shortHex(deleteTarget.seedHashHex)}</code>

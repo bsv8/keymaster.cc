@@ -324,7 +324,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
         }
         return;
       }
-      if (ports.network === "msfile") {
+      if (ports.network !== "sat-subscription") {
         if (eventValue && typeof eventValue === "object") ports.events.sellerEvent(eventValue, lease);
         return;
       }

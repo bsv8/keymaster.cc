@@ -6,7 +6,7 @@ import { coordinatorClientBindings } from "./assembly/coordinatorClientBindings.
 
 import { storagePrivateCapabilities, storagePrivateSlotBindings } from "./assembly/storagePrivateCapabilities.js";
 import { marketPrivateCapabilities, marketPrivateSlotBindings } from "./assembly/marketPrivateCapabilities.js";
-import { APPLICATION_BOOTSTRAP_READY_CAPABILITY, COORDINATOR_ACTIVITY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, STORAGE_RUNTIME_CONTROLLER_CAPABILITY, VAULT_SERVICE_CAPABILITY, type PluginManifest, type SessionCoordinatorClient, type StorageCoordinatorControl, type VaultCoordinatorControl, type BackgroundCoordinatorControl, type P2pkhCoordinatorControl, type WocCoordinatorControl, type MsFileCoordinatorControl, type SatCoordinatorControl, type PluginPermission, type RuntimeIdentityTransition, CENTRAL_STORAGE_DECLARATIONS, type PluginStorageDeclaration } from "@keymaster/contracts";
+import { isBitfsControl, APPLICATION_BOOTSTRAP_READY_CAPABILITY, COORDINATOR_ACTIVITY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, STORAGE_RUNTIME_CONTROLLER_CAPABILITY, VAULT_SERVICE_CAPABILITY, type PluginManifest, type SessionCoordinatorClient, type StorageCoordinatorControl, type VaultCoordinatorControl, type BackgroundCoordinatorControl, type P2pkhCoordinatorControl, type WocCoordinatorControl, type MsFileCoordinatorControl, type SatCoordinatorControl, type PluginPermission, type RuntimeIdentityTransition, CENTRAL_STORAGE_DECLARATIONS, type PluginStorageDeclaration } from "@keymaster/contracts";
 import {
   type WindowApp,
 } from "webloom-framework";
@@ -232,10 +232,22 @@ export function createPluginCoordinatorFacade(client: SessionCoordinatorClient, 
       "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
       "chainFeePolicyUpdate", "p2pkhProviderConfigGet", "p2pkhProviderConfigUpdate", "p2pkhUtxosGet", "p2pkhUtxosRefresh"
     ]);
-    case "msfile": return bindCoordinatorMethods<MsFileCoordinatorControl>(client, [
-      ...networkMethods,
-      "msfileControl", "msfileGrant", "msfileData", "msfileCancel", "msfileSessionAbort"
-    ]);
+    case "bitfs":
+    case "msfile": {
+      const trade = pluginId === "bitfs";
+      const methods = trade
+        ? networkMethods
+        : [...networkMethods, "msfileGrant", "msfileData", "msfileCancel", "msfileSessionAbort"] as const;
+      return Object.freeze({
+        ...bindCoordinatorMethods<Omit<MsFileCoordinatorControl, "msfileControl">>(client, methods),
+        windowP2pExecutorAcquire: (owner: string, executorPort?: MessagePort) =>
+          client.windowP2pExecutorAcquire(owner, executorPort, pluginId),
+        msfileControl: (control: Parameters<SessionCoordinatorClient["msfileControl"]>[0], signal?: AbortSignal) => {
+          if (isBitfsControl(control) !== trade) throw new Error(`Control command does not belong to ${pluginId}`);
+          return client.msfileControl(control, signal);
+        },
+      });
+    }
     case "sat-subscription": return bindCoordinatorMethods<SatCoordinatorControl>(client, [
       ...networkMethods,
       "satOperation", "channelOperation"

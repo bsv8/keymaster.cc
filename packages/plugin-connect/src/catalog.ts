@@ -40,7 +40,7 @@ function entry(input: unknown): AppSourceEntry {
   const files = e.files.map(f => ({ indexseedhashhex: seed(f?.indexseedhashhex), display: validateAppDisplay(f?.display) }));
   if (new Set(urls.map(u => u.url)).size !== urls.length || new Set(files.map(f => f.indexseedhashhex)).size !== files.length) throw new Error("Duplicate App channel");
   const display: Pick<AppSourceEntry, "name" | "description" | "icon"> = {}; for (const k of ["name", "description", "icon"] as const) { if (e[k] !== undefined) { if (typeof e[k] !== "string") throw new Error("Invalid App display field"); display[k] = e[k] } }
-  if (urls.length > 1 || files.length > 1) throw new Error("Multiple current publication channels"); return { appVersion, appPublicKeyHex, ...display, urls, files };
+  if (files.length > 1) throw new Error("Multiple current Files channels"); return { appVersion, appPublicKeyHex, ...display, urls, files };
 }
 /** 整份发布内容比较键（不含 verifiedAt 等元数据）。 */
 function contentKey(value: AppSourceEntry): string {
@@ -49,7 +49,7 @@ function contentKey(value: AppSourceEntry): string {
     ...(value.name !== undefined ? { name: value.name } : {}),
     ...(value.description !== undefined ? { description: value.description } : {}),
     ...(value.icon !== undefined ? { icon: value.icon } : {}),
-    urls: [...value.urls].sort((a, b) => a.url < b.url ? -1 : 1).map(u => ({ url: u.url, origin: u.origin, display: u.display })),
+    urls: value.urls.map(u => ({ url: u.url, origin: u.origin, display: u.display })),
     files: [...value.files].sort((a, b) => a.indexseedhashhex < b.indexseedhashhex ? -1 : 1).map(f => ({ indexseedhashhex: f.indexseedhashhex, display: f.display })),
   };
   return JSON.stringify(norm);

@@ -23,7 +23,7 @@ export function Breadcrumbs() {
   if (items.length === 0) return null;
 
   return (
-    <nav className="app-breadcrumbs" aria-label="breadcrumb">
+    <nav className="app-breadcrumbs" aria-label={i18n.t("shell.workspace.breadcrumb")}>
       {items.map((it, i) => (
         <span key={i} className="app-breadcrumbs__item">
           {i > 0 ? <span className="app-breadcrumbs__sep">/</span> : null}

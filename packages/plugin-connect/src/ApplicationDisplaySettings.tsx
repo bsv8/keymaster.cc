@@ -16,7 +16,7 @@ export function ApplicationDisplaySettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    const read = () => { try { setMode(host.applicationOpenMode()); } catch (failure) { setError(failure instanceof Error ? failure.message : "Application settings unavailable"); } };
+    const read = () => { try { setMode(host.applicationOpenMode()); } catch (failure) { setError(failure instanceof Error ? failure.message : t("connect.display.loadFailed")); } };
     read();
     return host.subscribe(read);
   }, [host]);
@@ -24,7 +24,7 @@ export function ApplicationDisplaySettings() {
     if (busy || next === mode) return;
     setBusy(true); setError("");
     try { await host.setApplicationOpenMode(next); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "Could not save application settings"); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : t("connect.display.saveFailed")); }
     finally { setBusy(false); }
   }
   return <section className="application-display-settings">
@@ -35,23 +35,23 @@ export function ApplicationDisplaySettings() {
       { value: "popup", label: t("connect.applicationDisplay.popup", { defaultValue: "New window" }) },
     ]}/>
     <p>{t("connect.applicationDisplay.note", { defaultValue: "Only applies to applications opened next. Existing applications stay where they are. Apps can still open the wallet directly." })}</p>
-    <h2>提示音</h2>
-    <button type="button" onClick={() => void reminders.enableSound()}>{sound === "off" ? "启用 / 试听提示音" : sound === "failed" ? "声音未启用 · 重试" : "试听提示音"}</button>
-    <p role="status">{sound === "off" ? "提示音未开启" : sound === "failed" ? "提示音未播放" : "提示音已启用"}</p>
-    <h2>系统通知</h2>
-    <button type="button" onClick={() => void reminders.enableNotifications()}>开启系统通知</button>
-    <p role="status">系统通知：{notification}</p>
-    <p>浏览器可能限制后台发声和系统通知；静音、勿扰与挂起无法绕过。</p>
-    <h2>应用管理</h2>
-    <p>删除应用会取消收藏和永久许可，并断开当前连接。已执行操作及资金责任记录保留。</p>
+    <h2>{t("connect.display.sound")}</h2>
+    <button type="button" onClick={() => void reminders.enableSound()}>{sound === "off" ? t("connect.display.previewEnable") : sound === "failed" ? t("connect.display.soundRetry") : t("connect.display.preview")}</button>
+    <p role="status">{sound === "off" ? t("connect.display.soundOff") : sound === "failed" ? t("connect.display.soundFailed") : t("connect.display.soundEnabled")}</p>
+    <h2>{t("connect.display.notifications")}</h2>
+    <button type="button" onClick={() => void reminders.enableNotifications()}>{t("connect.display.notificationsEnable")}</button>
+    <p role="status">{t("connect.display.notificationStatus", { status: t(`connect.display.notification.${notification}`) })}</p>
+    <p>{t("connect.display.browserLimits")}</p>
+    <h2>{t("connect.display.manage")}</h2>
+    <p>{t("connect.display.removeHelp")}</p>
     {entries.map(app => <div className="app-details__row" key={app.appPublicKeyHex}>
-      <span>{app.name || "未命名应用"}</span>
+      <span>{app.name || t("connect.display.unnamed")}</span>
       <button type="button" disabled={busy} onClick={async () => {
         setBusy(true); setError("");
         try { await directory.deleteApp(app.appPublicKeyHex); }
-        catch { setError("删除应用失败，请重试。"); }
+        catch { setError(t("connect.display.deleteFailed")); }
         finally { setBusy(false); }
-      }}>删除应用</button>
+      }}>{t("connect.display.delete")}</button>
     </div>)}
     {error && <p role="alert">{error}</p>}
   </section>;

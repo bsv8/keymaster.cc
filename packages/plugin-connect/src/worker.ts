@@ -1,6 +1,6 @@
 import { openDomainDirectory } from "./storage/protocolStorageRepository.js";
 import { discoverDomainService, DomainQueryError, DomainSettingsError } from "./domain.js";
-import { WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY, defineBuiltinWorkerPlugin, STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, VAULT_WORKER_CRYPTO_CAPABILITY, P2PKH_WORKER_TRANSFER_CAPABILITY, MSFILE_SERVICE_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, traceDev, requireUnlockedWalletIdentity, type ConnectChannelRuntime, type P2pkhProtocolAdapter, type PluginContext, type ApplicationView, type LaunchAppViewInput, type VaultWalletState } from "@keymaster/contracts";
+import { BITFS_CONNECT_SERVICE_CAPABILITY, MSFILE_CONNECT_FILES_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY, defineBuiltinWorkerPlugin, STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, VAULT_WORKER_CRYPTO_CAPABILITY, P2PKH_WORKER_TRANSFER_CAPABILITY, MSFILE_SERVICE_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, traceDev, requireUnlockedWalletIdentity, type ConnectChannelRuntime, type P2pkhProtocolAdapter, type PluginContext, type ApplicationView, type LaunchAppViewInput, type VaultWalletState } from "@keymaster/contracts";
 import type { HandlerCallContext } from "webloom-framework";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, type ConnectWorkerSnapshot, type ConnectWorkerEvent, type ConnectWorkerCommand } from "./connectWorkerContract.js";
 import { ApplicationConnectionHost } from "./applicationConnectionHost.js";
@@ -71,7 +71,8 @@ export function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   };
   const deps: ConnectServiceDeps = { vault, walletState: wallet, storageRepository: repository, domains, walletOrigin: ports.walletOrigin(), runConnectRequest, runtimeSignal: ctx.scope.signal, hostedApplication: true, runChainBroadcast: ports.runChainBroadcast, getP2pkhService: () => adapter,
     chainHeight: ports.chainHeight, getChain: () => ctx.optionalCapability(WOC_CAPABILITY),
-    getChainBroadcast: () => ctx.optionalCapability(WOC_WORKER_BROADCAST_CAPABILITY), getMsfileService: () => ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY), connectChannelRuntime: ports.channel };
+    getChainBroadcast: () => ctx.optionalCapability(WOC_WORKER_BROADCAST_CAPABILITY), getMsfileService: () => ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY), getMsfileFiles: () => ctx.optionalCapability(MSFILE_CONNECT_FILES_CAPABILITY),
+    getBitfsService: () => ctx.optionalCapability(BITFS_CONNECT_SERVICE_CAPABILITY), connectChannelRuntime: ports.channel };
   const host = new ApplicationConnectionHost(deps, repository);
   await host.initialize();
   const directory = createAppDirectoryService({ repository: appDirectory, assertActive: () => ctx.scope.assertActive(), hasUsage(key) { const s = host.snapshot(); return !s.historyAvailable || !!s.error || s.applications.some(a => a.key === key) || s.events.some(e => e.applicationKey === key) || s.commands.some(c => c.applicationKey === key); }, forgetApp: (key, commit) => host.forgetApplication(key, commit) });

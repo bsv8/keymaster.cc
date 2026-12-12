@@ -1,3 +1,4 @@
+import type { MsFileContent } from "../msfileContent.js";
 // StreamSeed 的 bitfs-journal 持久化层。
 //
 // Program/Node 的 exact 字节始终留在当前 Key 的 MSFile 内容根；本层只把
@@ -190,7 +191,7 @@ export interface StreamSeedStore {
 }
 
 export function createStreamSeedStore(input: {
-  content: BorrowedModuleFileStore;
+  content: Pick<MsFileContent, "list" | "read">;
   journal: BorrowedModuleFileStore;
 }): StreamSeedStore {
   const { content, journal } = input;
@@ -606,7 +607,7 @@ export function createStreamSeedStore(input: {
 
     async registerStoredObject(seedHashHex, signal) {
       const seedHash = assertHash(seedHashHex);
-      const read = await readMsFileSeed({ store: content, seedHashHex: seedHash, ...(signal === undefined ? {} : { signal }) });
+      const read = await content.read(seedHash, signal);
       const bytes = concatParts(read.parts);
       let versionKind: ReturnType<typeof readVersionKind>;
       try { versionKind = readVersionKind(bytes); }
@@ -631,7 +632,7 @@ export function createStreamSeedStore(input: {
     },
 
     async listStoredSeeds(signal) {
-      return (await listMsFileSeeds({ store: content, ...(signal === undefined ? {} : { signal }) })).map(entry => entry.seedHashHex);
+      return (await content.list(signal)).map(entry => entry.seedHashHex);
     },
 
     async claimNodeNotification(input, nowMs) {
@@ -703,15 +704,15 @@ export function createStreamSeedStore(input: {
   return api;
 }
 
-async function verifyProgramFromContent(store: BorrowedModuleFileStore, streamIdHex: string, signal?: AbortSignal): Promise<{ verified: VerifiedProgram; bytes: Uint8Array; meta: MsFileSeedMeta }> {
-  const read = await readMsFileSeed({ store, seedHashHex: streamIdHex, ...(signal === undefined ? {} : { signal }) });
+async function verifyProgramFromContent(store: Pick<MsFileContent, "read">, streamIdHex: string, signal?: AbortSignal): Promise<{ verified: VerifiedProgram; bytes: Uint8Array; meta: MsFileSeedMeta }> {
+  const read = await store.read(streamIdHex, signal);
   const bytes = concatParts(read.parts);
   const verified = await verifyProgramObject(parseStreamIDHex(streamIdHex), bytes, signal);
   return { verified, bytes, meta: read.meta };
 }
 
-async function verifyNodeFromContent(store: BorrowedModuleFileStore, program: VerifiedProgram, record: StreamSeedNodeRecord, signal?: AbortSignal): Promise<{ verified: VerifiedNode; bytes: Uint8Array; meta: MsFileSeedMeta }> {
-  const read = await readMsFileSeed({ store, seedHashHex: record.nodeSeedHashHex, ...(signal === undefined ? {} : { signal }) });
+async function verifyNodeFromContent(store: Pick<MsFileContent, "read">, program: VerifiedProgram, record: StreamSeedNodeRecord, signal?: AbortSignal): Promise<{ verified: VerifiedNode; bytes: Uint8Array; meta: MsFileSeedMeta }> {
+  const read = await store.read(record.nodeSeedHashHex, signal);
   const bytes = concatParts(read.parts);
   // readMsFileSeed has verified the MasterSeed Seed Hash and every Block. Reuse
   // that accepted identity instead of hashing the same complete file twice.

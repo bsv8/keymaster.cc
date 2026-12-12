@@ -377,6 +377,8 @@ export interface MsFileBitfsBuyerSettings {
   schedulerSeatsPerSeller: number;
   /** 下载策略器：浮动位（未测速在席卖家上限），1–总席位−1。 */
   schedulerFloatingSeats: number;
+  /** 下载策略器：请求停摆超时（毫秒，100–60000）；连续这么久没有新字节即判停摆。 */
+  schedulerRequestTimeoutMs: number;
   /** 下载策略器开关：`off` 阻止新购买；`on` 由下载策略器决策（缺省开启）。 */
   schedulerMode: "off" | "on";
 }
@@ -392,6 +394,7 @@ export const MSFILE_BITFS_BUYER_SETTINGS_DEFAULT: Readonly<MsFileBitfsBuyerSetti
   schedulerTotalSeats: 8,
   schedulerSeatsPerSeller: 1,
   schedulerFloatingSeats: 2,
+  schedulerRequestTimeoutMs: 5_000,
   schedulerMode: "on",
 });
 
@@ -403,6 +406,8 @@ export const MSFILE_BITFS_BUYER_LIMITS = Object.freeze({
   /** 下载策略器总席位上限。 */
   schedulerTotalSeats: 16,
   schedulerSeatsPerSeller: 16,
+  /** 下载策略器请求停摆超时上限（毫秒）；下限为 100 毫秒。 */
+  schedulerRequestTimeoutMs: 60_000,
   /** nLockTime 小于 500000000 才按区块高度解释；开池还须检查当前高度之和。 */
   refundDelayBlocks: 499_999_999,
 });
@@ -418,6 +423,7 @@ export function normalizeMsFileBitfsBuyerSettings(input: unknown): MsFileBitfsBu
   const schedulerTotalSeats = value.schedulerTotalSeats === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerTotalSeats : value.schedulerTotalSeats;
   const schedulerSeatsPerSeller = value.schedulerSeatsPerSeller === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerSeatsPerSeller : value.schedulerSeatsPerSeller;
   const schedulerFloatingSeats = value.schedulerFloatingSeats === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerFloatingSeats : value.schedulerFloatingSeats;
+  const schedulerRequestTimeoutMs = value.schedulerRequestTimeoutMs === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerRequestTimeoutMs : value.schedulerRequestTimeoutMs;
   const schedulerMode = value.schedulerMode === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerMode : value.schedulerMode;
   if (typeof value.buyerAutoPurchaseEnabled !== "boolean"
     || maxFullBlockPriceSatoshis === undefined
@@ -442,6 +448,9 @@ export function normalizeMsFileBitfsBuyerSettings(input: unknown): MsFileBitfsBu
     || !Number.isSafeInteger(schedulerFloatingSeats)
     || (schedulerFloatingSeats as number) < 1
     || (schedulerFloatingSeats as number) >= (schedulerTotalSeats as number)
+    || !Number.isSafeInteger(schedulerRequestTimeoutMs)
+    || (schedulerRequestTimeoutMs as number) < 100
+    || (schedulerRequestTimeoutMs as number) > MSFILE_BITFS_BUYER_LIMITS.schedulerRequestTimeoutMs
     || (schedulerMode !== "off" && schedulerMode !== "on")) return undefined;
   return {
     buyerAutoPurchaseEnabled: value.buyerAutoPurchaseEnabled,
@@ -453,6 +462,7 @@ export function normalizeMsFileBitfsBuyerSettings(input: unknown): MsFileBitfsBu
     schedulerTotalSeats: schedulerTotalSeats as number,
     schedulerSeatsPerSeller: schedulerSeatsPerSeller as number,
     schedulerFloatingSeats: schedulerFloatingSeats as number,
+    schedulerRequestTimeoutMs: schedulerRequestTimeoutMs as number,
     schedulerMode,
   };
 }
@@ -1031,7 +1041,35 @@ export interface MsFileService {
   };
 }
 
-export const MSFILE_SERVICE_CAPABILITY = defineCapability<MsFileService>({
+export type BitfsSettingsSnapshot = Pick<MsFileSettingsSnapshot, "sellerSettings" | "sellerRuntimeStatus" | "arbitrationServices">;
+export type BitfsWindowService = Pick<MsFileService,
+ "updateSellerSettings" | "getBitfsBuyerSettings" | "updateBitfsBuyerSettings" |
+  "testArbitrationService" | "listBitfsArbitrations" | "operateBitfsArbitration" |
+  "publishBitfsDemand" | "resumeBitfsDownload" | "getBitfsDemand" | "startBitfsPurchase" |
+  "cancelBitfsPurchase" | "cancelBitfsDemand"
+> & { getSettingsSnapshot(): Promise<BitfsSettingsSnapshot> };
+
+export const BITFS_WINDOW_CAPABILITY = defineCapability<BitfsWindowService>({ kind: "local", id: "bitfs.window-service", version: "1" });
+
+type ConnectContentPort = NonNullable<MsFileService["connectContent"]>;
+export type MsFileConnectFiles = Pick<ConnectContentPort, "importFile" | "readLocal" | "hasLocal" | "readRange"> & {
+  subscribeStored(listener: (seedHashHex: string) => void): () => void;
+};
+export type BitfsConnectService = Pick<ConnectContentPort, "sellerStatus" | "discover" | "snapshot" | "purchase" | "setDownloadPrice"> & {
+  readRange: ConnectContentPort["readRange"];
+  stream: NonNullable<MsFileService["connectStream"]>;
+  getBuyerSettings(): Promise<MsFileBitfsBuyerSettings>;
+};
+export const MSFILE_CONNECT_FILES_CAPABILITY = defineCapability<MsFileConnectFiles>({
+  kind: "local", id: "msfile.connect-files", version: "1",
+});
+export const BITFS_CONNECT_SERVICE_CAPABILITY = defineCapability<BitfsConnectService>({
+  kind: "local", id: "bitfs.connect-service", version: "1",
+});
+
+export type MsFileFileService = Omit<MsFileService, Exclude<keyof BitfsWindowService, "getSettingsSnapshot"> | "connectContent" | "connectStream">;
+
+export const MSFILE_SERVICE_CAPABILITY = defineCapability<MsFileFileService>({
   kind: "local",
   id: "msfile.service",
   version: "1",

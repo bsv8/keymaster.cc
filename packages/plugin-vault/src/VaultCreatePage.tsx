@@ -82,7 +82,7 @@ export function VaultCreatePage() {
           required
           error={error ?? undefined}
         />
-        <Button type="submit" loading={busy} disabled={!password || !confirm}>
+        <Button type="submit" loading={busy} loadingLabel={t("common.status.loading")} disabled={!password || !confirm}>
           {t("vault.create.submit", { defaultValue: "新建钱包" })}
         </Button>
       </form>

@@ -89,6 +89,14 @@ export const p2pkhResources: I18nPluginResources = {
   namespace: "p2pkh",
   resources: {
     en: {
+      "p2pkh.identity.network": "Network",
+      "p2pkh.transfer.locked": "Unlock the wallet to send a transaction.",
+      "p2pkh.transfer.result.amount": "Amount",
+      "p2pkh.transfer.result.fee": "Fee",
+      "p2pkh.transfer.result.change": "Change",
+      "p2pkh.transfer.result.size": "Size",
+      "p2pkh.transfer.directHint": "Review the recipient and amount before submitting.",
+      "p2pkh.transfer.confirmSubmit": "Confirm and submit transaction",
       "p2pkh.provider.name": "P2PKH",
       "p2pkh.provider.description": "BSV P2PKH transfers on the network bound to the active wallet identity.",
       "p2pkh.route.transactions": "P2PKH on-chain transactions",
@@ -351,6 +359,14 @@ export const p2pkhResources: I18nPluginResources = {
       "p2pkh.transfer.result.observedUnconfirmed": "Observed unconfirmed"
     },
     "zh-CN": {
+      "p2pkh.identity.network": "网络",
+      "p2pkh.transfer.locked": "解锁钱包后才能转账。",
+      "p2pkh.transfer.result.amount": "金额",
+      "p2pkh.transfer.result.fee": "手续费",
+      "p2pkh.transfer.result.change": "找零",
+      "p2pkh.transfer.result.size": "大小",
+      "p2pkh.transfer.directHint": "请在提交前核对收款地址和金额。",
+      "p2pkh.transfer.confirmSubmit": "确认并提交交易",
       "p2pkh.provider.name": "P2PKH",
       "p2pkh.provider.description": "BSV P2PKH 转账使用当前钱包身份绑定的网络。",
       "p2pkh.route.transactions": "P2PKH 链上交易",

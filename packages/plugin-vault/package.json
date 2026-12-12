@@ -22,7 +22,7 @@
     "lucide-react": "^0.468.0",
     "webloom-framework": "0.6.3",
     "bsv8-channel-protocol": "0.6.0",
-    "bitfs-protocol": "0.5.1"
+    "bitfs-protocol": "0.7.0"
   },
   "scripts": {}
 }

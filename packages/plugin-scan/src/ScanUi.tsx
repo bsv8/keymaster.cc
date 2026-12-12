@@ -145,7 +145,7 @@ function ScanInput({ initialInput }: { initialInput?: string }) {
       {mode === "camera" && cameraActive ? <div className="home-actions__camera-wrap"><video ref={video} muted playsInline className="home-actions__camera" aria-label={t("scan.camera")} /><span className="home-actions__scan-frame" /></div> : null}
       {mode === "image" ? <div className="home-actions__image-picker">
         {preview ? <img src={preview} alt={t("scan.preview")} /> : <Image size={32} />}
-        <Button variant="secondary" loading={imageBusy} onClick={() => input.current?.click()}>{t("scan.chooseImage")}</Button>
+        <Button variant="secondary" loading={imageBusy} loadingLabel={t("common.status.loading")} onClick={() => input.current?.click()}>{t("scan.chooseImage")}</Button>
         <input ref={input} type="file" accept="image/*" className="home-actions__image-input" onChange={event => void readImage(event.currentTarget.files?.[0])} />
         <p>{t("scan.localImage")}</p>
       </div> : null}

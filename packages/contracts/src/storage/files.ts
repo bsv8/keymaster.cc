@@ -87,7 +87,7 @@ export interface ModuleFileStore {
     range: { offset: number; length: number },
     options?: { ifRevision?: StorageObjectRevision; signal?: AbortSignal },
   ): Promise<ModuleFileObject | undefined>;
-  /** 写入（整文件替换）；支持原生条件写。 */
+  /** 写入（整文件替换）；支持原生条件写，调用方保留输入字节。 */
   put(
     path: string,
     bytes: Uint8Array,
@@ -95,7 +95,7 @@ export interface ModuleFileStore {
   ): Promise<ModuleFileWriteResult>;
   /** 删除单个文件；不存在视为成功。 */
   delete(path: string, options?: { ifRevision?: StorageObjectRevision; signal?: AbortSignal }): Promise<void>;
-  /** 在同一事务内原子提交多个 put/delete；任一条件不满足则整体失败。 */
+  /** 在同一事务内原子提交多个 put/delete；任一条件不满足则整体失败，调用方保留输入字节。 */
   batch(input: {
     operations: Array<{ type: "put"; path: string; bytes: Uint8Array; contentType?: string } | { type: "delete"; path: string }>;
     conditions?: Array<{ path: string; ifRevision?: StorageObjectRevision; ifNoneMatch?: true }>;

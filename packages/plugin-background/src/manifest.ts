@@ -41,6 +41,7 @@ const backgroundResources: I18nPluginResources = {
   namespace: "background",
   resources: {
     en: {
+      "background.settings.switching": "The background task service is restarting. Please wait.",
       "background.tray.title": "Background tasks",
       "background.tray.empty": "No background tasks registered.",
       "background.tray.lastCompletePrefix": "Last completed ",
@@ -103,6 +104,7 @@ const backgroundResources: I18nPluginResources = {
       "background.blocked.task": "Task is blocked"
     },
     "zh-CN": {
+      "background.settings.switching": "后台任务服务正在切换，请稍候。",
       "background.tray.title": "后台任务",
       "background.tray.empty": "没有已注册的后台任务。",
       "background.tray.lastCompletePrefix": "上次完成 ",

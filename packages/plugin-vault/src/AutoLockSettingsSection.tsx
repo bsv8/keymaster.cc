@@ -77,9 +77,10 @@ export function AutoLockSettingsPage() {
 }
 
 export function AutoLockSettingsSection() {
+  const { t: translate } = usePluginI18n();
   const service = useOptionalPluginCapability(AUTOLOCK_SERVICE_CAPABILITY);
   if (!service) {
-    return <div className="autolock-settings" role="status">自动锁服务正在切换，请稍候。</div>;
+    return <div className="autolock-settings" role="status">{translate("vault.autolock.switching")}</div>;
   }
   return <AvailableAutoLockSettingsSection service={service} />;
 }
@@ -301,7 +302,7 @@ function AvailableAutoLockSettingsSection({ service }: { service: AutoLockServic
             <Button variant="ghost" disabled={pending} onClick={closeCustom}>
               {t("common.action.cancel", { defaultValue: "取消" })}
             </Button>
-            <Button loading={pending} onClick={() => void applyCustom()}>
+            <Button loading={pending} loadingLabel={t("common.status.loading")} onClick={() => void applyCustom()}>
               {pending
                 ? t("vault.autolock.custom.applying", { defaultValue: "保存中…" })
                 : t("vault.autolock.custom.apply", { defaultValue: "应用" })}

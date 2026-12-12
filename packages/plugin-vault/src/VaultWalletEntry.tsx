@@ -235,7 +235,7 @@ export function VaultWalletEntry() {
             error={error ?? undefined}
           />
           <div className="locked-shell__actions">
-            <Button onClick={createNewWallet} loading={busy} disabled={!password || !confirm}>
+            <Button onClick={createNewWallet} loading={busy} loadingLabel={t("common.status.loading")} disabled={!password || !confirm}>
               {t("shell.locked.create", { defaultValue: "创建" })}
             </Button>
             <Button variant="ghost" onClick={backToWelcome} disabled={busy}>
@@ -286,7 +286,7 @@ export function VaultWalletEntry() {
         <div className="locked-shell__actions">
           {/* Worker acceptance precedes Window assembly. Keep the same loading
               feedback until App replaces this entry with the ready shell. */}
-          <Button onClick={unlock} loading={busy || status === "unlocked"} disabled={!password || status !== "locked"}>
+          <Button onClick={unlock} loading={busy || status === "unlocked"} loadingLabel={t("common.status.loading")} disabled={!password || status !== "locked"}>
             {t("common.action.unlock", { defaultValue: "解锁" })}
           </Button>
         </div>

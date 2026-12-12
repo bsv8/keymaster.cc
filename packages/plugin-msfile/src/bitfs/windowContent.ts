@@ -1,7 +1,7 @@
 import type { BorrowedModuleFileStore } from "@keymaster/contracts";
 import { sha256Bytes } from "bitcoin-libp2p/identity";
 import { Digest } from "masterseed";
-import { commitPurchasedMsFileContent } from "../storage/msfileSeedStore.js";
+import type { MsFileContent } from "../msfileContent.js";
 
 export interface BitfsWindowContentCommit {
   seedHashHex: string;
@@ -11,6 +11,7 @@ export interface BitfsWindowContentCommit {
 
 export async function prepareBitfsWindowContent(
   store: BorrowedModuleFileStore,
+  content: Pick<MsFileContent, "commit">,
   input: BitfsWindowContentCommit,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -19,8 +20,8 @@ export async function prepareBitfsWindowContent(
   const seed = await store.get(`${prefix}/seed.bin`, { signal });
   if (!seed) throw new Error("BitFS 入库缺少已验收 Seed");
 
-  await commitPurchasedMsFileContent({
-    store, seedHashHex, fileName, mediaType, seedBytes: seed.bytes, signal,
+  await content.commit({
+    seedHashHex, fileName, mediaType, seedBytes: seed.bytes, signal,
     async readBlock(_index, hash, blockSignal) {
       const block = await store.get(`${prefix}/blocks/${hash}.bin`, { signal: blockSignal });
       if (!block) throw new Error(`BitFS 入库缺少已验收 Block：${hash}`);

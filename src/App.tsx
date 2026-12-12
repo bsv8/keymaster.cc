@@ -17,6 +17,7 @@ import { useHostVersion, usePluginHost, useRuntimeStatus } from "@keymaster/runt
 import { PAGE_UI_RENDERER_CAPABILITY, type PageUiRenderer, type PageFrameSlot } from "@keymaster/contracts";
 import { useSyncExternalStore, useCallback, createContext, useContext, type ReactNode } from "react";
 import { WalletEntryState } from "./shell/WalletEntryState.js";
+import { useStartupText } from "./i18n/startup.js";
 
 const ApplicationPages = createContext<PageUiRenderer | undefined>(undefined);
 export function App() {
@@ -33,6 +34,7 @@ export function App() {
  * 页完全绕过应用启动资源。
  */
 function ApplicationBootstrapApp() {
+  const startupText = useStartupText();
   const host = usePluginHost();
   const bootstrap = useOptionalCapability(APPLICATION_BOOTSTRAP_READY_CAPABILITY);
   const hostVersion = useHostVersion();
@@ -42,8 +44,8 @@ function ApplicationBootstrapApp() {
   if (!hasBootstrapResource) {
     return (
       <WalletEntryState error
-        title="应用启动资源暂不可用"
-        message="存储运行时正在恢复，启动状态资源尚未注册。请稍后重试。"
+        title={startupText("resourceUnavailable")}
+        message={startupText("resourceRecovering")}
         onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
       />
     );
@@ -70,6 +72,7 @@ function retryStartup(
 }
 
 function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: ApplicationBootstrapResourceAppProps) {
+  const startupText = useStartupText();
   // Subscribe at the decision owner, not only inside an already-unlocked shell.
   // Local lock presentation precedes async bootstrap/host version changes.
   useRuntimeStatus();
@@ -111,8 +114,8 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   if (snapshot.status === "error") {
     return (
       <WalletEntryState error
-        title="无法读取应用启动状态"
-        message={snapshot.error?.message ?? "启动状态资源读取失败，请重试。"}
+        title={startupText("startupReadFailed")}
+        message={snapshot.error?.message ?? startupText("startupReadRetry")}
         onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
       />
     );
@@ -120,8 +123,8 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   if (snapshot.status === "blocked") {
     return (
       <WalletEntryState error
-        title="应用启动被阻止"
-        message="启动状态资源被运行时阻止，应用尚未安全启动。请检查运行时后重试。"
+        title={startupText("startupBlocked")}
+        message={startupText("startupBlockedHelp")}
         onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
       />
     );
@@ -145,8 +148,8 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
     }
     return (
       <WalletEntryState error
-        title="应用启动状态为空"
-        message="启动状态资源没有返回可用快照，无法安全判断钱包状态。请重试。"
+        title={startupText("startupEmpty")}
+        message={startupText("startupEmptyHelp")}
         onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
       />
     );
@@ -157,8 +160,8 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   if (bootstrapSnapshot.phase === "error") {
     return (
       <WalletEntryState error
-        title="应用装配失败"
-        message={bootstrapSnapshot.error ?? "应用装配失败，请重试。"}
+        title={startupText("assemblyFailed")}
+        message={bootstrapSnapshot.error ?? startupText("assemblyRetry")}
         onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
       />
     );
@@ -168,11 +171,11 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   // 避免短暂回收窗口中挂载子树并调用 ensure()。这条路径必须是恢复页，
   // 不能退回创建/导入入口。
   if (!hasStorageStatusResource) {
-    if (hadStorageStatusResource.current) return <WalletEntryState message="正在恢复钱包存储…" />;
+    if (hadStorageStatusResource.current) return <WalletEntryState message={startupText("storageRecovering")} />;
     return (
       <WalletEntryState error
-        title="存储运行时正在恢复"
-        message="存储状态资源暂不可用，已保留当前钱包状态；请稍后重试。"
+        title={startupText("storageRecoveringTitle")}
+        message={startupText("storageRecoveringHelp")}
         onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
       />
     );
@@ -192,8 +195,8 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   if (!bootstrapSnapshot.storageReady) {
     return (
       <WalletEntryState error
-        title="本地钱包状态不一致"
-        message="启动快照尚未确认本地钱包结构完整，不能继续装配。请重试。"
+        title={startupText("storageInconsistent")}
+        message={startupText("storageInconsistentHelp")}
         onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
       />
     );
@@ -201,8 +204,8 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   if (!hasStorageController) {
     return (
       <WalletEntryState error
-        title="存储运行时未就绪"
-        message="启动快照已确认存储可用，但存储控制能力尚未注册。请稍后重试。"
+        title={startupText("storageNotReady")}
+        message={startupText("storageNotReadyHelp")}
         onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
       />
     );
@@ -240,8 +243,8 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   if (!applicationReady && hasUnlockEntry.current) {
     return <RuntimeApp vaultStatus="locked" walletEntry />;
   }
-  if (!bootstrapSnapshot.vaultSelectionReady) return <WalletEntryState message="正在准备钱包身份…" />;
-  if (!applicationReady) return <WalletEntryState message="正在准备钱包服务…" />;
+  if (!bootstrapSnapshot.vaultSelectionReady) return <WalletEntryState message={startupText("preparingIdentity")} />;
+  if (!applicationReady) return <WalletEntryState message={startupText("preparingServices")} />;
   hasUnlockEntry.current = false;
   hadReadyWallet.current = true;
   return <RuntimeApp vaultStatus="unlocked" />;

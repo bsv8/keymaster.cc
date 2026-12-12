@@ -8,8 +8,6 @@ import type {
   CoordinatorMsFileData,
   CoordinatorValueResult,
   MsFileApprovalDecision,
-  MsFileBitfsDemandSnapshot,
-  MsFileBitfsBuyerSettings,
   MsFileAppAuthorizationView,
   MsFileAppIdentityKey,
   MsFileAppPriceOverrideUpdate,
@@ -35,7 +33,7 @@ import type {
   MsFileCoordinatorControl,
 } from "@keymaster/contracts";
 import { MSFILE_LOCAL_SOURCE_ID, MSFILE_READ_CONCURRENCY_RECOMMENDED, MSFILE_SELLER_SETTINGS_DEFAULT, normalizeMsFileReadConcurrencySettings } from "@keymaster/contracts";
-import type { MsFileService } from "@keymaster/contracts";
+import type { MsFileFileService } from "@keymaster/contracts";
 import { MsFileServiceError } from "./msfileErrors.js";
 
 import { createMsFileLocalContentSource } from "./bitfs/localContentSource.js";
@@ -108,7 +106,7 @@ function unwrap<T>(result: CoordinatorValueResult<unknown>): Promise<T> {
   throw new MsFileServiceError(code ?? "msfile_unavailable", message);
 }
 
-export class MsFileServiceProxy implements MsFileService {
+export class MsFileServiceProxy implements MsFileFileService {
   #current: StateEvent = {
     topic: "msfile.state",
     sessionEpoch: "boot",
@@ -233,13 +231,6 @@ export class MsFileServiceProxy implements MsFileService {
     return this.#coordinator.msfileData(build(grantId), transfer, signal).then((result) => unwrap<T>(result));
   }
 
-  testArbitrationService({ publicKeyHex, address }: Pick<import("@keymaster/contracts").MsFileArbitrationService, "publicKeyHex" | "address">, signal?: AbortSignal): Promise<import("@keymaster/contracts").MsFileArbitrationConnectionStatus> {
-    return this.#control({ type: "bitfs.arbitration.test", publicKeyHex, address }, signal);
-  }
-
-  listBitfsArbitrations(): Promise<import("@keymaster/contracts").MsFileArbitrationTask[]> { return this.#control({ type: "bitfs.arbitration.list" }); }
-  operateBitfsArbitration(sessionId: string, action: "submit" | "retrieve" | "check"): Promise<void> { return this.#control({ type: "bitfs.arbitration.operate", sessionId, action }).then(() => undefined); }
-
   async getSettingsSnapshot(): Promise<MsFileSettingsSnapshot> {
     const snapshot = await this.#control<MsFileSettingsSnapshot>({ type: "settings.get" });
     this.#applySettingsSnapshot(snapshot);
@@ -262,15 +253,6 @@ export class MsFileServiceProxy implements MsFileService {
     return this.#control({ type: "settings.global.update", input }).then(() => undefined);
   }
 
-  updateSellerSettings(input: MsFileSellerSettings): Promise<void> {
-    return this.#control({ type: "settings.seller.update", input }).then(() => undefined);
-  }
-
-  /** 读取 Worker 持久化的 BitFS 自动购买策略。 */
-  getBitfsBuyerSettings(): Promise<MsFileBitfsBuyerSettings> {
-    return this.#control({ type: "settings.bitfsBuyer.get" });
-  }
-
   /** 读取采集提交配置（地址、启用开关）。 */
   getCollectorConfig(): Promise<MsFileCollectorConfig> {
     return this.#control<MsFileCollectorConfig>({ type: "collector.config.get" });
@@ -284,11 +266,6 @@ export class MsFileServiceProxy implements MsFileService {
   /** 读取采集提交状态摘要。 */
   getCollectorStatus(): Promise<MsFileCollectorStatus> {
     return this.#control<MsFileCollectorStatus>({ type: "collector.status" });
-  }
-
-  /** 保存 Worker 持久化的 BitFS 自动购买策略。 */
-  updateBitfsBuyerSettings(input: MsFileBitfsBuyerSettings): Promise<void> {
-    return this.#control({ type: "settings.bitfsBuyer.update", input }).then(() => undefined);
   }
 
   upsertSupplier(input: unknown): Promise<void> {
@@ -334,33 +311,6 @@ export class MsFileServiceProxy implements MsFileService {
     this.pageContent = createMsFileLocalContentSource(store, {
       onReadFailure: seedHashHex => this.#statCache.delete(seedHashHex),
     });
-  }
-
-  buyer?: Pick<MsFileService, "publishBitfsDemand" | "resumeBitfsDownload" | "getBitfsDemand" | "startBitfsPurchase" | "cancelBitfsPurchase" | "cancelBitfsDemand">;
-  connectStream?: MsFileService["connectStream"];
-
-  publishBitfsDemand(seedHashHex: string): Promise<MsFileBitfsDemandSnapshot> {
-    return this.buyer?.publishBitfsDemand?.(seedHashHex) ?? Promise.reject(new Error("下载页面不可用"));
-  }
-
-  resumeBitfsDownload(seedHashHex: string): Promise<MsFileBitfsDemandSnapshot> {
-    return this.buyer?.resumeBitfsDownload?.(seedHashHex) ?? Promise.reject(new Error("下载页面不可用"));
-  }
-
-  getBitfsDemand(seedHashHex: string): Promise<MsFileBitfsDemandSnapshot> {
-    return this.buyer?.getBitfsDemand?.(seedHashHex) ?? this.#control({ type: "bitfs.demand.snapshot", seedHashHex });
-  }
-
-  startBitfsPurchase(seedHashHex: string, sessionId: string, maxFullBlockPriceSatoshis?: string): Promise<MsFileBitfsDemandSnapshot> {
-    return this.buyer?.startBitfsPurchase?.(seedHashHex, sessionId, maxFullBlockPriceSatoshis) ?? Promise.reject(new Error("下载页面不可用"));
-  }
-
-  cancelBitfsPurchase(seedHashHex: string, sessionId: string): Promise<MsFileBitfsDemandSnapshot> {
-    return this.buyer?.cancelBitfsPurchase?.(seedHashHex, sessionId) ?? Promise.reject(new Error("下载页面不可用"));
-  }
-
-  cancelBitfsDemand(seedHashHex: string): Promise<void> {
-    return this.buyer?.cancelBitfsDemand?.(seedHashHex) ?? Promise.resolve();
   }
 
   abortSession(walletPublicKeyHex: string): Promise<void> {

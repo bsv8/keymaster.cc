@@ -1,3 +1,4 @@
+import { usePluginI18n } from "@keymaster/runtime";
 import { useEffect, useState } from "react";
 import { Button, PageHeader, TextInput } from "@keymaster/ui";
 import type { DomainService, DomainServiceInput } from "./domain.js";
@@ -11,6 +12,7 @@ interface DomainSettingsClient {
 const blank = { id: "", name: "", baseUrl: "" };
 
 export function DomainServicesPage({ services }: { services: DomainSettingsClient }) {
+  const { t: translate } = usePluginI18n();
   const [rows, setRows] = useState<DomainService[]>([]);
   const [draft, setDraft] = useState<DomainServiceInput>(blank);
   const [editing, setEditing] = useState(false);
@@ -22,7 +24,7 @@ export function DomainServicesPage({ services }: { services: DomainSettingsClien
     void services.list().then(next => {
       if (active) { setRows(next); setLoaded(true); }
     }, failure => {
-      if (active) setError(failure instanceof Error ? failure.message : "无法读取域名服务");
+      if (active) setError(failure instanceof Error ? failure.message : translate("connect.domain.readFailed"));
     });
     return () => { active = false; };
   }, [services]);
@@ -31,32 +33,32 @@ export function DomainServicesPage({ services }: { services: DomainSettingsClien
     setBusy(true);
     setError("");
     try { setRows(await action()); reset(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "无法保存域名服务"); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : translate("connect.domain.saveFailed")); }
     finally { setBusy(false); }
   }
   return <div className="apps-page">
-    <PageHeader title="域名服务" />
-    <section aria-label="内置域名服务">
-      <h2>BSV8（内置默认）</h2>
+    <PageHeader title={translate("connect.domain.title")} />
+    <section aria-label={translate("connect.domain.builtin")}>
+      <h2>{translate("connect.domain.default")}</h2>
       <p>.bsv8</p>
     </section>
-    <section aria-label="第三方域名服务">
-      <h2>第三方域名服务</h2>
+    <section aria-label={translate("connect.domain.thirdParty")}>
+      <h2>{translate("connect.domain.thirdParty")}</h2>
       {rows.map(service => <div key={service.id} className="app-details__row">
         <div>
           <strong>{service.name}</strong> <span>{service.id}</span>
           <p>{service.baseUrl}</p>
           <p>{service.suffixes.map(value => "." + value).join("、")}</p>
         </div>
-        <Button type="button" variant="secondary" disabled={busy} onClick={() => { setDraft(service); setEditing(true); }}>编辑</Button>
-        <Button type="button" variant="ghost" disabled={busy} onClick={() => void run(() => services.remove(service.id))}>移除</Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => { setDraft(service); setEditing(true); }}>{translate("connect.domain.edit")}</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => void run(() => services.remove(service.id))}>{translate("connect.domain.remove")}</Button>
       </div>)}
       <form onSubmit={event => { event.preventDefault(); void run(() => services.save(draft, editing)); }}>
-        <TextInput label="服务 ID" required value={draft.id} disabled={editing || busy} onChange={event => setDraft({ ...draft, id: event.currentTarget.value })} />
-        <TextInput label="显示名称" required value={draft.name} onChange={event => setDraft({ ...draft, name: event.currentTarget.value })} />
-        <TextInput label="服务基址" type="url" placeholder="https://" required value={draft.baseUrl} onChange={event => setDraft({ ...draft, baseUrl: event.currentTarget.value })} />
-        <Button type="submit" disabled={!loaded || busy}>{editing ? "保存修改" : "添加域名服务"}</Button>
-        {editing && <Button type="button" variant="ghost" disabled={busy} onClick={reset}>取消</Button>}
+        <TextInput label={translate("connect.domain.serviceId")} required value={draft.id} disabled={editing || busy} onChange={event => setDraft({ ...draft, id: event.currentTarget.value })} />
+        <TextInput label={translate("connect.domain.name")} required value={draft.name} onChange={event => setDraft({ ...draft, name: event.currentTarget.value })} />
+        <TextInput label={translate("connect.domain.baseUrl")} type="url" placeholder="https://" required value={draft.baseUrl} onChange={event => setDraft({ ...draft, baseUrl: event.currentTarget.value })} />
+        <Button type="submit" disabled={!loaded || busy}>{editing ? translate("connect.domain.save") : translate("connect.domain.add")}</Button>
+        {editing && <Button type="button" variant="ghost" disabled={busy} onClick={reset}>{translate("connect.domain.cancel")}</Button>}
       </form>
     </section>
     {error && <p role="alert">{error}</p>}

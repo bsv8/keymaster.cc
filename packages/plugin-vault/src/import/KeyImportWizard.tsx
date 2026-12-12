@@ -531,7 +531,7 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
         <div className="first-time-import__actions">
           <Button
             onClick={parse}
-            loading={state.importState.busy}
+            loading={state.importState.busy} loadingLabel={t("common.status.loading")}
             disabled={!canParse}
           >
             {t("vault.import.page.action.parse", { defaultValue: "解析" })}
@@ -585,7 +585,7 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
         </section>
         {state.importState.error ? <p className="first-time-import__error">{state.importState.error}</p> : null}
         <div className="first-time-import__actions">
-          <Button onClick={isDraftMode ? finish : gotoPassword} loading={state.importState.busy} disabled={!parsed || (isDraftMode && !state.label.trim())}>
+          <Button onClick={isDraftMode ? finish : gotoPassword} loading={state.importState.busy} loadingLabel={t("common.status.loading")} disabled={!parsed || (isDraftMode && !state.label.trim())}>
             {isDraftMode ? t("shell.import.wizard.confirmInitial", { defaultValue: "使用这把 Key" }) : t("common.action.next", { defaultValue: "下一步" })}
           </Button>
           <Button variant="ghost" onClick={gotoPrev} disabled={state.importState.busy}>
@@ -705,7 +705,7 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
       <div className="first-time-import__actions">
         <Button
           onClick={finish}
-          loading={state.importState.busy}
+          loading={state.importState.busy} loadingLabel={t("common.status.loading")}
           disabled={
             isReuseMode
               ? !state.resolvedImportPassword

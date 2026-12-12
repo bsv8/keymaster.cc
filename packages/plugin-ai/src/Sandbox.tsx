@@ -1,3 +1,5 @@
+import { AiDisplayError, aiErrorText } from "./displayError.js";
+import { usePluginI18n } from "@keymaster/runtime";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AiRuntime } from "./runtime.js";
 import type { Artifact, Json } from "./types.js";
@@ -14,12 +16,13 @@ function documentFor(html: string) {
 }
 function feedback(value: unknown): { action: string; values: Record<string, Json> } {
   const encoded = JSON.stringify(value);
-  if (!encoded || encoded.length > 64_000) throw new Error("反馈太大（最多 64KB）");
+  if (!encoded || encoded.length > 64_000) throw new AiDisplayError("feedbackLimit", "反馈太大（最多 64KB）");
   const parsed = JSON.parse(encoded);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.action !== "string" || !parsed.action.trim() || parsed.action.length > 200 || !parsed.values || typeof parsed.values !== "object" || Array.isArray(parsed.values)) throw new Error("反馈必须包含 action 字符串和 values 对象");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.action !== "string" || !parsed.action.trim() || parsed.action.length > 200 || !parsed.values || typeof parsed.values !== "object" || Array.isArray(parsed.values)) throw new AiDisplayError("feedbackInvalid", "反馈必须包含 action 字符串和 values 对象");
   return { action: parsed.action, values: parsed.values };
 }
 export function Sandbox({ artifact, runtime, conversationId, onSubmit, onBack }: { artifact: Artifact; runtime: AiRuntime; conversationId: string; onSubmit(payload: { action: string; values: Record<string, Json> }): Promise<void>; onBack(): void }) {
+  const { t: translate, text } = usePluginI18n();
   useSyncExternalStore(runtime.subscribe, runtime.snapshot, runtime.snapshot);
   const outlet = useRef<HTMLDivElement>(null);
   const handler = useRef(onSubmit); handler.current = onSubmit;
@@ -30,7 +33,7 @@ export function Sandbox({ artifact, runtime, conversationId, onSubmit, onBack }:
     // Own the document and its channel in the same effect. StrictMode cleanup
     // must not leave a live iframe holding a closed port and a resolved ready.
     const frame = document.createElement("iframe");
-    frame.title = `AI 结果：${artifact.title}`;
+    frame.title = translate("ai.result.frameTitle", { title: artifact.title });
     // Without allow-forms Chromium suppresses the submit event itself, so a
     // form's JS handler cannot preventDefault() and call our bridge. CSP's
     // form-action 'none' still blocks native form navigation/submission.
@@ -50,11 +53,11 @@ export function Sandbox({ artifact, runtime, conversationId, onSubmit, onBack }:
     const load = () => {
       if (!active) return;
       // Never grant a new bridge after navigation by the generated document.
-      if (initialized) { closeChannel(); setStatus("页面已导航，交互通道关闭；请点击重新展示"); return; }
+      if (initialized) { closeChannel(); setStatus(translate("ai.result.navigated")); return; }
       initialized = true;
       try {
         const target = frame.contentWindow;
-        if (!target) throw new Error("结果页面尚未就绪，请点击重新展示");
+        if (!target) throw new Error(translate("ai.result.notReady"));
         const next = new MessageChannel(); channel = next;
         let busy = false, lastSubmission = 0;
         const seen = new Set<string>();
@@ -63,28 +66,28 @@ export function Sandbox({ artifact, runtime, conversationId, onSubmit, onBack }:
           const data = event.data;
           if (!data || data.type !== "submit" || typeof data.id !== "string" || data.id.length > 64) return;
           if (seen.has(data.id)) return;
-          if (seen.size >= 1000) { closeChannel(); setStatus("交互次数过多，请点击重新展示"); return; }
+          if (seen.size >= 1000) { closeChannel(); setStatus(translate("ai.result.tooMany")); return; }
           seen.add(data.id);
           let acquired = false;
           try {
-            if (busy || Date.now() - lastSubmission < 1000) throw new Error("请等待当前提交完成");
+            if (busy || Date.now() - lastSubmission < 1000) throw new Error(translate("ai.result.wait"));
             const payload = feedback(data.payload);
-            busy = true; acquired = true; lastSubmission = Date.now(); setAccepted(false); setStatus("正在提交到所属会话…");
+            busy = true; acquired = true; lastSubmission = Date.now(); setAccepted(false); setStatus(translate("ai.result.submitting"));
             await submit(payload);
             if (!active || channel !== next) return;
-            setAccepted(true); setStatus("宿主已接收本次提交。");
+            setAccepted(true); setStatus(translate("ai.result.accepted"));
             next.port1.postMessage({ id: data.id, ok: true });
           } catch (error) {
             if (!active || channel !== next) return;
-            const text = error instanceof Error ? error.message : "提交失败";
-            setStatus(`提交失败：${text}`); next.port1.postMessage({ id: data.id, ok: false, error: text });
+            const detail = text(aiErrorText(error, { key: "ai.result.submitError", fallback: "Submission failed" }));
+            setStatus(translate("ai.result.submitFailed", { value1: detail })); next.port1.postMessage({ id: data.id, ok: false, error: error instanceof Error ? error.message : detail });
           } finally { if (acquired) busy = false; }
         };
         next.port1.start();
         target.postMessage({ type: "keymaster-ai-init" }, "*", [next.port2]);
       } catch (error) {
         closeChannel();
-        setStatus(`交互通道初始化失败：${error instanceof Error ? error.message : String(error)}`);
+        setStatus(translate("ai.result.channelFailed", { value1: error instanceof Error ? error.message : String(error) }));
       }
     };
     frame.addEventListener("load", load);
@@ -98,8 +101,8 @@ export function Sandbox({ artifact, runtime, conversationId, onSubmit, onBack }:
     };
   }, [srcDoc, artifact.title, conversationId]);
   return <section className="ai-result">
-    <header><strong>AI 生成 · {artifact.title}</strong><span>隔离展示；不要输入密码或私钥</span><button onClick={onBack}>返回所属会话</button></header>
-    <p role="status">{runtime.failures.get(conversationId) ? `AI 处理失败：${runtime.failures.get(conversationId)}` : runtime.busy(conversationId) ? "所属会话正在处理；已接收不代表处理完成" : accepted ? "AI 已结束本轮处理；结果请查看所属会话。" : "页面输入在本地处理，明确提交后才发送给 AI 供应商。重新打开会重新执行脚本。"}</p>
+    <header><strong>{translate("ai.result.generated")} · {artifact.title}</strong><span>{translate("ai.result.sandboxHint")}</span><button onClick={onBack}>{translate("ai.result.back")}</button></header>
+    <p role="status">{runtime.failures.get(conversationId) ? translate("ai.result.processingFailed", { value1: text(runtime.failures.get(conversationId)) }) : runtime.busy(conversationId) ? translate("ai.result.processing") : accepted ? translate("ai.result.finished") : translate("ai.result.privacy")}</p>
     {status && <p role="status">{status}</p>}
     <div className="ai-result-frame" ref={outlet}/>
   </section>;

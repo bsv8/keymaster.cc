@@ -1,9 +1,9 @@
 import { useConnectApps } from "./AppContext.js";
 import { useSyncExternalStore } from "react";
 
-type ReminderState = { sound: "off" | "ready" | "failed"; notification: string };
+type ReminderState = { sound: "off" | "ready" | "failed"; notification: "off" | "unsupported" | "granted" | "denied" | "failed" | "delivery-failed" };
 function createReminders() {
-  let state: ReminderState = { sound: "off", notification: "未开启" };
+  let state: ReminderState = { sound: "off", notification: "off" };
   let audio: AudioContext | undefined;
   let soundAt = 0;
   const listeners = new Set<() => void>();
@@ -41,17 +41,17 @@ function createReminders() {
     },
     async enableNotifications() {
       try {
-        if (typeof Notification === "undefined") { update({ notification: "浏览器不支持" }); return; }
+        if (typeof Notification === "undefined") { update({ notification: "unsupported" }); return; }
         const permission = await Notification.requestPermission();
-        update({ notification: permission === "granted" ? "已允许" : "未获允许" });
-      } catch { update({ notification: "开启失败" }); }
+        update({ notification: permission === "granted" ? "granted" : "denied" });
+      } catch { update({ notification: "failed" }); }
     },
-    notificationFailed() { update({ notification: "系统通知发送失败" }); },
+    notificationFailed() { update({ notification: "delivery-failed" }); },
     dispose() {
       void audio?.close();
       audio = undefined;
       soundAt = 0;
-      update({ sound: "off", notification: "未开启" });
+      update({ sound: "off", notification: "off" });
     },
   };
 }

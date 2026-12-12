@@ -15,7 +15,7 @@ import type { BitfsTransactionBroadcaster } from "./broadcast.js";
 import { readBitfsBuyerLocalPaymentState } from "./buyerPoolState.js";
 import { bitfsWorkflowFacts } from "./sdk.js";
 import { sha256 } from "../sha256.js";
-import { commitPurchasedMsFileContent, inspectPurchasedMsFileSeed } from "../storage/msfileSeedStore.js";
+import { inspectPurchasedMsFileSeed } from "../storage/msfileSeedStore.js";
 import { stageBitfsWindowContent } from "./windowContent.js";
 
 export interface BitfsArbitrationWorkflowDeps {
@@ -23,6 +23,7 @@ export interface BitfsArbitrationWorkflowDeps {
   sessions: BitfsSessionJournal;
   store: BorrowedModuleFileStore;
   content: BorrowedModuleFileStore;
+  publishContent: Pick<import("../msfileContent.js").MsFileContent, "commit">;
   contentForSession?(record: BitfsSessionRecord): BorrowedModuleFileStore;
   signer: Signer;
   transport: BitfsArbitrationTransport;
@@ -236,7 +237,7 @@ export class BitfsArbitrationWorkflow {
     const blocks: Uint8Array[] = [];
     for (const hash of info.blockHashesHex) { const block = await content.get(`${staging}/blocks/${hash}.bin`); if (!block) return false; blocks.push(block.bytes); }
     this.deps.assertActive();
-    await commitPurchasedMsFileContent({ store: content, seedHashHex: record.seedHashHex, seedBytes: seed.bytes, blocks, fileName: manifest.recommendedFilename, mediaType: manifest.mediaType ?? "application/octet-stream", signal: this.deps.signal });
+    await this.deps.publishContent.commit({ seedHashHex: record.seedHashHex, seedBytes: seed.bytes, blocks, fileName: manifest.recommendedFilename, mediaType: manifest.mediaType ?? "application/octet-stream", signal: this.deps.signal });
     return true;
   }
   private async sellerPool(record: BitfsSessionRecord): Promise<SellerPoolEvidence> {

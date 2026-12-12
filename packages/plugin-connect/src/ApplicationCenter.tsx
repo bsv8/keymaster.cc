@@ -1,14 +1,14 @@
+import { commandApprovalText, commandStatusText, operationText } from "./applicationText.js";
 import { useConnectApps } from "./AppContext.js";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePluginI18n, useResourceView } from "@keymaster/runtime";
-import { APPLICATION_OPERATION_LABELS, applicationCommandStatus, applicationCommandTerminal, type ApplicationConnection, type ApplicationConnectionsSnapshot, type ProtocolCommandRecord, type MsFilePendingApprovalView } from "@keymaster/contracts";
+import { applicationCommandTerminal, type ApplicationConnection, type ApplicationConnectionsSnapshot, type ProtocolCommandRecord, type MsFilePendingApprovalView } from "@keymaster/contracts";
 import { useConnectResources, useConnectWalletState } from "./ConnectResourceContext.js";
 import { AppIcon } from "@keymaster/ui";
 import { Inbox } from "lucide-react";
 import { ApplicationRequestDetails, CommandCard } from "./ConnectCommandFeed.js";
 import { ApplicationAuthentication, MsFileApprovalSection } from "./ApplicationApprovals.js";
-import { applicationCommandApprovalDetail } from "./applicationPermissions.js";
 import "./applicationCenter.css";
 import { useApplicationReminders } from "./applicationReminders.js";
 
@@ -35,6 +35,7 @@ function Command({ connection, command }: { connection: ApplicationConnection; c
 }
 
 export function ApplicationConnectionControls() {
+  const { t: translate, language } = usePluginI18n();
   const { host, snapshot } = useApplications();
   const wallet = useConnectWalletState();
   const masked = useSyncExternalStore(listener => wallet.subscribe(listener), () => wallet.snapshot().screenMasked === true);
@@ -46,7 +47,7 @@ export function ApplicationConnectionControls() {
   const [open, setOpen] = useState(false);
   const { controller: reminders, sound } = useApplicationReminders();
   const [seen, setSeen] = useState(false);
-  const [reminder, setReminder] = useState("");
+  const [reminder, setReminder] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
   const notified = useRef(new Set<string>());
   const automatic = useRef(new Set<string>());
@@ -68,7 +69,7 @@ export function ApplicationConnectionControls() {
     void reminders.play(true);
     if (document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
       try {
-        const notice = new Notification("Keymaster · 新的应用授权请求", { body: `有 ${count} 项待处理，请回到钱包核对来源和请求。`, tag: "keymaster-application-approval" });
+        const notice = new Notification(translate("connect.center.notificationTitle"), { body: translate("connect.center.notificationBody", { value1: count }), tag: "keymaster-application-approval" });
         notifications.current.push(notice);
         notice.onclick = () => { window.focus(); review(); notice.close(); };
       } catch { reminders.notificationFailed(); }
@@ -77,30 +78,30 @@ export function ApplicationConnectionControls() {
   useEffect(() => {
     const ids = snapshot.commands.filter(command => command.autoApproved && command.applicationKey && terminal(command) && !automatic.current.has(command.id));
     for (const command of ids) automatic.current.add(command.id);
-    if (ids.length) { setReminder(`自动处理 ${ids.length} 项；请在应用日志查看实际结果。`); void reminders.play(false); }
+    if (ids.length) { setReminder(ids.length); void reminders.play(false); }
   }, [snapshot.commands]);
   useEffect(() => {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (originalIcon.current === null && icon) originalIcon.current = icon.href;
-    document.title = count ? `(${count} 待授权) Keymaster` : originalTitle.current;
+    document.title = count ? translate("connect.center.pageTitle", { value1: count }) : originalTitle.current;
     document.body.toggleAttribute("data-application-pending", count > 0);
     if (icon) icon.href = count ? 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#126451"/><text x="7" y="24" fill="white" font-size="23">K</text><circle cx="26" cy="6" r="6" fill="#eba53b"/></svg>') : originalIcon.current ?? icon.href;
     return () => { document.body.removeAttribute("data-application-pending"); document.title = originalTitle.current; if (icon && originalIcon.current) icon.href = originalIcon.current; };
-  }, [count]);
+  }, [count, language()]);
   useEffect(() => {
     if (open && !masked && dialog.current && !dialog.current.open) dialog.current.showModal();
     if ((!open || masked) && dialog.current?.open) dialog.current.close();
   }, [open, masked]);
   useEffect(() => () => { reminders.dispose(); notifications.current.forEach(value => value.close()); }, []);
   return <>
-    <span className="application-controls"><button type="button" aria-label={`待审批 ${count}`} aria-haspopup="dialog" aria-expanded={open && !masked} aria-controls="application-activity-dialog" onClick={() => review()}><span className="application-controls__icon"><Inbox size={16} aria-hidden="true" />{count > 0 ? <span className="application-controls__badge" aria-hidden="true">{count}</span> : null}</span><span className="application-controls__label">待审批</span></button></span>
+    <span className="application-controls"><button type="button" aria-label={translate("connect.center.pendingButton", { value1: count })} aria-haspopup="dialog" aria-expanded={open && !masked} aria-controls="application-activity-dialog" onClick={() => review()}><span className="application-controls__icon"><Inbox size={16} aria-hidden="true" />{count > 0 ? <span className="application-controls__badge" aria-hidden="true">{count}</span> : null}</span><span className="application-controls__label">{translate("connect.center.pending")}</span></button></span>
     {createPortal(<>
-      {count && !masked ? <aside className={`application-alert ${seen ? "" : "is-unseen"}`} aria-label="待处理应用授权"><strong><i />待授权 {count} 项</strong><span>{[...pending.map(value => APPLICATION_OPERATION_LABELS[value.method] ?? "应用操作"), ...msApprovals.map(() => "MSFile 价格确认")].join(" · ")}</span><button type="button" onClick={() => review()}>查看并处理 →</button>{sound === "failed" ? <small role="status">提示音未播放</small> : null}</aside> : null}
-      {reminder && !masked ? <aside className="application-automatic" role="status">{reminder}<button type="button" onClick={() => setReminder("")}>关闭</button></aside> : null}
+      {count && !masked ? <aside className={`application-alert ${seen ? "" : "is-unseen"}`} aria-label={translate("connect.center.alertLabel")}><strong><i />{translate("connect.center.alertCount", { count })}</strong><span>{[...pending.map(value => operationText(translate, value.method)), ...msApprovals.map(() => translate("connect.center.priceConfirmation"))].join(" · ")}</span><button type="button" onClick={() => review()}>{translate("connect.center.review")}</button>{sound === "failed" ? <small role="status">{translate("connect.center.soundFailed")}</small> : null}</aside> : null}
+      {reminder > 0 && !masked ? <aside className="application-automatic" role="status">{translate("connect.center.automatic", { value1: reminder })}<button type="button" onClick={() => setReminder(0)}>{translate("connect.center.dismiss")}</button></aside> : null}
       <dialog ref={dialog} id="application-activity-dialog" data-application-approval className="application-drawer" onCancel={() => setOpen(false)} onClose={() => setOpen(false)} aria-labelledby="application-approval-title">
-        <header><h2 id="application-approval-title">应用处理记录 <small>待处理 {count}</small></h2><button type="button" aria-label="关闭审批，返回原工作" onClick={() => setOpen(false)}>✕</button></header>
+        <header><h2 id="application-approval-title">{translate("connect.center.activity")} <small>{translate("connect.center.openCount", { count })}</small></h2><button type="button" aria-label={translate("connect.center.closeReview")} onClick={() => setOpen(false)}>✕</button></header>
         <div className="application-drawer-body">
-          {(!snapshot.historyAvailable || snapshot.error) && <p role="alert">历史记录暂时不可用，显示内容可能不完整。</p>}
+          {(!snapshot.historyAvailable || snapshot.error) && <p role="alert">{translate("connect.center.historyUnavailable")}</p>}
           {open && !masked && <ApplicationActivityGroups snapshot={snapshot} approvals={msApprovals} onInteraction={() => setSeen(true)} />}
         </div>
       </dialog>
@@ -116,7 +117,7 @@ function ApplicationActivityGroups({ snapshot, approvals, onInteraction }: { sna
   for (const command of snapshot.commands) {
     const id = command.applicationKey ?? `unverified:${command.origin}`;
     const app = snapshot.applications.find(app => app.key === command.applicationKey);
-    const group = groups.get(id) ?? { id, name: app?.display?.name ?? app?.name ?? "应用连接申请", icon: app?.display?.icon, url: app?.verifiedUrl ?? command.origin, commands: [], approvals: [] };
+    const group = groups.get(id) ?? { id, name: app?.display?.name ?? app?.name ?? t("connect.center.connectionRequest"), icon: app?.display?.icon, url: app?.verifiedUrl ?? command.origin, commands: [], approvals: [] };
     group.commands.push(command); groups.set(id, group);
   }
   for (const approval of approvals) {
@@ -129,10 +130,10 @@ function ApplicationActivityGroups({ snapshot, approvals, onInteraction }: { sna
   const waiting = (group: Group) => group.approvals.length > 0 || group.commands.some(command => needsAttention(command) && connectionFor(snapshot, command));
   const ordered = [...groups.values()].sort((a, b) => Number(waiting(b)) - Number(waiting(a)) || latest(b) - latest(a));
   return <div className="application-activity-groups">
-    {!ordered.length && <p className="application-note">还没有应用处理记录。</p>}
+    {!ordered.length && <p className="application-note">{t("connect.center.noHistory")}</p>}
     {ordered.map(group => {
       const connected = connectedApps.has(group.id);
-      const status = connected ? "已连接" : "未连接";
+      const status = connected ? t("connect.center.connected") : t("connect.center.disconnected");
       return <section className="application-activity-group" key={group.id}>
         <header>
           <AppIcon icon={group.icon} url={group.url} name={group.name} size={36} />
@@ -140,23 +141,23 @@ function ApplicationActivityGroups({ snapshot, approvals, onInteraction }: { sna
           <span className="application-connection-light" data-connected={connected} role="img" aria-label={status} title={status} />
         </header>
         <ul>
-          {group.approvals.map(approval => <ActivityRow key={approval.approvalId} title="调整文件价格上限" status="等待授权" pending onInteraction={onInteraction}>
+          {group.approvals.map(approval => <ActivityRow key={approval.approvalId} title={t("connect.center.changePriceLimit")} status={t("connect.center.waitingApproval")} pending onInteraction={onInteraction}>
             <MsFileApprovalSection t={t} approvalId={approval.approvalId} />
           </ActivityRow>)}
           {[...group.commands].sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)) || b.updatedAt - a.updatedAt).map(command => {
             const connection = connectionFor(snapshot, command);
-            const title = APPLICATION_OPERATION_LABELS[command.method] ?? "应用操作";
+            const title = operationText(t, command.method);
             const ended = !connection && !terminal(command);
-            const status = ended ? "连接已结束" : applicationCommandStatus(command);
-            const approvalDetail = applicationCommandApprovalDetail(command);
+            const status = ended ? t("connect.center.ended") : commandStatusText(t, command);
+            const approvalDetail = commandApprovalText(t, command);
             return <ActivityRow key={command.id} id={command.id} title={title} status={status} origin={command.origin}
               updatedAt={command.updatedAt} pending={Boolean(connection && needsAttention(command))} onInteraction={onInteraction}>
               {connection && !terminal(command)
                 ? <Command command={command} connection={connection} />
                 : <>
                   {approvalDetail && <p>{approvalDetail}</p>}
-                  {ended && <p>此连接已失效，不能继续批准旧请求。</p>}
-                  {command.paymentStatus && <p>付款结果：{applicationCommandStatus(command)}</p>}
+                  {ended && <p>{t("connect.center.expired")}</p>}
+                  {command.paymentStatus && <p>{t("connect.center.paymentResult", { status })}</p>}
                   <ApplicationRequestDetails command={command} />
                 </>}
             </ActivityRow>;
@@ -177,6 +178,7 @@ function ActivityRow({ id, title, status, origin, updatedAt, pending, onInteract
   onInteraction(): void;
   children: ReactNode;
 }) {
+  const { language } = usePluginI18n();
   const detailId = useId();
   const [expandedOverride, setExpandedOverride] = useState<boolean>();
   const expanded = expandedOverride ?? pending;
@@ -187,7 +189,7 @@ function ActivityRow({ id, title, status, origin, updatedAt, pending, onInteract
     }}>
       <span className="application-activity-title">{title}</span><span className="application-activity-status">{status}</span>
       {origin && <span className="application-activity-origin">{origin}</span>}
-      {updatedAt !== undefined && <time>{new Date(updatedAt).toLocaleString()}</time>}
+      {updatedAt !== undefined && <time>{new Date(updatedAt).toLocaleString(language())}</time>}
     </button>
     <div id={detailId} className="application-review" hidden={!expanded}>{expanded && children}</div>
   </li>;
@@ -195,8 +197,9 @@ function ActivityRow({ id, title, status, origin, updatedAt, pending, onInteract
 
 /** Read-only contribution inside the privacy mask; no application details or actions. */
 export function ApplicationMaskStatus() {
+  const { t, language } = usePluginI18n();
   const { snapshot } = useApplications();
   const msfile = useResourceView<{ approvals: MsFilePendingApprovalView[] }>(useConnectResources(), "connect.msfile-approvals", []);
   const count = snapshot.commands.filter(needsAttention).filter(command => connectionFor(snapshot, command)).length + (msfile.data?.approvals.length ?? 0);
-  return <p className="wallet-screen-mask__pending" role="status" data-testid="mask-pending-count">待审批 <strong>{count}</strong> 项</p>;
+  return <p className="wallet-screen-mask__pending" role="status" data-testid="mask-pending-count">{language() === "zh-CN" ? <>{t("connect.center.pending")} <strong>{count}</strong> {t("connect.center.items")}</> : <>{t("connect.center.pending")}: <strong>{count}</strong></>}</p>;
 }

@@ -95,7 +95,7 @@ export function VaultKeyHoldExportModal({
           <Button variant="ghost" onClick={close} disabled={busy}>
             {t("common.action.cancel", { defaultValue: "取消" })}
           </Button>
-          <Button onClick={submit} loading={busy}>
+          <Button onClick={submit} loading={busy} loadingLabel={t("common.status.loading")}>
             {t("vault.keyHoldExport.submit", { defaultValue: "导出" })}
           </Button>
         </>

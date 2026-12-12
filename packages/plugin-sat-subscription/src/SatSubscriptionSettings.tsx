@@ -23,24 +23,14 @@ function emptyDraft(): SatSupplierConfigV1 {
 }
 
 /** 把 transport/SSP 的稳定错误码转换成用户可读的中文。 */
-function satErrorMessage(cause: unknown): string {
+function satErrorMessage(cause: unknown, t: ReturnType<typeof usePluginI18n>["t"]): string {
   const code = cause && typeof cause === "object" && typeof (cause as { code?: unknown }).code === "string"
     ? (cause as { code: string }).code
     : "";
-  const labels: Record<string, string> = {
-    locked: "钱包已锁定",
-    unavailable: "Sat 服务暂不可用",
-    connect: "无法连接供应商",
-    identity: "供应商身份校验失败",
-    protocol: "协议响应无效",
-    rejected: "供应商拒绝请求",
-    unknown_result: "请求结果未知，请先核对当前状态再重试",
-    validation: "输入参数无效",
-    conflict: "配置或请求已发生冲突",
-    config: "供应商配置无效"
-  };
-  const detail = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "操作失败";
-  return labels[code] ? `${labels[code]}：${detail}` : `SatSubscription 操作失败：${detail}`;
+  const known = ["locked", "unavailable", "connect", "identity", "protocol", "rejected", "unknown_result", "validation", "conflict", "config"];
+  const summary = t(known.includes(code) ? `sat.error.${code}` : "sat.error.failure");
+  const detail = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+  return detail ? t("sat.error.detail", { summary, detail }) : summary;
 }
 
 export function SatReconnectHeader({ service }: { service: SatSubscriptionAdminService }) {
@@ -91,22 +81,6 @@ function connectionStateLabel(state: string, tr: (key: string, fallback: string)
     case "disconnected":
     default:
       return tr("sat.settings.connectionState.disconnected", "未连接（红灯）");
-  }
-}
-
-/**
- * 红绿灯无障碍说明必须恒含中文（AGENTS：字段要有中文说明），与当前
- * 界面语言无关；e2e 只认 data-state + 该中文，避免英文环境误判。
- */
-function connectionLightChinese(state: string): string {
-  switch (state) {
-    case "online": return "已连接";
-    case "degraded": return "已降级";
-    case "connecting": return "连接中";
-    case "disabled": return "已停用";
-    case "awaiting-manual": return "等待手动连接";
-    case "disconnected":
-    default: return "未连接";
   }
 }
 
@@ -181,7 +155,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
       setMessage(tr("sat.settings.saved", "供应商配置已保存"));
       await reload();
     } catch (cause) {
-      setError(satErrorMessage(cause));
+      setError(satErrorMessage(cause, t));
     } finally { setBusy(false); }
   };
 
@@ -191,7 +165,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
     try {
       await service.reconnectManually(supplierId);
       await reload();
-    } catch (cause) { setError(satErrorMessage(cause)); }
+    } catch (cause) { setError(satErrorMessage(cause, t)); }
     finally { setBusy(false); }
   };
 
@@ -210,7 +184,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
     try {
       await service.setOwnerSettings({ ...snapshot.ownerSettings, defaultPublishSupplierId: supplierId });
       await reload();
-    } catch (cause) { setError(satErrorMessage(cause)); }
+    } catch (cause) { setError(satErrorMessage(cause, t)); }
     finally { setBusy(false); }
   };
 
@@ -221,7 +195,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
       await service.upsertSupplier({ ...supplier, multiaddrs: [...supplier.multiaddrs], enabled: !supplier.enabled });
       setMessage(!supplier.enabled ? tr("sat.settings.enabled", "供应商已启用") : tr("sat.settings.disabled", "供应商已停用"));
       await reload();
-    } catch (cause) { setError(satErrorMessage(cause)); }
+    } catch (cause) { setError(satErrorMessage(cause, t)); }
     finally { setBusy(false); }
   };
 
@@ -240,9 +214,9 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
           : [...new Set([...snapshot.ownerSettings.receiveSupplierIds, supplierId])]
       };
       await service.setOwnerSettings(next);
-      setMessage(receiving ? "已关闭接收意图，Coordinator 将继续对账退订" : "已保存接收意图，Coordinator 将继续对账订阅");
+      setMessage(receiving ? t("sat.settings.intentOff") : t("sat.settings.intentOn"));
       await reload();
-    } catch (cause) { setError(satErrorMessage(cause)); }
+    } catch (cause) { setError(satErrorMessage(cause, t)); }
     finally { setBusy(false); }
   };
 
@@ -253,7 +227,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
       const result = await service.refreshSubscriptions({ supplierId });
       setMessage(tr("sat.settings.subscriptions.refreshed", `已刷新远端订阅（${result.channels.length} 个频道）`));
       await reload();
-    } catch (cause) { setError(satErrorMessage(cause)); }
+    } catch (cause) { setError(satErrorMessage(cause, t)); }
     finally { setBusy(false); }
   };
 
@@ -269,7 +243,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
       if (draft.supplierId === supplier.supplierId) setDraft(emptyDraft());
       setMessage(tr("sat.settings.deleted", "供应商已删除。"));
       await reload();
-    } catch (cause) { setError(satErrorMessage(cause)); }
+    } catch (cause) { setError(satErrorMessage(cause, t)); }
     finally { setBusy(false); }
   };
 
@@ -303,8 +277,8 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
                 data-connection-light={connectionState}
                 data-state={connectionState}
                 role="img"
-                aria-label={`连接状态 Connection：${connectionState}（${connectionLightChinese(connectionState)}）`}
-                title={`连接状态 Connection：${connectionState}（${connectionLightChinese(connectionState)}）`}
+                aria-label={t("sat.settings.connectionIndicator", { state: connectionState, label: connectionStateLabel(connectionState, tr) })}
+                title={t("sat.settings.connectionIndicator", { state: connectionState, label: connectionStateLabel(connectionState, tr) })}
                 className="sat-connection-light"
               />
               {" "}{tr("sat.settings.connection", "连接状态")}: {connectionState}（{connectionStateLabel(connectionState, tr)}）；{supplier.enabled ? tr("sat.settings.enabled", "已启用") : tr("sat.settings.disabled", "已停用")}
@@ -318,7 +292,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
               )}
               <Button size="sm" variant="secondary" disabled={busy || !supplier.enabled} onClick={() => void refreshSubscriptions(supplier.supplierId)}>{tr("sat.settings.subscriptions.refresh", "刷新远端订阅")}</Button>
             </div>
-            <div>{tr("sat.settings.actions", "操作")}: {builtIn ? <span>内置默认 Supplier（不能编辑、停用或删除）</span> : <><Button size="sm" variant="secondary" disabled={busy} onClick={() => editSupplier(supplier)}>{tr("sat.settings.edit", "编辑")}</Button>{" "}<Button size="sm" variant="secondary" disabled={busy} onClick={() => void toggleEnabled(supplier)}>{supplier.enabled ? tr("sat.settings.disable", "停用") : tr("sat.settings.enable", "启用")}</Button>{" "}<Button size="sm" variant="secondary" disabled={busy || !supplier.enabled} onClick={() => void setDefault(supplier.supplierId)}>{tr("sat.settings.default", "设为默认发布")}</Button>{" "}<Button size="sm" variant="secondary" disabled={busy || !supplier.enabled} onClick={() => void toggleReceive(supplier.supplierId)}>{receiving ? tr("sat.settings.receive.off", "关闭接收") : tr("sat.settings.receive.on", "启用接收")}</Button>{" "}<Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSupplier(supplier)}>{tr("sat.settings.delete", "删除")}</Button></>}</div>
+            <div>{tr("sat.settings.actions", "操作")}: {builtIn ? <span>{t("sat.settings.fixedSupplier")}</span> : <><Button size="sm" variant="secondary" disabled={busy} onClick={() => editSupplier(supplier)}>{tr("sat.settings.edit", "编辑")}</Button>{" "}<Button size="sm" variant="secondary" disabled={busy} onClick={() => void toggleEnabled(supplier)}>{supplier.enabled ? tr("sat.settings.disable", "停用") : tr("sat.settings.enable", "启用")}</Button>{" "}<Button size="sm" variant="secondary" disabled={busy || !supplier.enabled} onClick={() => void setDefault(supplier.supplierId)}>{tr("sat.settings.default", "设为默认发布")}</Button>{" "}<Button size="sm" variant="secondary" disabled={busy || !supplier.enabled} onClick={() => void toggleReceive(supplier.supplierId)}>{receiving ? tr("sat.settings.receive.off", "关闭接收") : tr("sat.settings.receive.on", "启用接收")}</Button>{" "}<Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSupplier(supplier)}>{tr("sat.settings.delete", "删除")}</Button></>}</div>
           </div>
         );
       }) : <p>{tr("sat.settings.empty", "尚未配置供应商。")}</p>}
@@ -335,7 +309,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
               {tr("common.action.cancel", "取消")}
             </Button>
             <Button
-              loading={busy}
+              loading={busy} loadingLabel={t("common.status.loading")}
               onClick={() => void saveSupplier()}
             >
               {supplierEditorMode === "edit"

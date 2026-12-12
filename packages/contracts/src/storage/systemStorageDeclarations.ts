@@ -59,8 +59,15 @@ export const CENTRAL_STORAGE_DECLARATIONS = Object.freeze({
    * 独立 purpose 防止与内容、MSFile 设置或 App 用量混写。
    */
   bitfsJournalFiles: Object.freeze({
-    moduleId: "msfile",
-    purposeId: "bitfs-journal",
+    moduleId: "bitfs",
+    purposeId: "journal",
+    authority: "built-in-module",
+    model: "files",
+    schemaVersion: 1,
+  } satisfies PluginStorageDeclaration),
+  bitfsFiles: Object.freeze({
+    moduleId: "bitfs",
+    purposeId: "",
     authority: "built-in-module",
     model: "files",
     schemaVersion: 1,
@@ -103,9 +110,9 @@ export const SYSTEM_STORAGE_DECLARATIONS: Readonly<Record<string, readonly Plugi
     CENTRAL_STORAGE_DECLARATIONS.protocolFiles,
   ]),
   "sat-subscription": Object.freeze([CENTRAL_STORAGE_DECLARATIONS.satSubscriptionFiles]),
+  bitfs: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.bitfsFiles, CENTRAL_STORAGE_DECLARATIONS.bitfsJournalFiles]),
   msfile: Object.freeze([
     CENTRAL_STORAGE_DECLARATIONS.msfilesFiles,
-    CENTRAL_STORAGE_DECLARATIONS.bitfsJournalFiles,
     CENTRAL_STORAGE_DECLARATIONS.appSettingsFiles,
   ]),
 });

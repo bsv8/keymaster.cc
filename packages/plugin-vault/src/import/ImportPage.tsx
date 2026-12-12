@@ -267,7 +267,7 @@ export function ImportPage({ embedded = false }: { embedded?: boolean }) {
             })}
           />
         ) : null}
-        <Button onClick={parse} loading={busy} disabled={!canParse}>
+        <Button onClick={parse} loading={busy} loadingLabel={t("common.status.loading")} disabled={!canParse}>
           {t("vault.import.page.action.parse", { defaultValue: "解析" })}
         </Button>
         {state.error ? <p className="import-page__error">{state.error}</p> : null}
@@ -292,7 +292,7 @@ export function ImportPage({ embedded = false }: { embedded?: boolean }) {
             onChange={(e) => dispatch({ type: "set-label", label: e.currentTarget.value })}
             placeholder={t("vault.import.page.placeholder.label", { defaultValue: "例如 主钱包 / 冷钱包" })}
           />
-          <Button onClick={save} loading={busy} disabled={!state.result}>
+          <Button onClick={save} loading={busy} loadingLabel={t("common.status.loading")} disabled={!state.result}>
             {t("vault.import.page.action.save", { defaultValue: "保存到 Vault" })}
           </Button>
         </section>

@@ -11,4 +11,5 @@ export const BACKGROUND_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability
 export const P2PKH_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<P2pkhCoordinatorControl>>({ kind: "local", id: "p2pkh.coordinator-client-binding", version: "1" });
 export const WOC_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<WocCoordinatorControl>>({ kind: "local", id: "woc.coordinator-client-binding", version: "1" });
 export const MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<MsFileCoordinatorControl>>({ kind: "local", id: "msfile.coordinator-client-binding", version: "1" });
+export const BITFS_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<MsFileCoordinatorControl>>({ kind: "local", id: "bitfs.coordinator-client-binding", version: "1" });
 export const SAT_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<SatCoordinatorControl>>({ kind: "local", id: "sat-subscription.coordinator-client-binding", version: "1" });

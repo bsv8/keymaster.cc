@@ -99,7 +99,7 @@ export function VaultChangePasswordModal({
           <Button variant="ghost" onClick={close} disabled={busy}>
             {t("common.action.cancel", { defaultValue: "取消" })}
           </Button>
-          <Button onClick={submit} loading={busy} disabled={!canSubmit}>
+          <Button onClick={submit} loading={busy} loadingLabel={t("common.status.loading")} disabled={!canSubmit}>
             {t("vault.changePassword.submit", { defaultValue: "确认修改" })}
           </Button>
         </>

@@ -76,7 +76,7 @@ function Transfer({service, recipientAddress, recipientPublicKeyHex, initialAmou
         : t("p2pkh.transfer.form.availableBalanceUnknown", {defaultValue: "可用余额未知（{{network}}）", network: context.identity?.bsvNetwork === "test" ? "测试网 / testnet" : "主网 / mainnet"})}</p>
       <p>{t("p2pkh.transfer.directHint", {defaultValue: "请核对收款地址和金额。确认后按当前钱包费率直接签名并提交，全部发送会扣除矿工费。"})}</p>
       {error ? <p className="p2pkh-transfer-widget__error" role="alert">{error}</p> : null}
-      <Button loading={busy} disabled={busy || !context.identity || !recipientAddress} onClick={() => void submit()}>{t("p2pkh.transfer.confirmSubmit", {defaultValue: "确认并提交交易"})}</Button>
+      <Button loading={busy} loadingLabel={t("common.status.loading")} disabled={busy || !context.identity || !recipientAddress} onClick={() => void submit()}>{t("p2pkh.transfer.confirmSubmit", {defaultValue: "确认并提交交易"})}</Button>
     </section>}
   </div>;
 }

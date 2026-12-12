@@ -344,7 +344,6 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     this.cachedSettings = row
       ? canonicalSettingsRow(row)
       : { settings: null, ...MSFILE_READ_CONCURRENCY_RECOMMENDED };
-    this.cachedSellerSettings = withRequiredArbitrators(row?.sellerSettings ?? MSFILE_SELLER_SETTINGS_DEFAULT, this.arbitrationServices);
     // 配置读取也是状态同步：新建的 Coordinator runtime 可能没有经历
     // 首次 refresh 的 topic 发布，读取到的权威快照必须立即广播给页面
     // 代理，否则页面会长期停留在旧的 unconfigured baseline。
@@ -411,6 +410,21 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       updatedAt,
     };
     this.emit();
+  }
+
+  describeBitfsSettings(): import("@keymaster/contracts").BitfsSettingsSnapshot {
+    return {
+      sellerSettings: cloneSellerSettings(this.cachedSellerSettings),
+      sellerRuntimeStatus: this.sellerStatus,
+      arbitrationServices: this.arbitrationServices.map(service => ({ ...service })),
+    };
+  }
+
+  async loadSellerSettings(): Promise<MsFileSellerSettings> {
+    const repository = await this.repository;
+    const settings = await repository.getSellerSettings?.();
+    if (settings) this.cachedSellerSettings = withRequiredArbitrators(settings, this.arbitrationServices);
+    return cloneSellerSettings(this.cachedSellerSettings);
   }
 
   async updateSellerSettings(input: MsFileSellerSettings): Promise<void> {

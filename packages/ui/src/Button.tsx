@@ -13,6 +13,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   iconLeft?: ReactNode;
   iconRight?: ReactNode;
   loading?: boolean;
+  loadingLabel?: ReactNode;
 }
 
 export function Button({
@@ -23,6 +24,7 @@ export function Button({
   iconLeft,
   iconRight,
   loading,
+  loadingLabel = "Loading…",
   disabled,
   children,
   ...rest
@@ -35,7 +37,7 @@ export function Button({
       className={`ui-button ui-button--${variant} ui-button--${size} ${className}`}
     >
       {iconLeft ? <span className="ui-button__icon">{iconLeft}</span> : null}
-      <span>{loading ? "Loading…" : children}</span>
+      <span>{loading ? loadingLabel : children}</span>
       {iconRight ? <span className="ui-button__icon">{iconRight}</span> : null}
     </button>
   );

@@ -77,7 +77,7 @@ export function VaultResetWalletModal({ open, vault, onClose }: VaultResetWallet
           <Button variant="ghost" onClick={close} disabled={busy}>
             {t("common.action.cancel", { defaultValue: "取消" })}
           </Button>
-          <Button variant="danger" onClick={() => void submit()} loading={busy} disabled={!canSubmit}>
+          <Button variant="danger" onClick={() => void submit()} loading={busy} loadingLabel={t("common.status.loading")} disabled={!canSubmit}>
             {t("vault.resetWallet.submit", { defaultValue: "永久删除本地钱包数据" })}
           </Button>
         </>

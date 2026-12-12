@@ -59,7 +59,7 @@ function MyInfoModal({ open, onClose, identity }: { open: boolean; onClose: () =
             <QRCodeSVG value={JSON.stringify({bsvNetwork: network, publicKeyHex})} size={196} level="M" includeMargin />
           </div>
           <IdentityRow label={t("p2pkh.identity.info.publicKey", { defaultValue: "公钥" })} value={publicKeyHex} shortValue={formatShortPublicKey(publicKeyHex)} />
-          <IdentityRow label="网络" value={network} />
+          <IdentityRow label={t("p2pkh.identity.network")} value={network} />
           {address ? <IdentityRow label={t("p2pkh.identity.info.address", { defaultValue: "地址" })} value={address} /> : null}
 
         </div>

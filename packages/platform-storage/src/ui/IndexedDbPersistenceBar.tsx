@@ -85,7 +85,7 @@ export function IndexedDbPersistenceBar() {
               defaultValue: "浏览器尚未授予 IndexedDB 永久存储权限，存储空间紧张时本地数据可能被清理。"
             })}
       </span>
-      <Button size="sm" onClick={() => { void authorize(); }} loading={requesting}>
+      <Button size="sm" onClick={() => { void authorize(); }} loading={requesting} loadingLabel={t("common.status.loading")}>
         {t("shell.persistence.authorize", { defaultValue: "授权永久存储" })}
       </Button>
     </aside>

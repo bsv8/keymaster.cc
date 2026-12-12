@@ -1,3 +1,4 @@
+import { startupText } from "../i18n/startup.js";
 import { COORDINATOR_AUTHORITY_LOCK_NAME } from "./coordinatorAuthorityLock.js";
 import { isReleaseId, pageReleaseId, readCoordinatorRelease, RELEASE_CHANNEL } from "./release.js";
 
@@ -87,7 +88,7 @@ export function observeCoordinatorRelease(): void {
     if (!latest || latest.releaseId === releaseId || document.getElementById("keymaster-dev-release")) return;
     const button = document.createElement("button");
     button.id = "keymaster-dev-release";
-    button.textContent = "Worker 有更新，刷新钱包";
+    button.textContent = startupText("devUpdate");
     button.addEventListener("click", () => window.location.reload());
     document.body.prepend(button);
   });

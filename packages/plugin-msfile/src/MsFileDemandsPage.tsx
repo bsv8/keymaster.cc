@@ -2,22 +2,22 @@ import { useEffect, useState } from "react";
 import { useOptionalPluginCapability } from "webloom-framework/react";
 import { AppLink, usePluginI18n, useResourceViewSelector } from "@keymaster/runtime";
 import { sameWalletSession, type MsFileDemandMonitorSnapshot, type VaultLifecycleSnapshot, type VaultStatus } from "@keymaster/contracts";
-import { MSFILE_BUCKET_SERVICE_CAPABILITY, type MsFileBucketService } from "./msfileBucketService.js";
+import { BITFS_MANAGEMENT_CAPABILITY, type BitfsManagementService } from "./bitfs/managementService.js";
 import { useMsFileResources } from "./MsFileResourceContext.js";
 
 export function MsFileDemandsPage() {
   const reader = useMsFileResources();
-  const service = useOptionalPluginCapability(MSFILE_BUCKET_SERVICE_CAPABILITY);
+  const service = useOptionalPluginCapability(BITFS_MANAGEMENT_CAPABILITY);
   const { t } = usePluginI18n();
-  const vault = useResourceViewSelector<VaultStatus, VaultStatus>(reader, "msfile.ui.vault-status", [], value => value.data ?? "locked");
-  const lifecycle = useResourceViewSelector<VaultLifecycleSnapshot, VaultLifecycleSnapshot>(reader, "msfile.home.lifecycle", [],
+  const vault = useResourceViewSelector<VaultStatus, VaultStatus>(reader, "bitfs.ui.vault-status", [], value => value.data ?? "locked");
+  const lifecycle = useResourceViewSelector<VaultLifecycleSnapshot, VaultLifecycleSnapshot>(reader, "bitfs.lifecycle", [],
     value => value.data ?? { status: "booting", sessionEpoch: "boot", runGeneration: "boot", vaultLifecycleRevision: 0 }, sameWalletSession);
   if (!service || vault !== "unlocked" || !lifecycle.activePublicKeyHex) return <p>{t("msfile.demands.locked")}</p>;
   return <DemandRecords key={JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration])} service={service} />;
 }
 
-function DemandRecords({ service }: { service: MsFileBucketService }) {
-  const { t } = usePluginI18n();
+function DemandRecords({ service }: { service: BitfsManagementService }) {
+  const { t, language } = usePluginI18n();
   const [snapshot, setSnapshot] = useState<MsFileDemandMonitorSnapshot>();
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now());
@@ -35,11 +35,11 @@ function DemandRecords({ service }: { service: MsFileBucketService }) {
     void poll();
     return () => { alive = false; clearTimeout(timer); };
   }, [service, t]);
-  const time = (value: number | null) => value === null ? "—" : new Date(value).toLocaleTimeString();
+  const time = (value: number | null) => value === null ? "—" : new Date(value).toLocaleTimeString(language());
   const status = (value: string) => t(`msfile.demands.state.${value}`, { defaultValue: value });
   const shorten = (value: string) => `${value.slice(0, 12)}…${value.slice(-6)}`;
   return <section className="msfile-purchases msfile-demands">
-    <header className="msfile-purchases__toolbar"><h2>{t("msfile.demands.title")}</h2><AppLink to="/settings/local-files">{t("msfile.demands.sellerSettings")}</AppLink></header>
+    <header className="msfile-purchases__toolbar"><h2>{t("msfile.demands.title")}</h2><AppLink to="/settings/bitfs">{t("msfile.demands.sellerSettings")}</AppLink></header>
     <p className="msfile-demands__summary">{t("msfile.demands.memory")} · {t("msfile.demands.lastReceived")}: {time(snapshot?.lastReceivedAtMs ?? null)}</p>
     <p>{t("msfile.demands.subscription")}: {snapshot ? status(snapshot.network.subscriptionPhase) : "—"} <code>{snapshot?.network.channel}</code></p>
     {error || snapshot?.network.error ? <p role="alert">{error || snapshot?.network.error}</p> : null}

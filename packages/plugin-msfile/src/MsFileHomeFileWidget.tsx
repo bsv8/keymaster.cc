@@ -1,3 +1,4 @@
+import { BITFS_WINDOW_CAPABILITY, type BitfsWindowService } from "./bitfs/windowService.js";
 import { MsFilePurchasePanel } from "./MsFilePurchasePanel.js";
 import { sameWalletSession, traceDev } from "@keymaster/contracts";
 import { useMsFileResources } from "./MsFileResourceContext.js";
@@ -14,7 +15,7 @@ import type {
   MsFileGlobalPriceSettings,
   MsFileBitfsDemandSnapshot,
   MsFileReadResult,
-  MsFileService,
+  MsFileFileService,
   MsFileServiceStatus,
   MsFileSettingsSnapshot,
   MsFileStatQuotedEntry,
@@ -361,9 +362,13 @@ function messageForPreviewReason(
   return undefined;
 }
 
-export function MsFileHomeFileWidget({ initialSeedHash = "" }: { initialSeedHash?: string } = {}) {
+export function BitfsBuyPage() {
+  const trade = useOptionalPluginCapability(BITFS_WINDOW_CAPABILITY);
+  return trade ? <MsFileHomeFileWidget trade={trade} /> : null;
+}
+
+export function MsFileHomeFileWidget({ initialSeedHash = "", trade }: { initialSeedHash?: string; trade?: BitfsWindowService } = {}) {
   const { t } = usePluginI18n();
-  const reader = useMsFileResources();
   const service = useOptionalPluginCapability(MSFILE_SERVICE_CAPABILITY);
   if (!service) {
     return (
@@ -375,19 +380,19 @@ export function MsFileHomeFileWidget({ initialSeedHash = "" }: { initialSeedHash
       </section>
     );
   }
-  return <MsFileHomeFileWidgetContent service={service} initialSeedHash={initialSeedHash} />;
+  return <MsFileHomeFileWidgetContent service={service} initialSeedHash={initialSeedHash} trade={trade} />;
 }
 
-function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: MsFileService; initialSeedHash: string }) {
+function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { service: MsFileFileService; initialSeedHash: string; trade?: BitfsWindowService }) {
   const { t } = usePluginI18n();
   const reader = useMsFileResources();
-  const vault = useResourceViewSelector<import("@keymaster/contracts").VaultStatus, import("@keymaster/contracts").VaultStatus>(reader, "msfile.ui.vault-status", [], snapshot => snapshot.data ?? "locked");
+  const vault = useResourceViewSelector<import("@keymaster/contracts").VaultStatus, import("@keymaster/contracts").VaultStatus>(reader, trade ? "bitfs.ui.vault-status" : "msfile.ui.vault-status", [], snapshot => snapshot.data ?? "locked");
   const widgetInstanceId = useId();
 
   // 状态和配置通过 Resource Store 感知，避免组件直接订阅 service / walletState。
   const statusResource = useResourceViewSelector<HomeStatusResource, HomeStatusResource>(
     reader,
-    HOME_STATUS_RESOURCE_ID,
+    trade ? "bitfs.status" : HOME_STATUS_RESOURCE_ID,
     [],
     (snapshot) => snapshot.data ?? {
       status: service.status(),
@@ -405,7 +410,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
   );
   const lifecycle = useResourceViewSelector<HomeLifecycleResource, HomeLifecycleResource>(
     reader,
-    HOME_LIFECYCLE_RESOURCE_ID,
+    trade ? "bitfs.lifecycle" : HOME_LIFECYCLE_RESOURCE_ID,
     [],
     (snapshot) => snapshot.data ?? { status: "booting", sessionEpoch: "boot", runGeneration: "boot", vaultLifecycleRevision: 0 },
     (a, b) => sameWalletSession(a, b),
@@ -748,7 +753,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
   }, [isCurrent, readFile, t]);
 
   const startBitfsDemand = useCallback((task: FetchTask, existing?: MsFileBitfsDemandSnapshot, resume = false) => {
-    const publishDemand = resume ? service.resumeBitfsDownload : service.publishBitfsDemand;
+    const publishDemand = resume ? trade?.resumeBitfsDownload : trade?.publishBitfsDemand;
     if (!publishDemand) return;
     const applySnapshot = (snapshot: MsFileBitfsDemandSnapshot): boolean => {
       if (snapshot.completedPurchase) {
@@ -783,12 +788,12 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
         if (!isCurrent(task) || (Date.now() >= expiresAtMs && !keepPollingAfterDemandExpires)) {
           if (task.bitfsDemandPollTimer !== undefined) clearInterval(task.bitfsDemandPollTimer);
           task.bitfsDemandPollTimer = undefined;
-          if (isCurrent(task)) setState(previous => ({ ...previous, notice: "等报价的时间已到，本次下载已结束。" }));
+          if (isCurrent(task)) setState(previous => ({ ...previous, notice: t("msfile.purchase.quoteTimedOut") }));
           return;
         }
-        if (task.bitfsDemandPollBusy || !service.getBitfsDemand) return;
+        if (task.bitfsDemandPollBusy || !trade?.getBitfsDemand) return;
         task.bitfsDemandPollBusy = true;
-        void service.getBitfsDemand(task.hash)
+        void trade?.getBitfsDemand(task.hash)
           .then((nextSnapshot) => {
             if (isCurrent(task)) {
               keepPollingAfterDemandExpires = nextSnapshot.downloadReadOnly || nextSnapshot.interrupted || !!nextSnapshot.existingPurchaseSessionId || isBitfsPurchaseActive(nextSnapshot.purchase);
@@ -807,13 +812,13 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
     }
     const publish = async (): Promise<void> => {
       try {
-        const initial = await publishDemand.call(service, task.hash);
+        const initial = await publishDemand(task.hash);
         displayAndPoll(initial);
       } catch (cause) {
         if (!isCurrent(task)) return;
         // 网络 Publish 超时可能表示“结果未知”。读回 Worker 已在发送前保存的
         // message_id；若它仍有效，继续收集回答而不生成第二条公开需求。
-        const prepared = await service.getBitfsDemand?.(task.hash).catch(() => undefined);
+        const prepared = await trade?.getBitfsDemand?.(task.hash).catch(() => undefined);
         if (!isCurrent(task)) return;
         if (prepared?.requestMessageId) {
           displayAndPoll(prepared);
@@ -824,21 +829,21 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
       }
     };
     void publish();
-  }, [beginSelected, isCurrent, makeError, service, settingsSnapshot, t]);
+  }, [beginSelected, isCurrent, makeError, settingsSnapshot, t, trade]);
 
   const startBitfsPurchase = useCallback(async (sessionId: string) => {
     const task = taskRef.current;
-    if (!service.startBitfsPurchase || !task || !isCurrent(task)) return;
+    if (!trade?.startBitfsPurchase || !task || !isCurrent(task)) return;
     setState(previous => ({ ...previous, bitfsPurchaseError: undefined }));
     try {
-      const snapshot = await service.startBitfsPurchase(task.hash, sessionId, forcedPriceLimit ?? undefined);
+      const snapshot = await trade?.startBitfsPurchase(task.hash, sessionId, forcedPriceLimit ?? undefined);
       if (isCurrent(task)) setState(previous => previous.bitfsPurchaseCompleted ? previous
         : { ...previous, bitfsDemand: snapshot, bitfsDemandError: undefined });
     } catch (cause) {
       const error = makeError(cause);
       if (isCurrent(task)) setState(previous => ({ ...previous, bitfsPurchaseError: error }));
     }
-  }, [isCurrent, makeError, service, forcedPriceLimit]);
+  }, [forcedPriceLimit, isCurrent, makeError, trade]);
 
   const submitQuery = useCallback(async () => {
     // 无论新输入是否合法，先取消并释放旧文件，保证“新查询覆盖旧查询”。
@@ -878,7 +883,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
     try {
       const [result, existing] = await Promise.all([
         service.stat({ seedHashHex: hash, signal: task.controller.signal }),
-        service.getBitfsDemand?.(hash),
+        trade?.getBitfsDemand?.(hash),
       ]);
       if (!isCurrent(task)) return;
       const sources = existing?.completedPurchase
@@ -893,14 +898,14 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
         startBitfsDemand(task, existing);
         return;
       }
-      if (localAbsent) startBitfsDemand(task);
+      if (localAbsent && trade) startBitfsDemand(task);
       const candidates = views.map(candidateOf).filter((candidate): candidate is FileSelection => Boolean(candidate));
       if (candidates.length === 0) {
         setState({
           phase: "supplier-selection",
           hash,
           stats: views,
-          notice: localAbsent
+          notice: localAbsent && trade
             ? t("msfile.home.bitfs.waiting", { defaultValue: "本地没有该文件，已发布 BitFS 需求；正在等待卖家报价。" })
             : t("msfile.home.noCandidate", { defaultValue: "当前没有供应商可以提供这个文件。" }),
         });
@@ -927,7 +932,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
         failTask(task, cause);
       }
     }
-  }, [abandonTask, beginSelected, configurationState, failTask, isCurrent, makeError, seedHashDraft, service, settingsSnapshot, startBitfsDemand, t]);
+  }, [abandonTask, beginSelected, configurationState, failTask, isCurrent, makeError, seedHashDraft, service, settingsSnapshot, startBitfsDemand, t, trade]);
 
   const selectSupplier = useCallback((sourceId: string) => {
     const task = taskRef.current;
@@ -999,12 +1004,12 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
   const cancel = useCallback(() => {
     const task = taskRef.current;
     const hash = task?.hash ?? state.hash;
-    if (task && service.cancelBitfsDemand) {
-      void service.cancelBitfsDemand(task.hash).catch(() => undefined);
+    if (task && trade?.cancelBitfsDemand) {
+      void trade?.cancelBitfsDemand(task.hash).catch(() => undefined);
     }
     abandonTask();
     setState({ phase: "cancelled", hash, stats: [] });
-  }, [abandonTask, service, state.hash]);
+  }, [abandonTask, state.hash, trade]);
 
   const hasEnabledSupplier = settingsSnapshot?.suppliers.some((supplier) => supplier.enabled) ?? false;
   const busy = isBusyPhase(state.phase);
@@ -1023,8 +1028,8 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
     <section className="msfile-home-file" aria-labelledby="msfile-home-file-title">
       <header className="msfile-home-file__header">
         <div>
-          <h3 id="msfile-home-file-title">{t("msfile.home.title", { defaultValue: "获取文件" })}</h3>
-          <p>{t("msfile.home.description", { defaultValue: "查询文件，比较卖家，核对本次费用后获取内容。" })}</p>
+          <h3 id="msfile-home-file-title">{trade ? t("bitfs.buy.title", { defaultValue: "Buy a file" }) : t("msfile.home.title", { defaultValue: "获取文件" })}</h3>
+          <p>{trade ? t("bitfs.buy.description", { defaultValue: "Find sellers by Seed hash and compare signed quotes." }) : t("msfile.home.description", { defaultValue: "Read a file from the wallet or a configured supplier." })}</p>
         </div>
         {hasTaskResult ? <Button variant="ghost" size="sm" onClick={cancel}>{t("msfile.home.cancel", { defaultValue: "取消" })}</Button> : null}
       </header>
@@ -1061,7 +1066,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
           {settingsError || statusResource.error ? (
             <p>{(settingsError ?? statusResource.error)!.message} · <code>{(settingsError ?? statusResource.error)!.code}</code></p>
           ) : null}
-          <AppLink to="/settings/local-files">{t("msfile.home.settings", { defaultValue: "打开本地文件设置" })}</AppLink>
+          <AppLink to="/settings/msfile">{t("msfile.home.settings", { defaultValue: "打开本地文件设置" })}</AppLink>
         </div>
       ) : null}
       {configurationState === "unconfigured" ? (
@@ -1069,8 +1074,8 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
           <p>{hasEnabledSupplier
             ? t("msfile.home.config.priceMissing", { defaultValue: "请先保存全局 Seed/Block 金额上限。" })
             : t("msfile.home.config.supplierMissing", { defaultValue: "请先启用至少一个供应商。" })}</p>
-          <p>{t("msfile.home.config.bitfsIndependent", { defaultValue: "BitFS 需求广播不依赖普通 MSFile 供应商；本地缺失时仍可收集 BitFS 报价。" })}</p>
-          <AppLink to="/settings/local-files">{t("msfile.home.settings", { defaultValue: "打开本地文件设置" })}</AppLink>
+          {trade && <p>{t("msfile.home.config.bitfsIndependent", { defaultValue: "BitFS 需求广播不依赖普通 MSFile 供应商；本地缺失时仍可收集 BitFS 报价。" })}</p>}
+          <AppLink to="/settings/msfile">{t("msfile.home.settings", { defaultValue: "打开本地文件设置" })}</AppLink>
         </div>
       ) : null}
 
@@ -1080,39 +1085,38 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
         </p>
       ) : null}
       {state.bitfsPurchaseCompleted ? <p className="msfile-home-file__notice" role="status">{t("msfile.home.bitfs.purchaseCompleted")}</p> : null}
-      {state.notice ? <p className="msfile-home-file__notice" role="status">{state.bitfsDemand?.existingPurchaseSessionId || state.bitfsDemand?.purchase ? "已建立购买任务，执行与资金状态见下方进度。" : state.bitfsDemand?.quotes.length ? "已收到卖家报价，请查看报价并选择购买。" : state.notice}</p> : null}
+      {state.notice ? <p className="msfile-home-file__notice" role="status">{state.bitfsDemand?.existingPurchaseSessionId || state.bitfsDemand?.purchase ? t("msfile.purchase.taskCreated") : state.bitfsDemand?.quotes.length ? t("msfile.purchase.quotesReceived") : state.notice}</p> : null}
 
       {state.bitfsDemand || fileSummary ? (
-        <section className="msfile-file-summary" aria-label="文件摘要">
-          <header className="msfile-section-heading"><div><span className="msfile-file-summary__eyebrow">文件</span><h3>{summaryQuote?.recommendedFilename ?? fileSummary?.filename ?? "正在查询文件"}</h3></div><AppLink to="/msfile/purchases">购买历史</AppLink></header>
-          <dl><div><dt>大小</dt><dd>{summaryQuote ? formatBytes(BigInt(summaryQuote.fileSizeBytes)) : fileSummary ? formatBytes(fileSummary.fileSizeBytes) : "待确认"}</dd></div><div><dt>文件块数</dt><dd>{summaryQuote ? String((BigInt(summaryQuote.fileSizeBytes) + 262143n) / 262144n) : fileSummary ? String((fileSummary.fileSizeBytes + 262143n) / 262144n) : "待确认"}</dd></div><div><dt>本地状态</dt><dd>{localResult?.status === "available" ? "完整文件可用" : !localResult ? "尚未查询" : localResult.status === "discovering" ? "查询中" : "尚未发现完整文件"}</dd></div></dl>
-          <details><summary>文件标识</summary><code>{state.hash}</code></details>
+        <section className="msfile-file-summary" aria-label={t("msfile.purchase.summary")}>
+          <header className="msfile-section-heading"><div><span className="msfile-file-summary__eyebrow">{t("msfile.purchase.file")}</span><h3>{summaryQuote?.recommendedFilename ?? fileSummary?.filename ?? t("msfile.purchase.searching")}</h3></div><AppLink to="/bitfs/purchases">{t("msfile.purchase.history")}</AppLink></header>
+          <dl><div><dt>{t("msfile.purchase.size")}</dt><dd>{summaryQuote ? formatBytes(BigInt(summaryQuote.fileSizeBytes)) : fileSummary ? formatBytes(fileSummary.fileSizeBytes) : t("msfile.purchase.unknown")}</dd></div><div><dt>{t("msfile.purchase.blocks")}</dt><dd>{summaryQuote ? String((BigInt(summaryQuote.fileSizeBytes) + 262143n) / 262144n) : fileSummary ? String((fileSummary.fileSizeBytes + 262143n) / 262144n) : t("msfile.purchase.unknown")}</dd></div><div><dt>{t("msfile.purchase.localStatus")}</dt><dd>{localResult?.status === "available" ? t("msfile.purchase.available") : !localResult ? t("msfile.purchase.notChecked") : localResult.status === "discovering" ? t("msfile.purchase.checking") : t("msfile.purchase.noCompleteFile")}</dd></div></dl>
+          <details><summary>{t("msfile.purchase.identifier")}</summary><code>{state.hash}</code></details>
         </section>
       ) : null}
       {state.bitfsDemandError ? <p role="status" className="msfile-home-file__error">{state.bitfsDemandError}</p> : null}
       {state.bitfsDemand?.downloadReadOnly ? <p className="msfile-home-file__notice">
-        此文件由另一个标签页下载。当前只显示进度。
-      </p> : null}
+        {t("msfile.purchase.otherTab")}      </p> : null}
       {state.bitfsDemand?.interrupted ? <div className="msfile-home-file__notice">
-        <p>此次下载已停止，已保存下载进度。</p>
-        {service.resumeBitfsDownload ? <button type="button" onClick={() => {
+        <p>{t("msfile.purchase.stopped")}</p>
+        {trade?.resumeBitfsDownload ? <button type="button" onClick={() => {
           const task = taskRef.current;
           if (task && isCurrent(task)) startBitfsDemand(task, undefined, true);
-        }}>继续下载</button> : null}
+        }}>{t("msfile.purchase.continue")}</button> : null}
       </div> : null}
       {state.bitfsDemand && !state.bitfsDemand.downloadReadOnly && !state.bitfsDemand.interrupted && priceRange && forcedPriceLimit !== null ? (
-        <section className="msfile-price-filter" aria-label="卖家价格筛选">
-          <label htmlFor="msfile-home-bitfs-price-limit">完整 Block 最高价 <strong>{forcedPriceLimit} sats</strong></label>
-          <input id="msfile-home-bitfs-price-limit" aria-label="本文件完整 Block 最高价" type="range" min={0} max={1000} step={1}
+        <section className="msfile-price-filter" aria-label={t("msfile.purchase.priceFilter")}>
+          <label htmlFor="msfile-home-bitfs-price-limit">{t("msfile.purchase.priceLimit")} <strong>{forcedPriceLimit} sats</strong></label>
+          <input id="msfile-home-bitfs-price-limit" aria-label={t("msfile.purchase.filePriceLimit")} type="range" min={0} max={1000} step={1}
             value={bitfsSliderTickForPrice(priceRange, BigInt(forcedPriceLimit))}
             onChange={event => setForcedPriceDraft({ seedHashHex: state.hash, value: bitfsPriceAtSliderTick(priceRange, Number(event.target.value)).toString(), dirty: true })} />
-          <span>{priceRange.min.toString()}–{priceRange.max.toString()} sats / 完整块</span>
-          <p>单价筛选条件，实际按卖家报价结算；报价变化不会自动提高已选上限。</p>
+          <span>{priceRange.min.toString()}–{priceRange.max.toString()} {t("msfile.purchase.priceUnit")}</span>
+          <p>{t("msfile.purchase.priceHint")}</p>
         </section>
       ) : null}
-      {state.bitfsPurchaseError ? <p className="msfile-home-file__error" role="alert">{state.bitfsPurchaseError.message} <span className="msfile-home-file__diagnostic">诊断代码：<code>{state.bitfsPurchaseError.code}</code></span></p> : null}
-      {state.bitfsDemand ? <MsFilePurchasePanel key={JSON.stringify([state.hash, lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.activePublicKeyHex])}
-        service={service} demand={state.bitfsDemand} maximumPrice={forcedPriceLimit} onPurchase={startBitfsPurchase} /> : null}
+      {state.bitfsPurchaseError ? <p className="msfile-home-file__error" role="alert">{state.bitfsPurchaseError.message} <span className="msfile-home-file__diagnostic">{t("msfile.home.diagnostic")}: <code>{state.bitfsPurchaseError.code}</code></span></p> : null}
+      {trade && state.bitfsDemand ? <MsFilePurchasePanel key={JSON.stringify([state.hash, lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.activePublicKeyHex])}
+        service={trade} demand={state.bitfsDemand} maximumPrice={forcedPriceLimit} onPurchase={startBitfsPurchase} /> : null}
 
       {state.stats.length > 0 ? (
         <details className="msfile-home-file__suppliers" open={state.phase === "supplier-selection" && candidateCount > 1}>
@@ -1121,7 +1125,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
             {state.stats.map((view) => (
               <li key={view.entry.sourceId} className={view.selection ? "is-candidate" : ""}>
                 <div className="msfile-home-file__supplier-head">
-                  <strong>{view.supplierName}</strong>
+                  <strong>{view.entry.sourceKind === "local-bitfs" ? t("msfile.purchase.localFile") : view.supplierName}</strong>
                   <code title={view.entry.sourceId}>{view.entry.sourceKind === "local-bitfs" ? "local" : shortHex(view.entry.supplierPublicKeyHex)}</code>
                   <span className={`msfile-home-file__status msfile-home-file__status--${view.entry.status}`}>
                     {view.entry.status === "available" ? t("msfile.home.status.available", { defaultValue: "可获取" })
@@ -1167,7 +1171,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash }: { service: Ms
       {state.selected ? (
         <section className="msfile-home-file__selected" aria-label={t("msfile.home.selectedFile", { defaultValue: "已选择文件" })}>
           <div className="msfile-home-file__selected-head">
-            <strong>预览与保存</strong>
+            <strong>{t("msfile.purchase.preview")}</strong>
             <span>{state.selected.filename} · {state.selected.supplierName}</span>
           </div>
           {(state.selected.previewDecision.kind === "audio" || state.selected.previewDecision.kind === "video") &&

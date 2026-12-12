@@ -157,7 +157,7 @@ export function CurrentKeySettingsPage() {
               <Button variant="ghost" onClick={() => setRenaming(false)} disabled={renamingBusy}>
                 {t("common.action.cancel", { defaultValue: "取消" })}
               </Button>
-              <Button onClick={() => void submitRename()} loading={renamingBusy} disabled={!(label ?? "").trim()}>
+              <Button onClick={() => void submitRename()} loading={renamingBusy} loadingLabel={t("common.status.loading")} disabled={!(label ?? "").trim()}>
                 {t("vault.settings.rename.submit", { defaultValue: "保存" })}
               </Button>
             </>

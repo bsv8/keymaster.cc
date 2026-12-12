@@ -120,7 +120,8 @@ export function createStorageBindingAuthority(
           type: "owner.file-put",
           binding: requestBinding(owner),
           path,
-          bytes,
+          // RPC transfers its buffer. Keep the caller's bytes available after the write.
+          bytes: bytes.slice(),
           ...(writeInput.ifRevision === undefined ? {} : { ifRevision: writeInput.ifRevision }),
           ...(writeInput.ifNoneMatch === undefined ? {} : { ifNoneMatch: true }),
           ...(writeInput.contentType === undefined ? {} : { contentType: writeInput.contentType }),
@@ -146,7 +147,7 @@ export function createStorageBindingAuthority(
             : {
               type: "put" as const,
               path: operation.path,
-              bytes: operation.bytes,
+              bytes: operation.bytes.slice(),
               ...(operation.contentType === undefined ? {} : { contentType: operation.contentType }),
             }),
           conditions: (batchInput.conditions ?? []).map((condition) => ({

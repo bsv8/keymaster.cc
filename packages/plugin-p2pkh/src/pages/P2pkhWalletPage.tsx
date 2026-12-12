@@ -278,14 +278,14 @@ function P2pkhWalletPageInner({
         {actionError ? <p role="alert">{actionError}</p> : null}
       </section>
       {view === "transactions" ? <>
-        <DataTable columns={txColumns} rows={visibleTxRows} rowKey={(row) => row.id} />
+        <DataTable empty={t("common.status.empty")} columns={txColumns} rows={visibleTxRows} rowKey={(row) => row.id} />
         <div className="p2pkh-wallet__pagination" aria-label={t("p2pkh.wallet.pagination", { defaultValue: "Transaction pages" })}>
           <Button variant="ghost" disabled={page <= 1} onClick={() => setCurrentPage(page - 1)}>{t("p2pkh.action.previousPage", { defaultValue: "Previous" })}</Button>
           <span>{t("p2pkh.wallet.page", { defaultValue: "Page {{page}}", page })}</span>
           <Button variant="ghost" disabled={!(txRows.length > page * TRANSACTION_PAGE_SIZE || hasMoreHistory) || loadingMore !== null} onClick={() => { if (txRows.length > page * TRANSACTION_PAGE_SIZE) setCurrentPage(page + 1); else void loadMoreHistory().then((loaded) => { if (loaded) setCurrentPage(page + 1); }); }}>{loadingMore === "history" ? t("p2pkh.action.loadingMore", { defaultValue: "Loading…" }) : t("p2pkh.action.nextPage", { defaultValue: "Next" })}</Button>
         </div>
       </> : <>
-        <DataTable columns={localTxColumns} rows={visibleLocalTxRows} rowKey={(row) => row.id} />
+        <DataTable empty={t("common.status.empty")} columns={localTxColumns} rows={visibleLocalTxRows} rowKey={(row) => row.id} />
         <div className="p2pkh-wallet__pagination" aria-label={t("p2pkh.wallet.pagination", { defaultValue: "Transaction pages" })}>
           <Button variant="ghost" disabled={page <= 1} onClick={() => setCurrentPage(page - 1)}>{t("p2pkh.action.previousPage", { defaultValue: "Previous" })}</Button>
           <span>{t("p2pkh.wallet.page", { defaultValue: "Page {{page}}", page })}</span>
