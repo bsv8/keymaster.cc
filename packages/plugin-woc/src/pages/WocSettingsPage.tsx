@@ -5,11 +5,11 @@ import { useWocResources } from "../WocResourceContext.js";
 // 错误信息使用英文（请求频率校验抛英文错），页面展示文案走 i18n。
 
 import { useEffect, useMemo, useState } from "react";
-import { Button, TextInput } from "@keymaster/ui";
+import { TextInput } from "@keymaster/ui";
 import { useOptionalPluginCapability } from "webloom-framework/react";
 import { usePluginI18n, usePluginLocale, useResourceViewSelector } from "@keymaster/runtime";
 import { WOC_CAPABILITY, WOC_COORDINATOR_CONTROL_CAPABILITY, type P2pkhCoordinatorControl, type WocConfig, type WocQueueSnapshot, type WocService } from "@keymaster/contracts";
-import { DEFAULT_WOC_CONFIG, validateRequestsPerSecond } from "../wocSettings.js";
+import { WOC_BASE_URL, validateRequestsPerSecond } from "../wocSettings.js";
 
 export function WocSettingsPage() {
   const { t } = usePluginI18n();
@@ -40,14 +40,14 @@ function WocSettingsPageInner({
     () => new Intl.DateTimeFormat(locale, { timeStyle: "medium" }),
     [locale]
   );
-  const [draft, setDraft] = useState<WocConfig>({ ...service.getConfig(), baseUrl: DEFAULT_WOC_CONFIG.baseUrl });
+  const [draft, setDraft] = useState<WocConfig>({ ...service.getConfig(), baseUrl: WOC_BASE_URL });
   const [error, setError] = useState<string | null>(null);
   const reader = useWocResources();
   const config = useResourceViewSelector<WocConfig, WocConfig>(reader, "woc.ui.config", [], snapshot => snapshot.data ?? service.getConfig());
   const snapshot = useResourceViewSelector<WocQueueSnapshot, WocQueueSnapshot>(reader, "woc.ui.queue", [], snapshot => snapshot.data ?? service.getQueueSnapshot());
 
   useEffect(() => {
-    setDraft({ ...config, baseUrl: DEFAULT_WOC_CONFIG.baseUrl });
+    setDraft({ ...config, baseUrl: WOC_BASE_URL });
   }, [config]);
 
   useEffect(() => {
@@ -55,7 +55,7 @@ function WocSettingsPageInner({
     void coordinator.p2pkhProviderConfigGet("woc").then((result) => {
       if (!alive || result.status !== "ok") return;
       const requestsPerSecond = typeof result.value.requestsPerSecond === "number" ? result.value.requestsPerSecond : service.getConfig().requestsPerSecond;
-      setDraft({ baseUrl: DEFAULT_WOC_CONFIG.baseUrl, requestsPerSecond });
+      setDraft({ baseUrl: WOC_BASE_URL, requestsPerSecond });
     }).catch((cause) => {
       // The owner may revoke this scoped request after navigation. A late
       // failure belongs to the unmounted page, not the global fatal boundary.
@@ -65,8 +65,8 @@ function WocSettingsPageInner({
   }, [coordinator, service]);
 
   async function apply(next: WocConfig) {
-    const previous = { ...service.getConfig(), baseUrl: DEFAULT_WOC_CONFIG.baseUrl };
-    const nextConfig = { ...next, baseUrl: DEFAULT_WOC_CONFIG.baseUrl };
+    const previous = { ...service.getConfig(), baseUrl: WOC_BASE_URL };
+    const nextConfig = { ...next, baseUrl: WOC_BASE_URL };
     setDraft(nextConfig);
     setError(null);
     const rateCheck = validateRequestsPerSecond(nextConfig.requestsPerSecond);
@@ -74,8 +74,10 @@ function WocSettingsPageInner({
       setError(rateCheck.error);
       return;
     }
+    // 仅在值实际改变时保存；点击但没有改变值不持久化。
+    if (rateCheck.value === previous.requestsPerSecond) return;
     try {
-      const result = await coordinator.p2pkhProviderConfigUpdate("woc", { endpoint: DEFAULT_WOC_CONFIG.baseUrl, requestsPerSecond: rateCheck.value });
+      const result = await coordinator.p2pkhProviderConfigUpdate("woc", { requestsPerSecond: rateCheck.value } as never);
       if (result.status !== "accepted" && result.status !== "ok") {
         setDraft(previous);
         setError("message" in result ? result.message : "Coordinator configuration update failed");
@@ -87,11 +89,7 @@ function WocSettingsPageInner({
       return;
     }
     // Coordinator 已确认持久化成功后，才更新 actor 的运行时配置。
-    service.updateConfig({ baseUrl: DEFAULT_WOC_CONFIG.baseUrl, requestsPerSecond: rateCheck.value });
-  }
-
-  function reset() {
-    void apply({ ...DEFAULT_WOC_CONFIG });
+    service.updateConfig({ baseUrl: WOC_BASE_URL, requestsPerSecond: rateCheck.value });
   }
 
   return (
@@ -99,7 +97,7 @@ function WocSettingsPageInner({
       <TextInput
         label={t("woc.field.baseUrl", { defaultValue: "WOC base URL" })}
         description={t("woc.field.baseUrlDesc", { defaultValue: "固定地址：https://api.whatsonchain.com/v1/bsv" })}
-        value={DEFAULT_WOC_CONFIG.baseUrl}
+        value={WOC_BASE_URL}
         readOnly
       />
       <TextInput
@@ -112,9 +110,6 @@ function WocSettingsPageInner({
       />
       {error ? <p className="woc-settings__error">{error}</p> : null}
       <div className="woc-settings__actions">
-        <Button variant="ghost" onClick={reset}>
-          {t("woc.action.reset", { defaultValue: "恢复缺省" })}
-        </Button>
       </div>
       <section className="woc-settings__status">
         <h4>{t("woc.status.section", { defaultValue: "队列状态" })}</h4>

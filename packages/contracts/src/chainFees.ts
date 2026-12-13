@@ -1,5 +1,6 @@
 import { defineCapability } from "webloom-framework";
 import type { BsvNetwork } from "./vault.js";
+import { getChainFeeDefaults } from "./settingsDefaults.js";
 
 /** 公共建议值与用户选择分离；刷新永远不覆盖手动模式。单位统一 sat/KB。 */
 export type ChainFeePolicy = { mode: "automatic" } | { mode: "manual"; satoshisPerKb: number };
@@ -23,7 +24,9 @@ export type ChainFeeSnapshots = Record<BsvNetwork, ChainFeeSnapshot>;
 export const CHAIN_FEE_SYNC_TASK_ID = "chain.fee-sync";
 export const CHAIN_FEE_FALLBACK_SATOSHIS_PER_KB = 100;
 export function defaultChainFeePolicies(): ChainFeePolicies {
-  return { main: { mode: "automatic" }, test: { mode: "automatic" } };
+  const main = getChainFeeDefaults("main").defaultPolicy;
+  const test = getChainFeeDefaults("test").defaultPolicy;
+  return { main: { mode: main }, test: { mode: test } };
 }
 export function parseChainFeePolicy(value: unknown): ChainFeePolicy {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("Invalid fee policy");
@@ -59,5 +62,7 @@ export const CHAIN_FEE_READER_CAPABILITY = defineCapability<ChainFeeReader>({ ki
 /** Policy writes are granted separately from the shared read-only fee snapshot. */
 export interface ChainFeePolicyWriter {
   setPolicy(policy: ChainFeePolicy): Promise<void>;
+  /** 删除当前钱包网络的费率用户设置，恢复为当前缺省值。 */
+  resetPolicy(network?: "main" | "test"): Promise<void>;
 }
 export const CHAIN_FEE_POLICY_WRITER_CAPABILITY = defineCapability<ChainFeePolicyWriter>({ kind: "local", id: "chain-fee.policy-writer", version: "1" });

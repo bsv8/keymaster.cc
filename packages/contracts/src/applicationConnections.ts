@@ -41,6 +41,7 @@ export interface ApplicationConnections {
   acceptOpener(source: Window | null): void;
   applicationOpenMode(): ApplicationOpenMode;
   setApplicationOpenMode(mode: ApplicationOpenMode): Promise<void>;
+  resetApplicationOpenMode(): Promise<void>;
   snapshot(): ApplicationConnectionsSnapshot;
   subscribe(listener: () => void): () => void;
   permissions(key: string): Promise<ProtocolMethod[]>;

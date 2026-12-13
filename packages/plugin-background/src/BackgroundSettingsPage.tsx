@@ -19,7 +19,7 @@ import { BackgroundTasksPanel } from "./BackgroundTasksPanel.js";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useOptionalPluginCapability } from "webloom-framework/react";
 import { Button, Modal, PageHeader } from "@keymaster/ui";
-import { usePluginI18n, useOptionalResourceSelector } from "@keymaster/runtime";
+import { usePluginI18n, useOptionalResourceSelector, useWalletState } from "@keymaster/runtime";
 import {
   BACKGROUND_MANAGED_SYNC_TASK_IDS,
   BACKGROUND_SERVICE_CAPABILITY,
@@ -30,6 +30,7 @@ import {
   emptyChainHeightSnapshot,
   normalizeBackgroundSyncSecondsToMs,
   type BackgroundSyncSettings,
+  type BsvNetwork,
   type ChainHeightSnapshot
 } from "@keymaster/contracts";
 
@@ -107,12 +108,13 @@ function customInputError(raw: string, t: I18nT): string | null {
 }
 
 /**
- * 读取任务当前生效的间隔：未配置时使用该任务自己的缺省
+ * 读取任务当前生效的间隔：未配置时使用该任务在指定网络的缺省
  * （区块链高度 2 分钟，其余 5 分钟），而不是统一的平台缺省。
+ * 网络必须显式传递，禁止默认。
  */
-function effectiveInterval(settings: BackgroundSyncSettings, taskId: string): number {
+function effectiveInterval(settings: BackgroundSyncSettings, network: BsvNetwork, taskId: string): number {
   const configured = settings.taskIntervals?.[taskId];
-  return typeof configured === "number" ? configured : backgroundSyncDefaultIntervalMs(taskId);
+  return typeof configured === "number" ? configured : backgroundSyncDefaultIntervalMs(network, taskId);
 }
 
 export function BackgroundSettingsPage() {
@@ -145,7 +147,11 @@ function BackgroundSettingsContent() {
 function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundService: import("@keymaster/contracts").BackgroundService }) {
   const resources = useBackgroundResources();
   const { t } = usePluginI18n();
+  const walletState = useWalletState();
   const store = resources;
+  // 缺省值按钱包网络查询：当前身份缺失时不猜测网络，显示切换中并拒绝保存。
+  const network = walletState.snapshot().activeKeyIdentity?.bsvNetwork;
+  const walletNetwork: BsvNetwork | undefined = network === "main" || network === "test" ? network : undefined;
 
   // 使用 Resource Store 读取同步管理设置（跨标签同步由 resource subscribe 处理）
   const settings = useOptionalResourceSelector<BackgroundSyncSettings, BackgroundSyncSettings>(
@@ -173,33 +179,39 @@ function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundServ
 
   // 当 resource 设置变化时（跨标签同步），更新表单值；正在保存的任务
   // 保留本地值，避免被尚未包含本次修改的旧快照覆盖。
+  // 钱包网络未知时不猜测缺省值：等待身份就绪后再填充。
   useEffect(() => {
+    if (!walletNetwork) return;
     // 已被资源快照确认的成功保存不再需要本地补偿；尚未回流的仍保留，
     // 供下一次保存的合并基准与失败回滚使用。
     for (const [savedTaskId, savedIntervalMs] of Object.entries(savedRef.current)) {
-      if (effectiveInterval(settings, savedTaskId) === savedIntervalMs) delete savedRef.current[savedTaskId];
+      if (effectiveInterval(settings, walletNetwork, savedTaskId) === savedIntervalMs) delete savedRef.current[savedTaskId];
     }
     setIntervals((previous) => {
       const next: Record<string, number> = {};
       for (const taskId of BACKGROUND_MANAGED_SYNC_TASK_IDS) {
         next[taskId] = pendingRef.current.has(taskId)
-          ? previous[taskId] ?? effectiveInterval(settings, taskId)
-          : effectiveInterval(settings, taskId);
+          ? previous[taskId] ?? effectiveInterval(settings, walletNetwork, taskId)
+          : effectiveInterval(settings, walletNetwork, taskId);
       }
       return next;
     });
-  }, [settings]);
+  }, [settings, walletNetwork]);
 
-  async function applyInterval(taskId: string, nextIntervalMs: number): Promise<boolean> {
-    // 串行保存：已有保存在途时忽略新的点击（按钮同时已禁用）。
+  async function applyInterval(taskId: string, nextIntervalMs: number): Promise<boolean> {    // 串行保存：已有保存在途时忽略新的点击（按钮同时已禁用）。
     if (pendingRef.current.size > 0) return false;
+    if (!walletNetwork) {
+      setSaveError(t("background.settings.saveFailed", { defaultValue: "保存失败，请稍后重试。" }));
+      return false;
+    }
     // 以平台最近一次生效设置为基准合并本次修改：优先使用本页最近成功保存
     // 但事件尚未回流的值，避免用旧快照覆盖其它任务已经保存成功的值。
     const base = backgroundService.getScheduleSettings();
     const baseIntervals: Record<string, number> = { ...(base.taskIntervals ?? {}), ...savedRef.current };
     // 失败回滚值取合并后的实际生效值：同一任务第一次保存成功但事件尚未
     // 回流时，第二次保存失败必须回到第一次的值，而不是旧缺省。
-    const previousIntervalMs = effectiveInterval({ taskIntervals: baseIntervals }, taskId);
+    const previousIntervalMs = effectiveInterval({ taskIntervals: baseIntervals }, walletNetwork, taskId);
+    if (previousIntervalMs === nextIntervalMs) return true;
     pendingRef.current = new Set([taskId]);
     setPendingTaskIds(pendingRef.current);
     setIntervals((previous) => ({ ...previous, [taskId]: nextIntervalMs }));
@@ -238,10 +250,14 @@ function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundServ
   }, [customTaskId]);
 
   function openCustomEditor(taskId: string) {
-    // 关闭态没有「当前间隔」可回填，改用该任务缺省值作为起点。
-    const current = intervals[taskId] ?? backgroundSyncDefaultIntervalMs(taskId);
+    if (!walletNetwork) {
+      setSaveError(t("background.settings.saveFailed", { defaultValue: "保存失败，请稍后重试。" }));
+      return;
+    }
+    // 关闭态没有「当前间隔」可回填，改用该任务在当前网络的缺省值作为起点。
+    const current = intervals[taskId] ?? backgroundSyncDefaultIntervalMs(walletNetwork, taskId);
     setCustomTaskId(taskId);
-    setCustomSeconds(current === 0 ? String(backgroundSyncDefaultIntervalMs(taskId) / 1000) : String(current / 1000));
+    setCustomSeconds(current === 0 ? String(backgroundSyncDefaultIntervalMs(walletNetwork, taskId) / 1000) : String(current / 1000));
     setCustomError(null);
     setSaveError(null);
   }
@@ -271,6 +287,10 @@ function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundServ
     if (await applyInterval(customTaskId, intervalMs)) setCustomTaskId(null);
   }
 
+  if (!walletNetwork) {
+    return <div className="background-settings" role="status">{t("background.settings.switching")}</div>;
+  }
+
   return (
     <div className="background-settings">
       <BackgroundTasksPanel />
@@ -292,7 +312,7 @@ function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundServ
         </p>
         <ul className="background-settings__tasks">
           {BACKGROUND_MANAGED_SYNC_TASK_IDS.map((taskId) => {
-            const active = intervals[taskId] ?? backgroundSyncDefaultIntervalMs(taskId);
+            const active = intervals[taskId] ?? backgroundSyncDefaultIntervalMs(walletNetwork, taskId);
             const saving = pendingTaskIds.has(taskId);
             const busy = pendingTaskIds.size > 0;
             const label = t(`background.settings.task.${taskId}`, { defaultValue: taskId });
@@ -452,11 +472,12 @@ function ChainFeeReadout() {
   const { t, language } = usePluginI18n();
   const reader = useBackgroundResources();
   const fee = useOptionalResourceSelector<ChainFeeSnapshot | null, ChainFeeSnapshot | null>(reader, "background.chain-fees", [], value => value.data ?? null, null);
-  return <section className="background-settings__section"><h4>{t("background.settings.feeReadout")}</h4>
-    {fee ? <div><p>{fee.network === "main" ? "Mainnet" : "Testnet"}: {fee.effectiveSatoshisPerKb} · {t(`background.settings.feeSource.${fee.source}`)}</p>
-      <p>WoC: {fee.recommendation?.fee ?? "—"}{fee.updatedAtMs === undefined ? "" : ` · ${new Date(fee.updatedAtMs).toLocaleString(language())}`}</p>
+  return <section className="background-settings__section">
+    <h4 className="background-settings__section-title">{t("background.settings.feeReadout")}</h4>
+    {fee ? <div className="background-settings__hint"><p className="background-settings__hint">{fee.network === "main" ? "Mainnet" : "Testnet"}: {fee.effectiveSatoshisPerKb} · {t(`background.settings.feeSource.${fee.source}`)}</p>
+      <p className="background-settings__hint">WoC: {fee.recommendation?.fee ?? "—"}{fee.updatedAtMs === undefined ? "" : ` · ${new Date(fee.updatedAtMs).toLocaleString(language())}`}</p>
       {fee.error ? <p role="status">{t("background.settings.feeRefreshFailed")}</p> : null}
-    </div> : <p>—</p>}
+    </div> : <p className="background-settings__hint">—</p>}
   </section>;
 }
 

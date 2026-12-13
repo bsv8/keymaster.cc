@@ -1,3 +1,4 @@
+import { isDefaultSatSupplierId } from "./defaults.js";
 import { installWindowP2pExecutor } from "@keymaster/window-network/window";
 import { STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY } from "@keymaster/contracts";
 import { SAT_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
@@ -213,6 +214,12 @@ const satSubscriptionPluginDefinition = {
     const stopNetwork = installWindowP2pExecutor(coordinator, "sat-subscription", new SatWindowP2pLane());
     ctx.onDispose(stopNetwork);
     const admin = createSatWorkerAdminService(coordinator);
+    ctx.extension.registerSettingsReset?.(async () => {
+      const snapshot = await admin.getSettingsSnapshot();
+      for (const supplier of snapshot.suppliers) {
+        if (!isDefaultSatSupplierId(supplier.supplierId)) await admin.deleteSupplier(supplier.supplierId);
+      }
+    });
     ctx.provide(SAT_SUBSCRIPTION_SERVICE_CAPABILITY, admin);
     const channelRuntimeFactory: ChannelRuntimeFactory = {
       forPlugin: (pluginId) => createSatWorkerChannelRuntime(coordinator, { kind: "plugin", pluginId }),

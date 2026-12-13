@@ -1,24 +1,27 @@
-/* packages/plugin-ai/src/styles.css —— AI 设置页面，视觉与 /settings/local-files 对齐 */
+/* packages/plugin-ai/src/styles.css —— AI 设置页面，与 /settings/current-key 对齐 */
 .ai-settings-page {
-  width: min(100%, 1120px);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  width: min(100%, 1080px);
 }
 .ai-settings {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
   min-width: 0;
 }
 .ai-settings__section {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   min-width: 0;
   padding: 20px;
   scroll-margin-top: 72px;
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 2px);
   background: var(--surface);
-  box-shadow: 0 1px 1px color-mix(in srgb, var(--text) 4%, transparent);
 }
 .ai-settings__section-header {
   display: flex;
@@ -27,6 +30,10 @@
   gap: 16px;
 }
 .ai-settings__section-header h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.ai-settings__section > h2 {
   margin: 0;
   font-size: 16px;
 }
@@ -180,7 +187,6 @@ textarea.ai-settings__control {
   position: sticky;
   top: 72px;
   z-index: 5;
-  box-shadow: 0 4px 16px color-mix(in srgb, var(--text) 10%, transparent);
 }
 .ai-settings__feedback.is-error {
   border-color: color-mix(in srgb, var(--danger) 45%, var(--border));

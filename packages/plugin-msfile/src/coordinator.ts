@@ -177,6 +177,7 @@ export async function startMsFileRuntime(options: {
   repository: MsFileRepository;
 }): Promise<MsFileServiceImpl> {
   const deps: MsFileServiceImplDeps = {
+    network: options.repository.getNetwork(),
     repository: options.repository,
     transport: options.transport ?? createUnavailableMsFileTransport(),
     notifyStateChange: (state) => {

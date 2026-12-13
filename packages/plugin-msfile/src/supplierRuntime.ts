@@ -13,10 +13,8 @@ import {
   MSFILE_MAX_BLOCK_BYTES,
   MSFILE_MAX_SEED_BYTES,
   MSFILE_READ_CONCURRENCY_HARD_LIMITS,
-  MSFILE_READ_CONCURRENCY_RECOMMENDED,
 } from "@keymaster/contracts";
 import {
-  buildWindowP2pConcurrencyConfig,
   type WindowP2pExecutorConcurrencyConfig,
 } from "./executorTransport.js";
 import { ReadStreamSession, type ReadOutcome } from "./readStream.js";
@@ -121,10 +119,13 @@ export class MsFileSupplierRuntime {
   private readonly dialing = new Map<string, { promise: Promise<SupplierConnection>; controller: AbortController }>();
   private readonly readGates = new Map<string, SupplierGate>();
   private readonly statGates = new Map<string, SupplierGate>();
-  private concurrencyConfig: WindowP2pExecutorConcurrencyConfig = buildWindowP2pConcurrencyConfig(
-    MSFILE_READ_CONCURRENCY_RECOMMENDED,
-    0,
-  );
+  private concurrencyConfig: WindowP2pExecutorConcurrencyConfig | undefined;
+  /** lane.configure 在服务装配后注入生效配置；未配置前拒绝数据面，不猜测缺省。 */
+  private concurrency(): WindowP2pExecutorConcurrencyConfig {
+    const config = this.concurrencyConfig;
+    if (!config) throw new Error("MSFile supplier concurrency is not configured");
+    return config;
+  }
   private disposed = false;
 
   constructor(private readonly host: Host) {}
@@ -133,7 +134,7 @@ export class MsFileSupplierRuntime {
     return this.withSupplierSlot(
       this.statGates,
       input.supplier.supplierPublicKeyHex,
-      () => this.concurrencyConfig.globalStatConcurrency,
+      () => this.concurrency().globalStatConcurrency,
       input.signal,
       () => this.statNow(input),
     ) as Promise<MsFileSupplierStat>;
@@ -165,7 +166,7 @@ export class MsFileSupplierRuntime {
     return this.withSupplierSlot(
       this.readGates,
       input.supplier.supplierPublicKeyHex,
-      () => this.concurrencyConfig.supplierPendingReadLimit,
+      () => this.concurrency().supplierPendingReadLimit,
       input.signal,
       () => this.readNow(input),
     ) as Promise<ReadOutcome>;
@@ -281,7 +282,7 @@ export class MsFileSupplierRuntime {
   }
 
   setConcurrencyConfig(config: WindowP2pExecutorConcurrencyConfig): void {
-    if (config.version < this.concurrencyConfig.version) return;
+    if (config.version < (this.concurrencyConfig?.version ?? -1)) return;
     this.concurrencyConfig = config;
     for (const key of this.readGates.keys()) this.pumpSupplierGate(this.readGates, key, () => config.supplierPendingReadLimit);
     for (const key of this.statGates.keys()) this.pumpSupplierGate(this.statGates, key, () => config.globalStatConcurrency);

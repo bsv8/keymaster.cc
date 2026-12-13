@@ -24,7 +24,7 @@ export type WocRequestPriority = keyof typeof WOC_PRIORITY;
 export interface WocConfig {
   /** 网络路径之前的根 URL，例如 "https://api.whatsonchain.com/v1/bsv"。 */
   baseUrl: string;
-  /** 每秒允许请求数，默认 3。 */
+  /** 每秒允许请求数，统一缺省值目录 `woc.requestsPerSecond`（当前 2）。 */
   requestsPerSecond: number;
 }
 

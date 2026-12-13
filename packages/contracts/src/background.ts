@@ -2,6 +2,8 @@ import type { NetworkIdentity } from "./networkIdentity.js";
 // packages/contracts/src/background.ts
 // 后台任务通用契约。
 import { defineCapability } from "webloom-framework";
+import type { BsvNetwork } from "./networkIdentity.js";
+import { getBackgroundDefaults } from "./settingsDefaults.js";
 // 设计缘由：后台任务由 plugin-background 拥有，业务插件只注册任务并
 // 订阅 snapshot；不直接持久化业务游标。
 
@@ -50,25 +52,14 @@ export const BACKGROUND_SYNC_MAX_CUSTOM_INTERVAL_MS = 24 * 60 * 60 * 1000;
 /** 自定义间隔上限（秒），供 UI 输入框做边界提示。 */
 export const BACKGROUND_SYNC_MAX_CUSTOM_SECONDS = BACKGROUND_SYNC_MAX_CUSTOM_INTERVAL_MS / 1000;
 
-/** 任务缺省同步间隔：5 分钟。 */
-export const BACKGROUND_SYNC_DEFAULT_INTERVAL_MS = 300_000;
-
-/** 区块链高度同步缺省同步间隔：2 分钟。 */
-export const CHAIN_HEIGHT_SYNC_DEFAULT_INTERVAL_MS = 120_000;
-
 /**
- * 每个 managed 任务的缺省间隔。
- * 设计缘由：不同数据的新鲜度要求不同。链高度每隔几分钟就会变，过快轮询
- * 只会浪费 WOC 配额，因此缺省 2 分钟；资产持仓类任务仍按 5 分钟。
- * 未列出的任务退回 `BACKGROUND_SYNC_DEFAULT_INTERVAL_MS`。
+ * 读取指定钱包网络下某个 managed 任务的缺省间隔。
+ * 未登记的任务使用该网络的平台缺省。网络必须显式传递，禁止默认。
+ * 值唯一来源于统一缺省值目录 `background.taskDefaults`。
  */
-const BACKGROUND_SYNC_DEFAULT_INTERVAL_MS_BY_TASK_ID: Readonly<Record<string, number>> = Object.freeze({
-  [CHAIN_HEIGHT_SYNC_TASK_ID]: CHAIN_HEIGHT_SYNC_DEFAULT_INTERVAL_MS,
-});
-
-/** 读取某个 managed 任务的缺省间隔；未登记的任务使用平台缺省 5 分钟。 */
-export function backgroundSyncDefaultIntervalMs(taskId: string): number {
-  return BACKGROUND_SYNC_DEFAULT_INTERVAL_MS_BY_TASK_ID[taskId] ?? BACKGROUND_SYNC_DEFAULT_INTERVAL_MS;
+export function backgroundSyncDefaultIntervalMs(network: BsvNetwork, taskId: string): number {
+  const defaults = getBackgroundDefaults(network);
+  return defaults.taskDefaults[taskId] ?? defaults.defaultIntervalMs;
 }
 
 /**
@@ -322,9 +313,14 @@ export interface BackgroundService {
   /**
    * 更新同步管理设置。
    * 设计缘由：保存后重算 managed 任务的定时器；0 表示关闭自动同步。
-   * 持久化成功前不得让新值生效。
+   * 持久化成功前不得让新值生效。仅保存明确提交的字段。
    */
   updateScheduleSettings(settings: BackgroundSyncSettings): Promise<BackgroundCommandResult>;
+  /**
+   * 删除同步管理用户设置：taskId 缺席即清空该范围全部用户设置。
+   * 删除后按统一缺省值回退并重算定时器。
+   */
+  resetScheduleSettings(taskId?: string): Promise<BackgroundCommandResult>;
 }
 
 /**

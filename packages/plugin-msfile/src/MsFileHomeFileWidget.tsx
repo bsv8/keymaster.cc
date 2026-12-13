@@ -26,7 +26,6 @@ import type {
 import {
   isValidMsFileHashHex,
   isValidMsFileSupplierPublicKeyHex,
-  MSFILE_READ_CONCURRENCY_RECOMMENDED,
   MSFILE_SERVICE_CAPABILITY,
 } from "@keymaster/contracts";
 import { useOptionalPluginCapability } from "webloom-framework/react";
@@ -398,7 +397,12 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
       status: service.status(),
       globalSettings: null,
       supplierGeneration: 0,
-      ...MSFILE_READ_CONCURRENCY_RECOMMENDED,
+      // 资源首载完成前无生效值：零值表示无有效配置，不伪装成某网络缺省；
+      // 仅用于首屏占位与重载触发，解锁后 service 读取会立即填入生效值。
+      mediaBlockReadConcurrency: 0,
+      globalSeedReadConcurrency: 0,
+      globalBlockReadConcurrency: 0,
+      globalStatConcurrency: 0,
     },
     (a, b) => a.status === b.status && a.supplierGeneration === b.supplierGeneration &&
       a.error?.code === b.error?.code && a.error?.message === b.error?.message &&
@@ -1178,7 +1182,9 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
           mediaTaskToken !== undefined &&
           state.selected.fileSizeBytes > 0n &&
           state.selected.fileSizeBytes <= MAX_BROWSER_MEDIA_FILE_SIZE &&
-          state.phase !== "failed" && state.phase !== "cancelled" ? (
+          state.phase !== "failed" && state.phase !== "cancelled" &&
+          // 媒体 Session 需要完整生效并发：设置快照缺席时不猜测缺省，不建 Session。
+          settingsSnapshot ? (
             <MsFileMediaPlayer
               key={`${state.hash}:${state.selected.sourceId}`}
               seedHashHex={state.hash}
@@ -1188,10 +1194,10 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
               filename={state.selected.filename}
               kind={state.selected.previewDecision.kind}
               taskToken={mediaTaskToken}
-              mediaBlockReadConcurrency={settingsSnapshot?.mediaBlockReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.mediaBlockReadConcurrency}
-              globalSeedReadConcurrency={settingsSnapshot?.globalSeedReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalSeedReadConcurrency}
-              globalBlockReadConcurrency={settingsSnapshot?.globalBlockReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalBlockReadConcurrency}
-              globalStatConcurrency={settingsSnapshot?.globalStatConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalStatConcurrency}
+              mediaBlockReadConcurrency={settingsSnapshot.mediaBlockReadConcurrency}
+              globalSeedReadConcurrency={settingsSnapshot.globalSeedReadConcurrency}
+              globalBlockReadConcurrency={settingsSnapshot.globalBlockReadConcurrency}
+              globalStatConcurrency={settingsSnapshot.globalStatConcurrency}
               canBlobDownload={state.selected.previewDecision.canBlobDownload}
               onDownload={handleDownload}
               t={t}

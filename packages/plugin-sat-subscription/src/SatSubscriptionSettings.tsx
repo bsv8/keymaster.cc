@@ -15,7 +15,7 @@ import { SAT_SUBSCRIPTION_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { useOptionalPluginCapability } from "webloom-framework/react";
 import { usePluginI18n, useOptionalResourceSelector } from "@keymaster/runtime";
 import { Button, Modal } from "@keymaster/ui";
-import { SAT_DEFAULT_SUPPLIER_ID } from "./defaults.js";
+import { isDefaultSatSupplierId } from "./defaults.js";
 import { normalizeSupplierConfig } from "./satValidation.js";
 
 function emptyDraft(): SatSupplierConfigV1 {
@@ -258,7 +258,7 @@ function SatSubscriptionSettingsInner({ service }: { service: SatSubscriptionAdm
         </Button>
       </div>
       {snapshot?.suppliers.length ? snapshot.suppliers.map((supplier) => {
-        const builtIn = supplier.supplierId === SAT_DEFAULT_SUPPLIER_ID;
+        const builtIn = isDefaultSatSupplierId(supplier.supplierId);
         const receiving = snapshot.ownerSettings?.receiveSupplierIds.includes(supplier.supplierId) ?? false;
         const view = snapshot.supplierViews.find((item) => item.supplierId === supplier.supplierId);
         const connectionState = view?.connectionState ?? "disconnected";

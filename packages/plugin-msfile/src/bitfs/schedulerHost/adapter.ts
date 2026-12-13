@@ -25,9 +25,9 @@ export interface SchedulerAdapterInit {
 /** 同一 owner/network 生命周期内共享的调度器实例（配置相同则复用）。 */
 const sharedSchedulers = new Map<string, { configJson: string; scheduler: DownloadScheduler }>();
 
-/** 取回或创建该 owner/network 的共享实例；配置变化时重建，不影响已创建任务。 */
-export function sharedDownloadScheduler(key: string, settings: SchedulerHostSettings): DownloadScheduler {
-  const config: Config = schedulerKernelConfig(settings);
+/** 取回或创建该 owner/network 的共享实例；配置变化时重建，不影响已创建任务。非法字段按显式网络缺省回退。 */
+export function sharedDownloadScheduler(key: string, settings: SchedulerHostSettings, network: import("@keymaster/contracts").BsvNetwork): DownloadScheduler {
+  const config: Config = schedulerKernelConfig(settings, network);
   const configJson = JSON.stringify(config);
   const cached = sharedSchedulers.get(key);
   if (cached && cached.configJson === configJson) return cached.scheduler;

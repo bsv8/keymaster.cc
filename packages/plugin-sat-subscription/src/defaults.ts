@@ -9,7 +9,7 @@
 //   - 用户清空供应商列表后，下次启动重新回到缺省供应商，
 //     因此产品永远有一个可用出口。
 
-import { builtinServices, type SatSupplierConfigV1 } from "@keymaster/contracts";
+import { builtinServices, getSatSubscriptionDefaults, type BsvNetwork, type SatSupplierConfigV1 } from "@keymaster/contracts";
 import type { SatSubscriptionStateSnapshot } from "./satState.js";
 import { multiaddr } from "@multiformats/multiaddr";
 import { hexToBytes, peerIdFromPublicKeyBytes } from "bitcoin-libp2p/identity";
@@ -17,10 +17,25 @@ import { hexToBytes, peerIdFromPublicKeyBytes } from "bitcoin-libp2p/identity";
 /** 缺省供应商对应的网络选择。 */
 export type SatDefaultNetwork = "mainnet" | "testnet";
 
-/** 缺省供应商本地编号。 */
-export const SAT_DEFAULT_SUPPLIER_ID = "bsv8";
-/** 缺省供应商显示名称。 */
-export const SAT_DEFAULT_SUPPLIER_NAME = "bsv8";
+function satDefaultNetworkToBsv(network: SatDefaultNetwork): BsvNetwork {
+  return network === "testnet" ? "test" : "main";
+}
+
+/** 缺省供应商本地编号；网络必须显式传递，禁止默认。值唯一来源于统一缺省值目录 `satSubscription.defaultPublishSupplierId`。 */
+export function satDefaultSupplierId(network: BsvNetwork): string {
+  return getSatSubscriptionDefaults(network).defaultPublishSupplierId;
+}
+
+/** 缺省供应商显示名称；网络必须显式传递，禁止默认。 */
+export function satDefaultSupplierName(network: BsvNetwork): string {
+  return getSatSubscriptionDefaults(network).defaultPublishSupplierId;
+}
+
+/** 是否为任一网络的内置缺省供应商 ID；两个网络显式查询，不猜测。 */
+export function isDefaultSatSupplierId(supplierId: string): boolean {
+  return supplierId === getSatSubscriptionDefaults("main").defaultPublishSupplierId
+    || supplierId === getSatSubscriptionDefaults("test").defaultPublishSupplierId;
+}
 /** 缺省供应商身份公钥；testnet / mainnet 共用同一把网关公钥。 */
 export const SAT_DEFAULT_SUPPLIER_PUBLIC_KEY_HEX =
   builtinServices("main").satSupplier.publicKeyHex;
@@ -32,13 +47,13 @@ export const SAT_DEFAULT_SUPPLIER_MULTIADDRS: Readonly<Record<SatDefaultNetwork,
     testnet: Object.freeze([...builtinServices("test").satSupplier.multiaddrs]),
   });
 
-/** 判断设置输入是否试图伪装、覆盖或禁用编译内置 Supplier。 */
+/** 判断设置输入是否试图伪装、覆盖或禁用编译内置 Supplier。ID 按双网络显式判定，不猜测。 */
 export function isBuiltInDefaultSupplierConfig(config: SatSupplierConfigV1): boolean {
   const addresses = new Set([
     ...SAT_DEFAULT_SUPPLIER_MULTIADDRS.mainnet,
     ...SAT_DEFAULT_SUPPLIER_MULTIADDRS.testnet,
   ]);
-  return config.supplierId === SAT_DEFAULT_SUPPLIER_ID
+  return isDefaultSatSupplierId(config.supplierId)
     || config.supplierPublicKeyHex === SAT_DEFAULT_SUPPLIER_PUBLIC_KEY_HEX
     || config.supplierPublicKeyHex === builtinServices("test").satSupplier.publicKeyHex
     || config.multiaddrs.some((address) => addresses.has(address));
@@ -47,6 +62,7 @@ export function isBuiltInDefaultSupplierConfig(config: SatSupplierConfigV1): boo
 /** 构造指定网络的缺省供应商配置。 */
 export function createDefaultSatSupplierConfig(network: SatDefaultNetwork, devJson?: string): SatSupplierConfigV1 {
   if (network !== "mainnet" && network !== "testnet") throw new Error("SatSubscription 缺省需要明确的钱包网络");
+  const supplierId = satDefaultSupplierId(satDefaultNetworkToBsv(network));
   const value: unknown = devJson === undefined
     ? builtinServices(network === "mainnet" ? "main" : "test").satSupplier
     : JSON.parse(devJson);
@@ -64,7 +80,7 @@ export function createDefaultSatSupplierConfig(network: SatDefaultNetwork, devJs
   });
   const name = "name" in value ? value.name : "dev 网关";
   if (typeof name !== "string" || !name.trim()) throw new Error("dev 网关名称无效");
-  return { supplierId: SAT_DEFAULT_SUPPLIER_ID, name, supplierPublicKeyHex: value.publicKeyHex, multiaddrs: addresses, enabled: true };
+  return { supplierId, name, supplierPublicKeyHex: value.publicKeyHex, multiaddrs: addresses, enabled: true };
 }
 
 /**
@@ -86,17 +102,18 @@ export function applyDefaultSatSupplier(
 ): SatSubscriptionStateSnapshot {
   if (!snapshot.ownerPublicKeyHex) return snapshot;
   const supplier = createDefaultSatSupplierConfig(network, devJson);
-  const customSuppliers = snapshot.suppliers.filter((item) => item.supplierId !== SAT_DEFAULT_SUPPLIER_ID);
+  const supplierId = supplier.supplierId;
+  const customSuppliers = snapshot.suppliers.filter((item) => item.supplierId !== supplierId);
   const customById = new Map(customSuppliers.map((item) => [item.supplierId, item]));
   const previousSettings = snapshot.ownerSettings;
   const customDefault = previousSettings?.defaultPublishSupplierId
-    && previousSettings.defaultPublishSupplierId !== SAT_DEFAULT_SUPPLIER_ID
+    && previousSettings.defaultPublishSupplierId !== supplierId
     && customById.get(previousSettings.defaultPublishSupplierId)?.enabled === true
     ? previousSettings.defaultPublishSupplierId
     : null;
   const customReceive = (previousSettings?.receiveSupplierIds ?? [])
-    .filter((supplierId) => supplierId !== SAT_DEFAULT_SUPPLIER_ID)
-    .filter((supplierId) => customById.get(supplierId)?.enabled === true);
+    .filter((id) => id !== supplierId)
+    .filter((id) => customById.get(id)?.enabled === true);
   return {
     ...snapshot,
     suppliers: [supplier, ...customSuppliers],

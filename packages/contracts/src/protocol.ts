@@ -1874,6 +1874,7 @@ export interface ConnectMsFileReadRecord extends Omit<ConnectPublic.MsFileReadSt
 export interface ConnectStorageRepository {
   getApplicationOpenMode(): Promise<import("./page.js").ApplicationOpenMode>;
   setApplicationOpenMode(mode: import("./page.js").ApplicationOpenMode): Promise<void>;
+  resetApplicationOpenMode(): Promise<void>;
   listApplicationEvents?(): Promise<import("./applicationConnections.js").ApplicationConnectionEvent[]>;
   putApplicationEvent?(event: import("./applicationConnections.js").ApplicationConnectionEvent): Promise<void>;
   listApplications?(): Promise<import("./applicationConnections.js").ConnectedApplication[]>;

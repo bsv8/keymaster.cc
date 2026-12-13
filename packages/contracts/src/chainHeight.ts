@@ -46,8 +46,8 @@ export interface ChainHeightReader {
   dispose?(): void;
 }
 
-/** 尚无任何可信节点读数时使用的空快照。 */
-export function emptyChainHeightSnapshot(network: BsvNetwork = "main"): ChainHeightSnapshot {
+/** 尚无任何可信节点读数时使用的空快照。网络必须显式传递，禁止默认。 */
+export function emptyChainHeightSnapshot(network: BsvNetwork): ChainHeightSnapshot {
   return { height: 0, network, available: false, revision: 0 };
 }
 

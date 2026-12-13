@@ -48,6 +48,7 @@ export interface CoordinatorClientLike {
   backgroundCancel(taskId: string): Promise<CoordinatorResultLike>;
   backgroundCancelByKey(identity: NetworkIdentity): Promise<CoordinatorResultLike>;
   backgroundSettingsUpdate(settings: BackgroundSyncSettings): Promise<CoordinatorResultLike>;
+  backgroundSettingsReset(taskId?: string): Promise<CoordinatorResultLike>;
   reportRecoverableCoordinatorFailure?(kind: string, cause: unknown): void;
 }
 
@@ -151,6 +152,15 @@ export function createBackgroundServiceCoordinator(
 
     async updateScheduleSettings(settings: BackgroundSyncSettings): Promise<BackgroundCommandResult> {
       const result = toBackgroundResult(await coordinatorClient.backgroundSettingsUpdate(settings));
+      emitTaskSnapshotsChanged();
+      return result;
+    },
+
+    async resetScheduleSettings(taskId?: string): Promise<BackgroundCommandResult> {
+      if (typeof coordinatorClient.backgroundSettingsReset !== "function") {
+        throw new Error("Coordinator background reset RPC unavailable");
+      }
+      const result = toBackgroundResult(await coordinatorClient.backgroundSettingsReset(taskId));
       emitTaskSnapshotsChanged();
       return result;
     },

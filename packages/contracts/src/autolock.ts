@@ -13,6 +13,8 @@
 //     session.state 广播收敛；无桶/旧快照回落到缺省。
 
 import { defineCapability } from "webloom-framework";
+import type { BsvNetwork } from "./networkIdentity.js";
+import { getVaultDefaults } from "./settingsDefaults.js";
 
 export const AUTO_LOCK_TIMEOUT_2_MIN_MS = 2 * 60 * 1000;
 export const AUTO_LOCK_TIMEOUT_5_MIN_MS = 5 * 60 * 1000;
@@ -20,8 +22,10 @@ export const AUTO_LOCK_TIMEOUT_15_MIN_MS = 15 * 60 * 1000;
 /** 预设最长：24 小时。 */
 export const AUTO_LOCK_TIMEOUT_24_HOUR_MS = 24 * 60 * 60 * 1000;
 
-/** 缺省自动锁定：5 分钟。 */
-export const AUTO_LOCK_DEFAULT_TIMEOUT_MS = AUTO_LOCK_TIMEOUT_5_MIN_MS;
+/** 当前钱包网络的缺省自动锁定时长；网络必须显式传递，禁止默认。 */
+export function autoLockDefaultTimeoutMs(network: BsvNetwork): number {
+  return getVaultDefaults(network).autoLockTimeoutMs;
+}
 
 /** 永不自动锁定：一直不锁。 */
 export const AUTO_LOCK_NEVER_TIMEOUT_MS = 0;
@@ -70,9 +74,9 @@ export function normalizeAutoLockMinutesToMs(minutes: unknown): number | undefin
   return ms;
 }
 
-/** 归一化超时：非法回落到缺省。 */
-export function normalizeAutoLockTimeoutMs(value: unknown): number {
-  return isValidAutoLockTimeoutMs(value) ? value : AUTO_LOCK_DEFAULT_TIMEOUT_MS;
+/** 归一化超时：合法值直接采用；非法值回落到指定网络的缺省值。网络必须显式传递。 */
+export function normalizeAutoLockTimeoutMs(network: BsvNetwork, value: unknown): number {
+  return isValidAutoLockTimeoutMs(value) ? value : getVaultDefaults(network).autoLockTimeoutMs;
 }
 
 /** 展示用：毫秒 -> 分钟（永不返回 undefined）。 */
@@ -91,6 +95,8 @@ export interface AutoLockService {
   getSettings(): AutoLockSettings;
   onSettingsChanged(handler: (settings: AutoLockSettings) => void): () => void;
   updateSettings(settings: AutoLockSettings): Promise<AutoLockCommandResult>;
+  /** 删除用户设置，恢复为当前缺省值。 */
+  resetSettings(): Promise<AutoLockCommandResult>;
   dispose?(): void;
 }
 

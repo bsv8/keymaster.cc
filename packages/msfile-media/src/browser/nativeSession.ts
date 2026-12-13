@@ -13,7 +13,6 @@ import {
   type MsFileRangeSessionHandle,
 } from "../range/rangeHost.js";
 import {
-  MSFILE_READ_CONCURRENCY_RECOMMENDED,
   normalizeMsFileReadConcurrencySettings,
 } from "@keymaster/contracts";
 import { MsFileMediaError, normalizeMediaError } from "../core/errors.js";
@@ -48,12 +47,12 @@ export interface CreateMsFileNativeMediaSessionOptions {
   rangeHost?: MsFileRangeHost;
   /** 测试或宿主注入的 session 绑定握手；生产环境必须绑定真实 Client.id。 */
   bindSession?: () => Promise<void>;
-  /** 单个媒体 Session 的 Block Read 并发数；创建后固定，不随设置刷新重建。 */
-  mediaBlockReadConcurrency?: number;
-  /** 创建该媒体 Session 时采用的全局限制，仅写入 Debug 上下文。 */
-  globalSeedReadConcurrency?: number;
-  globalBlockReadConcurrency?: number;
-  globalStatConcurrency?: number;
+  /** 单个媒体 Session 的 Block Read 并发数；创建后固定，不随设置刷新重建。调用方必须显式传入生效值。 */
+  mediaBlockReadConcurrency: number;
+  /** 创建该媒体 Session 时采用的全局限制，仅写入 Debug 上下文。调用方必须显式传入生效值。 */
+  globalSeedReadConcurrency: number;
+  globalBlockReadConcurrency: number;
+  globalStatConcurrency: number;
 }
 
 const MAX_DEBUG_RECENT_ENTRIES = 300;
@@ -143,15 +142,15 @@ export class MsFileNativeMediaSession implements MsFileMediaSession {
   private debugSequence = 0;
   private disposed = false;
 
-  constructor(input: MsFileVodSourceInput, options: CreateMsFileNativeMediaSessionOptions = {}) {
+  constructor(input: MsFileVodSourceInput, options: CreateMsFileNativeMediaSessionOptions) {
     this.debugEnabled = options.debug !== false;
     this.workerReadyOverride = options.ensureServiceWorker;
     this.bindSessionOverride = options.bindSession;
     const concurrency = normalizeMsFileReadConcurrencySettings({
-      mediaBlockReadConcurrency: options.mediaBlockReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.mediaBlockReadConcurrency,
-      globalSeedReadConcurrency: options.globalSeedReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalSeedReadConcurrency,
-      globalBlockReadConcurrency: options.globalBlockReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalBlockReadConcurrency,
-      globalStatConcurrency: options.globalStatConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalStatConcurrency,
+      mediaBlockReadConcurrency: options.mediaBlockReadConcurrency,
+      globalSeedReadConcurrency: options.globalSeedReadConcurrency,
+      globalBlockReadConcurrency: options.globalBlockReadConcurrency,
+      globalStatConcurrency: options.globalStatConcurrency,
     });
     if (!concurrency) throw new MsFileMediaError("msfile_media_configuration");
     const host = options.rangeHost ?? getMsFileRangeHost();
@@ -467,7 +466,7 @@ export class MsFileNativeMediaSession implements MsFileMediaSession {
 
 export function createMsFileNativeMediaSession(
   input: MsFileVodSourceInput,
-  options: CreateMsFileNativeMediaSessionOptions = {},
+  options: CreateMsFileNativeMediaSessionOptions,
 ): MsFileNativeMediaSession {
   return new MsFileNativeMediaSession(input, options);
 }

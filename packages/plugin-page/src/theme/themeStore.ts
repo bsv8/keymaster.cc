@@ -7,7 +7,8 @@
 //   - 首屏在 React 挂载前就同步应用一次，避免 FOUC（白屏闪一下再变深色）。
 
 import { traceDev } from "@keymaster/contracts";
-import { readAppearance, saveAppearance } from "./appearanceStorage.js";
+import { getAppearanceDefaults } from "@keymaster/contracts";
+import { clearAppearance, readAppearance, saveAppearance } from "./appearanceStorage.js";
 
 export const THEME_MODES = ["auto", "light", "dark"] as const;
 export const ACCENT_IDS = ["orange", "blue", "green", "purple"] as const;
@@ -50,9 +51,9 @@ interface Store {
 }
 
 const store: Store = {
-  mode: "auto",
+  mode: getAppearanceDefaults().mode as Store["mode"],
   theme: "light",
-  accent: "orange"
+  accent: getAppearanceDefaults().accent as Store["accent"],
 };
 
 let modeEdited = false;
@@ -113,9 +114,9 @@ export function getTheme(): ThemeName {
 }
 
 export function setMode(mode: ThemeMode): void {
+  if (store.mode === mode) return;
   modeEdited = true;
   void saveAppearance("mode", mode).catch(error => traceDev("keymaster.page.appearance", "save-failed", () => ({ field: "mode", error })));
-  if (store.mode === mode) return;
   store.mode = mode;
   const next = computeTheme(mode);
   if (next !== store.theme) {
@@ -131,10 +132,22 @@ export function getAccent(): AccentId {
 }
 
 export function setAccent(accent: AccentId): void {
+  if (store.accent === accent) return;
   accentEdited = true;
   void saveAppearance("accent", accent).catch(error => traceDev("keymaster.page.appearance", "save-failed", () => ({ field: "accent", error })));
-  if (store.accent === accent) return;
   store.accent = accent;
+  applyTheme(store.theme);
+  emit();
+}
+
+export async function resetAppearance(): Promise<void> {
+  await clearAppearance();
+  const defaults = getAppearanceDefaults();
+  modeEdited = false;
+  accentEdited = false;
+  store.mode = defaults.mode as typeof store.mode;
+  store.accent = defaults.accent as typeof store.accent;
+  store.theme = computeTheme(store.mode);
   applyTheme(store.theme);
   emit();
 }

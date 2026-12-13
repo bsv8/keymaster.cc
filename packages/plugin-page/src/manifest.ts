@@ -1,3 +1,4 @@
+import { resetAppearance } from "./theme/themeStore.js";
 import { bsvChainResources } from "./settings/bsvChainResources.js";
 import { HomePage } from "./HomePage.js";
 import { homeResources } from "./homeResources.js";
@@ -61,6 +62,10 @@ export const pageSetup: PluginSetup = ctx => {
   business.register("page", { id: "home", label: { key: "home.domain.label", fallback: "Overview" }, order: 0,
     features: [{ id: "home.overview", label: { key: "home.menu.label", fallback: "Home" }, order: 0, icon: "Home", entry: { path: "/", routeId: "home.overview" } }] });
   business.register("page", { id: "assets", label: { key: "assets.domain.label", fallback: "Wallet" }, order: 20, features: [] });
+  ctx.extension.registerSettingsReset?.(async () => {
+    await resetAppearance();
+    await ctx.capability(I18N_SERVICE_CAPABILITY).setAuto();
+  });
   setupSettingsPages(ctx);
   ctx.scope.onRevoke(() => page.dispose());
   return () => page.dispose();

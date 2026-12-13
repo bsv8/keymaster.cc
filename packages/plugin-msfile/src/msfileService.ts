@@ -34,21 +34,22 @@ import type {
 } from "@keymaster/contracts";
 import {
   MSFILE_LOCAL_SOURCE_ID,
-  MSFILE_READ_CONCURRENCY_RECOMMENDED,
-  MSFILE_BITFS_BUYER_SETTINGS_DEFAULT,
-  MSFILE_SELLER_SETTINGS_DEFAULT,
   MSFILE_MAX_BLOCK_BYTES,
   MSFILE_MAX_SEED_BYTES,
   canonicalOrigin,
   isValidMsFileHashHex,
   isValidMsFileSourceId,
   isValidMsFileSupplierPublicKeyHex,
+  msFileBitfsBuyerSettingsDefault,
+  msFileDefaultSellerSettings,
+  msFileReadConcurrencyDefaults,
   msFileRemoteSourceId,
   msFileSatoshiAmountToBigInt,
   msFileAppPolicyKeyString,
   normalizeMsFileReadConcurrencySettings,
   normalizeMsFileSellerSettings,
   normalizeMsFileBitfsBuyerSettings,
+  type BsvNetwork,
   type MsFileService,
 } from "@keymaster/contracts";
 import type { MsFileLocalContentSource } from "./bitfs/localContentSource.js";
@@ -68,6 +69,8 @@ import { withRequiredArbitrators } from "./builtinArbitration.js";
 export interface MsFileServiceImplDeps {
   /** 产品由装配入口提供；未注入时没有任何默认仲裁服务。 */
   arbitrationServices?: readonly import("@keymaster/contracts").MsFileArbitrationService[];
+  /** 当前钱包网络；所有缺省值查询以此显式网络为准，禁止默认。 */
+  network: BsvNetwork;
   repository: MsFileRepository | Promise<MsFileRepository>;
   transport?: MsFileTransport;
   now?(): number;
@@ -151,6 +154,8 @@ function cloneStatResult(value: MsFileStatResult): MsFileStatResult {
 }
 
 export class MsFileServiceImpl implements MsFileService {  private readonly repository: Promise<MsFileRepository>;
+  /** 当前钱包网络；所有缺省值查询以此显式网络为准。 */
+  private readonly network: BsvNetwork;
   private readonly transport: MsFileTransport;
   private readonly localSource: MsFileLocalContentSource | undefined;
   private readonly onSellerSettingsChanged: MsFileServiceImplDeps["onSellerSettingsChanged"];
@@ -185,12 +190,9 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
    * failed 标记，该供应商数据面持续禁用直到重新保存成功。
    */
   private readonly supplierBarriers = new Map<string, { failed: boolean }>();
-  private cachedSettings: MsFileGlobalSettingsSnapshotLike = {
-    settings: null,
-    ...MSFILE_READ_CONCURRENCY_RECOMMENDED,
-  };
+  private cachedSettings: MsFileGlobalSettingsSnapshotLike;
   private cachedSuppliers: MsFileSupplierConfig[] = [];
-  private cachedSellerSettings: MsFileSellerSettings = cloneSellerSettings(MSFILE_SELLER_SETTINGS_DEFAULT);
+  private cachedSellerSettings: MsFileSellerSettings;
   private sellerStatus: import("@keymaster/contracts").MsFileSellerRuntimeStatus = "waiting-dependency";
   /**
    * 最近一次广播的快照（审查修复）：emit() 只有内容真的变化才广播。
@@ -201,6 +203,17 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   private disposed = false;
 
   constructor(deps: MsFileServiceImplDeps) {
+    if (deps.network !== "main" && deps.network !== "test") {
+      throw new Error("MSFile service requires an explicit wallet network");
+    }
+    this.network = deps.network;
+    // 初始快照占位：refreshCaches 会在构造后立即用仓库生效值覆盖；
+    // 缺省按显式网络查询，不猜测 main。
+    this.cachedSettings = {
+      settings: null,
+      ...msFileReadConcurrencyDefaults(deps.network),
+    };
+    this.cachedSellerSettings = cloneSellerSettings(msFileDefaultSellerSettings(deps.network));
     this.arbitrationServices = (deps.arbitrationServices ?? []).map(service => Object.freeze({ ...service }));
     this.repository = Promise.resolve(deps.repository);
     this.transport = deps.transport ?? createUnavailableMsFileTransport();
@@ -320,9 +333,9 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       if (this.supplierGeneration !== generationAtStart) return;
       const suppliers = mergeBuiltinMsFileSuppliers(persistedSuppliers, this.builtinSuppliers);
       this.cachedSettings = settingsRow
-        ? canonicalSettingsRow(settingsRow)
-        : { settings: null, ...MSFILE_READ_CONCURRENCY_RECOMMENDED };
-      this.cachedSellerSettings = withRequiredArbitrators(settingsRow?.sellerSettings ?? MSFILE_SELLER_SETTINGS_DEFAULT, this.arbitrationServices);
+        ? canonicalSettingsRow(settingsRow, this.network)
+        : { settings: null, ...msFileReadConcurrencyDefaults(this.network) };
+      this.cachedSellerSettings = withRequiredArbitrators(settingsRow?.sellerSettings ?? msFileDefaultSellerSettings(this.network), this.arbitrationServices);
       this.sellerStatus = sellerRuntimeStatus(this.cachedSellerSettings, Boolean(this.localSource));
       this.supplierSnapshot = { generation: generationAtStart, suppliers };
       this.cachedSuppliers = suppliers;
@@ -342,8 +355,8 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     const persistedSuppliers = await repository.listSuppliers();
     const suppliers = mergeBuiltinMsFileSuppliers(persistedSuppliers, this.builtinSuppliers);
     this.cachedSettings = row
-      ? canonicalSettingsRow(row)
-      : { settings: null, ...MSFILE_READ_CONCURRENCY_RECOMMENDED };
+      ? canonicalSettingsRow(row, this.network)
+      : { settings: null, ...msFileReadConcurrencyDefaults(this.network) };
     // 配置读取也是状态同步：新建的 Coordinator runtime 可能没有经历
     // 首次 refresh 的 topic 发布，读取到的权威快照必须立即广播给页面
     // 代理，否则页面会长期停留在旧的 unconfigured baseline。
@@ -354,7 +367,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       ...(repository.defaultPriceSettings ? { defaultPriceSettings: repository.defaultPriceSettings() } : {}),
       arbitrationServices: this.arbitrationServices.map(service => ({ ...service })),
       globalSettings: row?.settings ?? null,
-      ...readConcurrencyFromRow(row),
+      ...readConcurrencyFromRow(row, this.network),
       suppliers,
       supplierGeneration: this.supplierGeneration,
       sellerSettings: cloneSellerSettings(this.cachedSellerSettings),
@@ -365,20 +378,24 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   async getReadConcurrencySettings(): Promise<MsFileReadConcurrencySettings> {
     await this.ensureReady();
     const row = await (await this.repository).getGlobalSettings();
-    const settings = readConcurrencyFromRow(row);
+    const settings = readConcurrencyFromRow(row, this.network);
     this.cachedSettings = {
-      ...(row ? canonicalSettingsRow(row) : this.cachedSettings),
+      ...(row ? canonicalSettingsRow(row, this.network) : this.cachedSettings),
       ...settings,
     };
     return settings;
   }
 
-  async updateReadConcurrencySettings(input: MsFileReadConcurrencySettings): Promise<void> {
+  async updateReadConcurrencySettings(input: Partial<MsFileReadConcurrencySettings>): Promise<void> {
     await this.ensureReady();
-    const settings = normalizeMsFileReadConcurrencySettings(input);
+    const current = await this.getReadConcurrencySettings();
+    const merged = { ...current, ...input };
+    const settings = normalizeMsFileReadConcurrencySettings(merged);
     if (!settings) assertReadConcurrencySettings(input);
     const updatedAt = this.now();
-    await (await this.repository).putReadConcurrencySettings(settings!, updatedAt);
+    const patch: Partial<MsFileReadConcurrencySettings> = {};
+    for (const key of Object.keys(input) as (keyof MsFileReadConcurrencySettings)[]) (patch as Record<string, unknown>)[key] = (input as Record<string, unknown>)[key];
+    await (await this.repository).putReadConcurrencySettings(patch, updatedAt);
     this.cachedSettings = {
       settings: this.cachedSettings.settings,
       ...settings!,
@@ -388,26 +405,51 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   }
 
   async resetReadConcurrencySettings(): Promise<void> {
-    await this.updateReadConcurrencySettings({ ...MSFILE_READ_CONCURRENCY_RECOMMENDED });
+    await this.ensureReady();
+    await (await this.repository).resetReadConcurrencySettings?.();
+    const row = await (await this.repository).getGlobalSettings();
+    const settings = readConcurrencyFromRow(row, this.network);
+    this.cachedSettings = { settings: this.cachedSettings.settings, ...settings, updatedAt: null };
+    this.emit();
   }
 
-  async updateGlobalPriceSettings(input: MsFileGlobalPriceSettings): Promise<void> {
+  async updateGlobalPriceSettings(input: Partial<MsFileGlobalPriceSettings>): Promise<void> {
     await this.ensureReady();
-    assertAmount(input?.seedMaxPriceSatoshis, "seedMaxPriceSatoshis");
-    assertAmount(input?.blockMaxPriceSatoshis, "blockMaxPriceSatoshis");
+    const current = (await (await this.repository).getGlobalSettings())?.settings ?? {};
+    const merged = { ...current, ...input };
+    assertAmount((merged as Partial<MsFileGlobalPriceSettings>).seedMaxPriceSatoshis, "seedMaxPriceSatoshis");
+    assertAmount((merged as Partial<MsFileGlobalPriceSettings>).blockMaxPriceSatoshis, "blockMaxPriceSatoshis");
     const repository = await this.repository;
     const updatedAt = this.now();
+    const patch: Partial<MsFileGlobalPriceSettings> = {};
+    for (const key of Object.keys(input) as (keyof MsFileGlobalPriceSettings)[]) (patch as Record<string, unknown>)[key] = (input as Record<string, unknown>)[key];
     await repository.putGlobalSettings(
-      { seedMaxPriceSatoshis: input.seedMaxPriceSatoshis, blockMaxPriceSatoshis: input.blockMaxPriceSatoshis },
+      patch,
       updatedAt,
     );
+    const effective = (await repository.getGlobalSettings())?.settings ?? null;
     this.cachedSettings = {
-      settings: { ...input },
+      settings: effective,
       mediaBlockReadConcurrency: this.cachedSettings.mediaBlockReadConcurrency,
       globalSeedReadConcurrency: this.cachedSettings.globalSeedReadConcurrency,
       globalBlockReadConcurrency: this.cachedSettings.globalBlockReadConcurrency,
       globalStatConcurrency: this.cachedSettings.globalStatConcurrency,
       updatedAt,
+    };
+    this.emit();
+  }
+
+  async resetGlobalPriceSettings(keys?: (keyof MsFileGlobalPriceSettings)[]): Promise<void> {
+    await this.ensureReady();
+    await (await this.repository).resetGlobalSettings?.(keys);
+    const row = await (await this.repository).getGlobalSettings();
+    this.cachedSettings = {
+      settings: row?.settings ?? null,
+      mediaBlockReadConcurrency: this.cachedSettings.mediaBlockReadConcurrency,
+      globalSeedReadConcurrency: this.cachedSettings.globalSeedReadConcurrency,
+      globalBlockReadConcurrency: this.cachedSettings.globalBlockReadConcurrency,
+      globalStatConcurrency: this.cachedSettings.globalStatConcurrency,
+      updatedAt: null,
     };
     this.emit();
   }
@@ -427,12 +469,18 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     return cloneSellerSettings(this.cachedSellerSettings);
   }
 
-  async updateSellerSettings(input: MsFileSellerSettings): Promise<void> {
+  async updateSellerSettings(input: Partial<MsFileSellerSettings>): Promise<void> {
     await this.ensureReady();
-    const normalized = normalizeMsFileSellerSettings(input);
-    const settings = normalized && normalizeMsFileSellerSettings(withRequiredArbitrators(normalized, this.arbitrationServices));
+    const repository = await this.repository;
+    const current = (await repository.getSellerSettings?.()) ?? msFileDefaultSellerSettings(this.network);
+    const merged = { ...current, ...input };
+    const normalized = normalizeMsFileSellerSettings(this.network, merged);
+    const settings = normalized && normalizeMsFileSellerSettings(this.network, withRequiredArbitrators(normalized, this.arbitrationServices));
     if (!settings) throw new Error("MSFile 卖方设置不合法（包含固定仲裁方的总数也须在限制内）");
-    await (await this.repository).putSellerSettings(settings, this.now());
+    // 仅保存明确提交的字段，即使等于缺省也保留。
+    const patch: Partial<MsFileSellerSettings> = {};
+    for (const key of Object.keys(input) as (keyof MsFileSellerSettings)[]) (patch as Record<string, unknown>)[key] = (input as Record<string, unknown>)[key];
+    await (await this.repository).putSellerSettings(patch, this.now());
     this.cachedSellerSettings = cloneSellerSettings(settings);
     this.sellerStatus = this.onSellerSettingsChanged
       ? await this.onSellerSettingsChanged(cloneSellerSettings(settings))
@@ -442,22 +490,41 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     this.emit();
   }
 
+  async resetSellerSettings(keys?: (keyof MsFileSellerSettings)[]): Promise<void> {
+    await this.ensureReady();
+    await (await this.repository).resetSellerSettings?.(keys);
+    await this.loadSellerSettings();
+    this.statCache.clear();
+    this.emit();
+  }
+
   /** 读取当前 Key 的 BitFS 自动购买策略；旧文件或旧 Repository 使用关闭态缺省值。 */
   async getBitfsBuyerSettings(): Promise<MsFileBitfsBuyerSettings> {
     await this.ensureReady();
     const repository = await this.repository;
     const settings = await repository.getBitfsBuyerSettings?.();
-    return settings ? { ...settings } : { ...MSFILE_BITFS_BUYER_SETTINGS_DEFAULT };
+    return settings ? { ...settings } : msFileBitfsBuyerSettingsDefault(this.network);
   }
 
-  /** 原子保存 BitFS 自动购买策略；既有购买会话继续使用开池时固定的证据。 */
-  async updateBitfsBuyerSettings(input: MsFileBitfsBuyerSettings): Promise<void> {
+  /** 原子保存 BitFS 自动购买策略；既有购买会话继续使用开池时固定的证据。仅保存明确提交的字段。 */
+  async updateBitfsBuyerSettings(input: Partial<MsFileBitfsBuyerSettings>): Promise<void> {
     await this.ensureReady();
-    const settings = normalizeMsFileBitfsBuyerSettings(input);
+    const current = await this.getBitfsBuyerSettings();
+    const merged = { ...current, ...input };
+    const settings = normalizeMsFileBitfsBuyerSettings(this.network, merged);
     if (!settings) throw new Error("MSFile BitFS 买方设置不合法");
     const repository = await this.repository;
     if (!repository.putBitfsBuyerSettings) throw new Error("当前 MSFile 存储不支持 BitFS 买方设置");
-    await repository.putBitfsBuyerSettings(settings, this.now());
+    const patch: Partial<MsFileBitfsBuyerSettings> = {};
+    for (const key of Object.keys(input) as (keyof MsFileBitfsBuyerSettings)[]) (patch as Record<string, unknown>)[key] = (input as Record<string, unknown>)[key];
+    await repository.putBitfsBuyerSettings(patch, this.now());
+  }
+
+  async resetBitfsBuyerSettings(keys?: (keyof MsFileBitfsBuyerSettings)[]): Promise<void> {
+    await this.ensureReady();
+    const repository = await this.repository;
+    if (!repository.resetBitfsBuyerSettings) throw new Error("当前 MSFile 存储不支持 BitFS 买方设置重置");
+    await repository.resetBitfsBuyerSettings(keys);
   }
 
   /** Coordinator 索引、transport 或销售会话变化时更新唯一运行状态。 */
@@ -1149,20 +1216,21 @@ function readConcurrencyFromRow(row: {
   globalSeedReadConcurrency?: number;
   globalBlockReadConcurrency?: number;
   globalStatConcurrency?: number;
-} | null): MsFileReadConcurrencySettings {
+} | null, network: BsvNetwork): MsFileReadConcurrencySettings {
+  const defaults = msFileReadConcurrencyDefaults(network);
   const candidate = {
-    mediaBlockReadConcurrency: row?.mediaBlockReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.mediaBlockReadConcurrency,
-    globalSeedReadConcurrency: row?.globalSeedReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalSeedReadConcurrency,
-    globalBlockReadConcurrency: row?.globalBlockReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalBlockReadConcurrency,
-    globalStatConcurrency: row?.globalStatConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalStatConcurrency,
+    mediaBlockReadConcurrency: row?.mediaBlockReadConcurrency ?? defaults.mediaBlockReadConcurrency,
+    globalSeedReadConcurrency: row?.globalSeedReadConcurrency ?? defaults.globalSeedReadConcurrency,
+    globalBlockReadConcurrency: row?.globalBlockReadConcurrency ?? defaults.globalBlockReadConcurrency,
+    globalStatConcurrency: row?.globalStatConcurrency ?? defaults.globalStatConcurrency,
   };
-  return normalizeMsFileReadConcurrencySettings(candidate) ?? { ...MSFILE_READ_CONCURRENCY_RECOMMENDED };
+  return normalizeMsFileReadConcurrencySettings(candidate) ?? { ...defaults };
 }
 
-function canonicalSettingsRow(row: import("./storage/msfileRepository.js").MsFileGlobalSettingsSnapshot): MsFileGlobalSettingsSnapshotLike {
+function canonicalSettingsRow(row: import("./storage/msfileRepository.js").MsFileGlobalSettingsSnapshot, network: BsvNetwork): MsFileGlobalSettingsSnapshotLike {
   return {
     settings: row.settings,
-    ...readConcurrencyFromRow(row),
+    ...readConcurrencyFromRow(row, network),
     updatedAt: row.updatedAt,
   };
 }

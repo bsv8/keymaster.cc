@@ -1,9 +1,11 @@
 import { defineWorkerRequestRoute } from "@keymaster/contracts";
-import type { CoordinatorResponse, CoordinatorVaultStatus, SessionEpoch } from "@keymaster/contracts";
+import type { BsvNetwork, CoordinatorResponse, CoordinatorVaultStatus, SessionEpoch } from "@keymaster/contracts";
 import { AUTO_LOCK_NEVER_TIMEOUT_MS, isValidAutoLockTimeoutMs, normalizeAutoLockTimeoutMs } from "@keymaster/contracts";
 
 export interface WorkerAutoLockPorts {
   session(): { sessionEpoch: SessionEpoch; runGeneration: string; vaultStatus: CoordinatorVaultStatus };
+  /** 当前钱包网络；计时器重排与更新校验需要显式网络，禁止默认。 */
+  network(): BsvNetwork;
   timeout(): number | undefined;
   commitTimeout(timeoutMs: number): void;
   deadline(): number | undefined;
@@ -26,7 +28,7 @@ export function createWorkerAutoLock(ports: WorkerAutoLockPorts) {
   function reset(): void {
     pause();
     if (ports.keepUnlocked()) return;
-    const timeoutMs = normalizeAutoLockTimeoutMs(ports.timeout());
+    const timeoutMs = normalizeAutoLockTimeoutMs(ports.network(), ports.timeout());
     ports.commitTimeout(timeoutMs);
     if (timeoutMs === AUTO_LOCK_NEVER_TIMEOUT_MS) return;
     const session = ports.session();
@@ -48,9 +50,12 @@ export function createWorkerAutoLock(ports: WorkerAutoLockPorts) {
     }
     const timeoutMs = request.settings?.timeoutMs;
     if (!isValidAutoLockTimeoutMs(timeoutMs)) return { requestId, sessionEpoch: epoch, ack: { status: "validation-error", message: "Invalid auto-lock timeout" } };
-    // The combined legacy settings snapshot remains one atomic authority transaction.
-    await ports.persistTimeout(timeoutMs);
-    ports.commitTimeout(timeoutMs);
+    // 只有明确的用户设置更新命令才能写入用户覆盖；计时器重排只走 commitTimeout（内存生效值）。
+    // 有效值按当前钱包网络校验，网络由调用方显式提供。
+    const network = ports.network();
+    const normalized = normalizeAutoLockTimeoutMs(network, timeoutMs);
+    await ports.persistTimeout(normalized);
+    ports.commitTimeout(normalized);
     if (ports.session().vaultStatus === "unlocked") reset();
     else pause();
     ports.publishSettings();

@@ -10,6 +10,7 @@ import type {
   MsFileCollectorConfig,
   MsFileCollectorConfigInput,
   MsFileCollectorStatus,
+  MsFileGlobalPriceSettings,
   MsFilePendingApprovalView,
   MsFileReadConcurrencySettings,
   MsFileSatoshiAmount,
@@ -25,7 +26,6 @@ import {
   MSFILE_MAX_BLOCK_BYTES,
   MSFILE_MAX_SEED_BYTES,
   MSFILE_READ_CONCURRENCY_HARD_LIMITS,
-  MSFILE_READ_CONCURRENCY_RECOMMENDED,
   normalizeMsFileReadConcurrencySettings,
   normalizeMsFileSatoshiAmount,
 } from "@keymaster/contracts";
@@ -95,7 +95,11 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
   const statusFallback: MsFileStatusResourceSnapshot = {
     status: service.status(),
     globalSettings: null,
-    ...MSFILE_READ_CONCURRENCY_RECOMMENDED,
+    // statusResource 的并发字段仅用于重载触发，不展示：首载前用零值占位，不伪装成某网络缺省。
+    mediaBlockReadConcurrency: 0,
+    globalSeedReadConcurrency: 0,
+    globalBlockReadConcurrency: 0,
+    globalStatConcurrency: 0,
     approvals: [],
   };
   const statusResource = useOptionalResourceSelector<MsFileStatusResourceSnapshot, MsFileStatusResourceSnapshot>(
@@ -112,7 +116,13 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
 
   const [seedDraft, setSeedDraft] = useState<AmountDraft>({ text: "", unlimited: false });
   const [blockDraft, setBlockDraft] = useState<AmountDraft>({ text: "", unlimited: false });
-  const [concurrencyDraftState, setConcurrencyDraftState] = useState<ConcurrencyDraft>(() => concurrencyDraft(MSFILE_READ_CONCURRENCY_RECOMMENDED));
+  // 并发输入框初始为空（ honest loading 态）：reload 成功后由生效快照回填；未加载前保存会被校验拒绝，不产生写入。
+  const [concurrencyDraftState, setConcurrencyDraftState] = useState<ConcurrencyDraft>(() => ({
+    mediaBlockReadConcurrency: "",
+    globalSeedReadConcurrency: "",
+    globalBlockReadConcurrency: "",
+    globalStatConcurrency: "",
+  }));
   const [nameDraft, setNameDraft] = useState("");
   const [keyDraft, setKeyDraft] = useState("");
   const [addressesDraft, setAddressesDraft] = useState("");
@@ -132,6 +142,8 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
   // 测试结果绑定被测地址：地址变化后旧结果不再展示（渲染时按地址过滤）。
   const [collectorTestResult, setCollectorTestResult] = useState<{ endpoint: string; ok: boolean; text: string } | null>(null);
   const collectorTestSeqRef = useRef(0);
+  const initialConcurrencyRef = useRef<MsFileReadConcurrencySettings | null>(null);
+  const initialPriceRef = useRef<MsFileGlobalPriceSettings | null>(null);
   // 首次配置读取成功前禁用开关和添加入口。
   const [collectorConfigReady, setCollectorConfigReady] = useState(false);
   const [collectorConfigLoadFailed, setCollectorConfigLoadFailed] = useState(false);
@@ -177,16 +189,19 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
     if (!snapshot?.globalSettings) return;
     setSeedDraft(toDraft(snapshot.globalSettings.seedMaxPriceSatoshis));
     setBlockDraft(toDraft(snapshot.globalSettings.blockMaxPriceSatoshis));
+    initialPriceRef.current = { ...snapshot.globalSettings };
   }, [snapshot?.globalSettings]);
 
   useEffect(() => {
     if (!snapshot) return;
-    setConcurrencyDraftState(concurrencyDraft({
+    const effective = {
       mediaBlockReadConcurrency: snapshot.mediaBlockReadConcurrency,
       globalSeedReadConcurrency: snapshot.globalSeedReadConcurrency,
       globalBlockReadConcurrency: snapshot.globalBlockReadConcurrency,
       globalStatConcurrency: snapshot.globalStatConcurrency,
-    }));
+    };
+    setConcurrencyDraftState(concurrencyDraft(effective));
+    initialConcurrencyRef.current = { ...effective };
   }, [snapshot?.mediaBlockReadConcurrency, snapshot?.globalSeedReadConcurrency, snapshot?.globalBlockReadConcurrency, snapshot?.globalStatConcurrency]);
 
   function editCollectorDraft(value: string | null) {
@@ -291,22 +306,20 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
       setError(t("msfile.errors.default", { defaultValue: "Block limit must be a positive amount or explicit unlimited" }));
       return;
     }
+    const initial = initialPriceRef.current;
+    const patch: Partial<MsFileGlobalPriceSettings> = {};
+    if (initial) {
+      if (seedValue !== initial.seedMaxPriceSatoshis) (patch as Record<string, unknown>).seedMaxPriceSatoshis = seedValue;
+      if (blockValue !== initial.blockMaxPriceSatoshis) (patch as Record<string, unknown>).blockMaxPriceSatoshis = blockValue;
+      if (Object.keys(patch).length === 0) return;
+    } else return;
     try {
-      await service.updateGlobalPriceSettings({ seedMaxPriceSatoshis: seedValue!, blockMaxPriceSatoshis: blockValue! });
+      await service.updateGlobalPriceSettings(patch);
+      initialPriceRef.current = { ...initial, ...patch };
       setStatusMessage(t("msfile.settings.saved", { defaultValue: "Saved." }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  }
-
-  async function restorePriceDefaults() {
-    if (!snapshot?.defaultPriceSettings) return;
-    setError(null); setStatusMessage(null);
-    try {
-      await service.updateGlobalPriceSettings({ ...snapshot.defaultPriceSettings });
-      await reload();
-      setStatusMessage(t("msfile.settings.defaults.restored", { defaultValue: "已恢复当前网络的缺省价格上限。" }));
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
   async function saveConcurrencySettings() {
@@ -324,22 +337,19 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
       }));
       return;
     }
+    const initial = initialConcurrencyRef.current;
+    const patch: Partial<MsFileReadConcurrencySettings> = {};
+    if (initial) {
+      for (const key of Object.keys(candidate) as (keyof MsFileReadConcurrencySettings)[]) {
+        if ((candidate as unknown as Record<string, unknown>)[key] !== (initial as unknown as Record<string, unknown>)[key]) {
+          (patch as unknown as Record<string, unknown>)[key] = (candidate as unknown as Record<string, unknown>)[key];
+        }
+      }
+      if (Object.keys(patch).length === 0) return;
+    } else return;
     try {
-      await service.updateReadConcurrencySettings(candidate);
-      setStatusMessage(t("msfile.settings.readConcurrency.saved", {
-        defaultValue: "并发设置已保存。新媒体 Session 使用媒体值；之后排队的读取使用全局值。",
-      }));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }
-
-  async function restoreRecommendedConcurrency() {
-    setError(null);
-    setStatusMessage(null);
-    try {
-      await service.resetReadConcurrencySettings();
-      setConcurrencyDraftState(concurrencyDraft(MSFILE_READ_CONCURRENCY_RECOMMENDED));
+      await service.updateReadConcurrencySettings(patch);
+      initialConcurrencyRef.current = candidate;
       setStatusMessage(t("msfile.settings.readConcurrency.saved", {
         defaultValue: "并发设置已保存。新媒体 Session 使用媒体值；之后排队的读取使用全局值。",
       }));
@@ -570,7 +580,6 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
             </div>
             <div className="msfile-settings__section-actions">
               <Button onClick={() => void savePriceLimits()}>{t("msfile.settings.save", { defaultValue: "Save price limits" })}</Button>
-              {snapshot?.defaultPriceSettings && <Button variant="ghost" onClick={() => void restorePriceDefaults()}>{t("msfile.settings.defaults.restore", { defaultValue: "恢复缺省值" })}</Button>}
             </div>
           </section>
 
@@ -631,9 +640,6 @@ function MsFileSettingsInner({ service }: { service: MsFileFileService }) {
           ) : null;
         })()}
         <div className="msfile-settings__section-actions">
-          <Button variant="secondary" onClick={() => void restoreRecommendedConcurrency()}>
-            {t("msfile.settings.readConcurrency.reset", { defaultValue: "恢复建议值" })}
-          </Button>
           <Button onClick={() => void saveConcurrencySettings()}>
             {t("msfile.settings.readConcurrency.save", { defaultValue: "保存并发设置" })}
           </Button>

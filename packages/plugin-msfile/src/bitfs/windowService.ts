@@ -16,11 +16,15 @@ export function createBitfsWindowSettings(coordinator: MsFileCoordinatorControl,
   }
   return {
     getSettingsSnapshot: () => control<BitfsSettingsSnapshot>({ type: "bitfs.settings.get" }),
-    updateSellerSettings: (input: BitfsSettingsSnapshot["sellerSettings"]) =>
+    updateSellerSettings: (input: Partial<BitfsSettingsSnapshot["sellerSettings"]>) =>
       control<void>({ type: "bitfs.settings.seller.update", input }),
+    resetSellerSettings: (keys?: (keyof BitfsSettingsSnapshot["sellerSettings"])[]) =>
+      control<void>({ type: "bitfs.settings.seller.reset", keys }),
     getBitfsBuyerSettings: () => control<MsFileBitfsBuyerSettings>({ type: "bitfs.settings.buyer.get" }),
-    updateBitfsBuyerSettings: (input: MsFileBitfsBuyerSettings) =>
+    updateBitfsBuyerSettings: (input: Partial<MsFileBitfsBuyerSettings>) =>
       control<void>({ type: "bitfs.settings.buyer.update", input }),
+    resetBitfsBuyerSettings: (keys?: (keyof MsFileBitfsBuyerSettings)[]) =>
+      control<void>({ type: "bitfs.settings.buyer.reset", keys }),
     testArbitrationService: ({ publicKeyHex, address }: { publicKeyHex: string; address: string }, signal?: AbortSignal) =>
       control<MsFileArbitrationConnectionStatus>({ type: "bitfs.arbitration.test", publicKeyHex, address }, signal),
     listBitfsArbitrations: () => control<MsFileArbitrationTask[]>({ type: "bitfs.arbitration.list" }),

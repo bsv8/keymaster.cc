@@ -7,6 +7,7 @@ export const settingsResources: I18nPluginResources = {
   resources: {
     en: {
       "settings.appearance.title": "Appearance",
+      "settings.appearance.description": "Choose theme mode and color template. Applies instantly.",
       "settings.appearance.mode": "Theme mode",
       "settings.appearance.accent": "Color template",
       "settings.appearance.accent.orange": "Amber",
@@ -107,6 +108,7 @@ export const settingsResources: I18nPluginResources = {
       "settings.crumb.settings": "设置",
       "settings.crumb.plugins": "插件",
       "settings.appearance.title": "外观",
+      "settings.appearance.description": "选择主题模式与模板色，切换立即生效。",
       "settings.appearance.mode": "主题模式",
       "settings.appearance.accent": "模板色",
       "settings.appearance.accent.orange": "橘黄",

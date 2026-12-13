@@ -195,30 +195,59 @@
 
 .muted { color: var(--text-dim); }
 
-/* ---------- System settings hook groups ---------- */
-.system-settings-page__groups { display: flex; flex-direction: column; gap: 28px; max-width: 760px; }
+/* ---------- System settings hook groups ----------
+ * 与 /settings/current-key 对齐：容器 gap 20 / max-width 1080，
+ * 每个分组框为 surface 底 + 边框 + 圆角 + 20px 内边距。 */
+.system-settings-page__groups { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
 .system-settings-page__group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 2px);
-  padding: 18px;
+  padding: 20px;
 }
 .system-settings-page__group-header { margin: 0 0 16px; }
-.system-settings-page__group h2 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+.system-settings-page__group h2 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+.system-settings-page__group > p { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
 .system-settings-page__item { display: flex; flex-direction: column; gap: 12px; }
 .system-settings-page__item h3 { margin: 0; font-size: 14px; }
 .system-settings-page__description { margin: -6px 0 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
 
-/* ---------- System status modules ---------- */
-.system-status-page { max-width: 960px; }
+/* ---------- System status modules ----------
+ * 与 /settings/current-key 对齐：容器 gap 20 / max-width 1080。 */
+.system-status-page { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
 .system-status-page__modules { display: flex; flex-direction: column; gap: 20px; }
 .system-status-page__module { background: var(--surface); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); padding: 20px; }
 .system-status-page__module-header { margin: 0 0 18px; }
-.system-status-page__module-header h2 { margin: 0; font-size: 17px; }
+.system-status-page__module-header h2 { margin: 0; font-size: 16px; }
 .system-status-page__module-header p, .system-status-page__empty { margin: 6px 0 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
+/* ---------- BSV Chain settings ----------
+ * 与 /settings/current-key 对齐：容器 + 按 P2PKH / WOC 语义分组的多个框。 */
+.bsv-chain-page { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
+.bsv-chain-page__sections { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.bsv-chain-page__section { display: flex; flex-direction: column; gap: 16px; min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); padding: 20px; }
+.bsv-chain-page__section-header { margin: 0; }
+.bsv-chain-page__section-header h2 { margin: 0; font-size: 16px; }
+.bsv-chain-page__section-header p { margin: 5px 0 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
+/* 嵌入 BSV Chain 分组框后，P2PKH 内部不再套第二层卡片，避免框中框。 */
+.bsv-chain-page__section .p2pkh-settings { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: none; }
+.bsv-chain-page__section .p2pkh-settings > p { margin: 0; color: var(--text-dim); font-size: 13px; }
+.bsv-chain-page__section .p2pkh-settings__fee-rates,
+.bsv-chain-page__section .p2pkh-settings__providers { margin-top: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: 0; }
+/* WOC 设置区：外层 bsv-chain 分组框已提供卡片，内层仅做纵向分组与分隔。 */
+.woc-settings { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.woc-settings__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.woc-settings__status { display: flex; flex-direction: column; gap: 8px; margin: 0; padding-top: 16px; border-top: 1px solid var(--border); }
+.woc-settings__status h4 { margin: 0; font-size: 14px; }
+.woc-settings__status p { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
+.woc-settings__error { margin: 0; color: var(--danger); font-size: 12px; }
+.woc-settings__warning { color: var(--text-dim); }
 @media (max-width: 640px) {
   .system-settings-page__group { padding: 14px; }
   .system-status-page__module { padding: 14px; }
+  .bsv-chain-page__section { padding: 14px; }
 }
 
 /* ---------- pm-state badges ---------- */
@@ -249,20 +278,28 @@
 
 /* ---------- Language settings page ----------
  * 硬切换 003：/settings/language 的独立详情页布局。
- * 复用 .settings-language 内部块的样式，本文件只补充页面壳层。
+ * 与 /settings/current-key 对齐：容器 gap 20 / max-width 1080，
+ * 语言选项独立成一个分组框。
  */
 .settings-language-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 720px;
+  gap: 20px;
+  min-width: 0;
+  max-width: 1080px;
 }
 
 .settings-language-page__section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 14px 16px;
+  border-radius: calc(var(--radius) + 2px);
+  padding: 20px;
+}
+@media (max-width: 640px) {
+  .settings-language-page__section { padding: 14px; }
 }
 
 /* 插件依赖总览与函数级详情，颜色沿用当前主题。 */
@@ -314,7 +351,24 @@
   .function-dependency__flow .function-dependency__arrow { transform: rotate(90deg); }
 }
 
-.plugin-manager { min-width: 0; }
+.plugin-manager { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
+
+/* 与 /settings/current-key 对齐：诊断区与依赖图按语义分成独立分组框。 */
+.plugin-manager__group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  padding: 20px;
+}
+.plugin-manager__group > h2 { margin: 0; font-size: 16px; }
+.plugin-manager__group > p { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
+@media (max-width: 640px) {
+  .plugin-manager__group { padding: 14px; }
+}
 
 .dependency-page-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; white-space: nowrap; cursor: pointer; }
 .dependency-page-toggle input { accent-color: var(--accent, #6495ed); }

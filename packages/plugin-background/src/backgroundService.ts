@@ -68,10 +68,10 @@ function normalizeBackgroundSyncSettings(settings: BackgroundSyncSettings | unde
   return { taskIntervals };
 }
 
-/** managed 任务的当前间隔；未配置时使用该任务自己的缺省间隔。 */
-function managedIntervalFor(settings: BackgroundSyncSettings, taskId: string): number {
+/** managed 任务的当前间隔；未配置时使用该任务在指定网络的缺省间隔。网络必须显式传递。 */
+function managedIntervalFor(network: import("@keymaster/contracts").BsvNetwork, settings: BackgroundSyncSettings, taskId: string): number {
   const configured = settings.taskIntervals[taskId];
-  return typeof configured === "number" ? configured : backgroundSyncDefaultIntervalMs(taskId);
+  return typeof configured === "number" ? configured : backgroundSyncDefaultIntervalMs(network, taskId);
 }
 
 /** 普通事件冷却时间：2 分钟。 */
@@ -201,7 +201,7 @@ export function createBackgroundService(_options: CreateBackgroundServiceOptions
 
     if ((BACKGROUND_MANAGED_SYNC_TASK_IDS as readonly string[]).includes(t.def.id)) {
       const settings = loadScheduleSettings();
-      interval = managedIntervalFor(settings, t.def.id);
+      interval = managedIntervalFor(networkOfTask(t.def), settings, t.def.id);
     } else {
       interval = t.def.intervalMs;
     }
@@ -342,10 +342,17 @@ export function createBackgroundService(_options: CreateBackgroundServiceOptions
     }
   }
 
-  /** managed 任务是否被「同步管理」关闭（间隔 0）。 */
+  /** managed 任务是否被「同步管理」关闭（间隔 0）。任务所属钱包网络必须显式可解析。 */
   function isManagedTaskOff(t: TaskRuntime): boolean {
     if (!(BACKGROUND_MANAGED_SYNC_TASK_IDS as readonly string[]).includes(t.def.id)) return false;
-    return managedIntervalFor(loadScheduleSettings(), t.def.id) <= 0;
+    return managedIntervalFor(networkOfTask(t.def), loadScheduleSettings(), t.def.id) <= 0;
+  }
+
+  /** 从任务归属解析钱包网络；无归属时拒绝静默回退，调用方必须显式提供。 */
+  function networkOfTask(def: BackgroundTaskDefinition): import("@keymaster/contracts").BsvNetwork {
+    const network = resolveKeyScope(def)?.bsvNetwork;
+    if (network !== "main" && network !== "test") throw new Error("background task requires explicit wallet network");
+    return network;
   }
 
   /**

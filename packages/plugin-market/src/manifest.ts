@@ -117,6 +117,7 @@ const definition = {
   }],
   async setup(ctx: PluginContext) {
     const market = createWindowMarket(ctx);
+    ctx.extension.registerSettingsReset?.(() => market.resetMarkets());
     const pages = ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view;
     pages.register({ kind: "page", path: "/settings/market", id: "market.settings", label: { key: "market.source.title", fallback: "Market sources" }, render: () => createElement(MarketSettingsPage, { market }) });
     ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("apps", "settings", {

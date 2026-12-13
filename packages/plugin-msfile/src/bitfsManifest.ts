@@ -83,6 +83,10 @@ const bitfs = {
     const content = ctx.capability(MSFILE_CONTENT_CAPABILITY);
     const fileService = ctx.capability(MSFILE_SERVICE_CAPABILITY);
     const service = createBitfsWindowSettings(coordinator, ctx.scope.signal);
+    ctx.extension.registerSettingsReset?.(async () => {
+      await service.resetSellerSettings();
+      await service.resetBitfsBuyerSettings();
+    });
     const lane = new BitfsP2pLane(() => ctx.optionalCapability(P2PKH_PROTOCOL_SPEND_CAPABILITY));
     const buyer = createBitfsBuyerWindowRuntime({
       coordinator, service, content, staging, journal, lifecycle: ctx.scope.signal,

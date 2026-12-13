@@ -1,4 +1,4 @@
-import { CHAIN_FEE_READER_CAPABILITY } from "@keymaster/contracts";
+import { CHAIN_FEE_READER_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY } from "@keymaster/contracts";
 import { BACKGROUND_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
 import { bindBackgroundUi } from "./BackgroundResourceContext.js";
@@ -185,6 +185,7 @@ const backgroundPluginDefinition = {
     ],
     dependencies: defineRuntimeUnitDependencies([
       { capability: BACKGROUND_COORDINATOR_CLIENT_BINDING_CAPABILITY, sourceRuntime: "window-main", reason: "声明本插件的受限 Coordinator 连接" },
+      { capability: VAULT_WALLET_STATE_CAPABILITY, sourceRuntime: "window-main", reason: "按当前钱包网络查询同步间隔缺省值" },
       { capability: RESOURCE_REGISTRY_CAPABILITY, sourceRuntime: "window-main", reason: "本单元的 setup 或 UI 使用" },
       { capability: I18N_SERVICE_CAPABILITY, sourceRuntime: "window-main", reason: "本单元的 setup 或 UI 使用" },
       { capability: OWNED_RESOURCE_ACCESS_CAPABILITY, reason: "读取本实例资源" },

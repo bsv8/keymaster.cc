@@ -45,6 +45,8 @@ export function normalizeBackgroundSyncSettings(settings: CoordinatorBackgroundS
 export interface WorkerBackgroundPorts {
   createTaskRuntime(input: Omit<TaskRuntime, "state" | "instanceId">): TaskRuntime;
   state(): { scheduleSettings: CoordinatorBackgroundSyncSettings; vaultStatus: CoordinatorVaultStatus; sessionEpoch: SessionEpoch; runGeneration: string; activePublicKeyHex?: string };
+  /** 当前钱包网络；缺省值查询必须显式传递，禁止默认。 */
+  network(): import("@keymaster/contracts").BsvNetwork;
   blockedReason(runtime: TaskRuntime): string | undefined;
   isAvailabilityBlocked(reason: string | undefined): boolean;
   publish(event: Omit<BackgroundSnapshotEvent, "topic" | "backgroundSnapshotRevision">): void;
@@ -122,7 +124,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
   let smartSyncDebounceMs = WOC_IDLE_SYNC_DEBOUNCE_MS;
   function managedIntervalFor(taskId: string): number {
     const configured = deps.state().scheduleSettings.taskIntervals[taskId];
-    return typeof configured === "number" ? configured : backgroundSyncDefaultIntervalMs(taskId);
+    return typeof configured === "number" ? configured : backgroundSyncDefaultIntervalMs(deps.network(), taskId);
   }
 
   function cancelSmartSyncIdleTimer(): void {
@@ -385,9 +387,10 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     const nextSettings = normalizeBackgroundSyncSettings(request.settings);
     await deps.persistSettings(nextSettings);
     deps.commitSettings(nextSettings);
+    const network = deps.network();
     for (const runtime of taskRuntimes.values()) {
       if (runtime.syncPolicy !== "managed") continue;
-      runtime.intervalMs = nextSettings.taskIntervals[runtime.id] ?? backgroundSyncDefaultIntervalMs(runtime.id);
+      runtime.intervalMs = nextSettings.taskIntervals[runtime.id] ?? backgroundSyncDefaultIntervalMs(network, runtime.id);
       scheduleRuntime(runtime);
     }
 
@@ -572,7 +575,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
       if (runtime && deps.state().vaultStatus === "unlocked" && deps.state().activePublicKeyHex) void executeTask(runtime.id, reason);
     }
   }
-  const route = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: `background.${string}` }>>({
+  const route = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "background.run-now" | "background.trigger" | "background.cancel" | "background.cancel-by-key" | "background.settings.update" }>>({
     kinds: ["background.run-now", "background.trigger", "background.cancel", "background.cancel-by-key", "background.settings.update"],
     policy: () => ({ scheduling: "serial", validateEpoch: true }),
     async execute(request, call) {

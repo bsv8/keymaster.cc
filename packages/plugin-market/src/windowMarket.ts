@@ -77,6 +77,7 @@ export function createWindowMarket(ctx: PluginContext) {
     syncNow: (marketId?: string) => call<unknown>({ type: "sync-now", ...(marketId === undefined ? {} : { marketId }) }).then(() => undefined),
     configureMarket: (input: { name: string; directoryUrl: string }) => call<{ marketId: string }>({ type: "configure-market", ...input }),
     discardMarket: (marketId: string) => call<unknown>({ type: "discard-market", marketId }).then(() => undefined),
+    resetMarkets: () => call<unknown>({ type: "reset-markets" }).then(() => undefined),
     addManual: (input: { url: string }) => call<{ pendingId: string }>({ type: "add-manual", ...input }),
     updateManual: (pendingId: string, input: { url: string }) => call<unknown>({ type: "update-manual", pendingId, ...input }).then(() => undefined),
     retry: (pendingId: string) => call<unknown>({ type: "retry", pendingId }).then(() => undefined),

@@ -26,7 +26,15 @@ export function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   const wallet = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
   const cryptoProvider = ctx.capability(VAULT_WORKER_CRYPTO_CAPABILITY);
   const files = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
-  const { repository, appDirectory } = configureConnectStorageRepository({ durablePolicy: files, sessions: files, commandHistory: files });
+  const { repository, appDirectory } = configureConnectStorageRepository({
+    durablePolicy: files, sessions: files, commandHistory: files,
+    // 缺省值按钱包网络查询；setup 可能早于钱包就绪，首次需要缺省时才解析网络。
+    network: () => {
+      const network = wallet.snapshot().activeKeyIdentity?.bsvNetwork;
+      if (network !== "main" && network !== "test") throw new Error("Connect settings network is unavailable");
+      return network;
+    },
+  });
   const domains = openDomainDirectory(files);
   const sources = new Map<string, Source>(), peers = new Map<string, Sink>(), decisions = new Map<string, Promise<void>>();
   const appCrypto = new Map<string, Awaited<ReturnType<typeof cryptoProvider.createActiveKeyCrypto>>>();
@@ -150,6 +158,7 @@ export function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
     case "disconnect": return host.disconnect(command.key);
     case "focus": return host.focus(command.connectionId);
     case "opening": return host.setApplicationOpenMode(command.mode);
+    case "opening-reset": return host.resetApplicationOpenMode();
     case "list": await directory.list();return;
     case "favorite": return directory.toggleFavorite(command.key);
     case "select": return directory.select(command.key,command.selection);

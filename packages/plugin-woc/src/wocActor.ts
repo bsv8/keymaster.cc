@@ -38,7 +38,7 @@ import type {
 } from "@keymaster/contracts";
 import type { Message, MessageBus } from "webloom-framework";
 import { WOC_PRIORITY } from "@keymaster/contracts";
-import { DEFAULT_WOC_CONFIG, normalizeWocConfig } from "./wocSettings.js";
+import { WOC_BASE_URL, normalizeWocConfig } from "./wocSettings.js";
 import {
   WOC_ACTOR_ACCEPT_CONCURRENCY,
   WOC_ACTOR_TARGET,
@@ -147,8 +147,15 @@ export interface CreateWocActorOptions {
   initialConfig?: Partial<WocConfig>;
 }
 
-export function createWocActor(options: CreateWocActorOptions = {}): WocActorHandle {
-  let config: WocConfig = normalizeWocConfig({ ...DEFAULT_WOC_CONFIG, ...options.initialConfig });
+export function createWocActor(options: CreateWocActorOptions & { network: () => BsvNetwork }): WocActorHandle {
+  // setup 可能早于钱包就绪（冷启动无钱包时没有网络）：缺省值不在创建时解析，
+  // 首次真正需要完整配置时才按显式网络查询；updateConfig 写入有效值后不再需要缺省。
+  const pendingInitial: Partial<WocConfig> = { ...options.initialConfig };
+  let config: WocConfig | undefined;
+  function cfg(): WocConfig {
+    if (!config) config = normalizeWocConfig(pendingInitial, options.network());
+    return config;
+  }
   const configListeners = new Set<(c: WocConfig) => void>();
   const queueListeners = new Set<(s: WocQueueSnapshot) => void>();
   let messageBus: MessageBus | null = null;
@@ -170,7 +177,7 @@ export function createWocActor(options: CreateWocActorOptions = {}): WocActorHan
   }
 
   function emitConfig() {
-    for (const l of configListeners) l(config);
+    for (const l of configListeners) l({ ...cfg() });
   }
 
   function snapshot(): WocQueueSnapshot {
@@ -200,8 +207,8 @@ export function createWocActor(options: CreateWocActorOptions = {}): WocActorHan
   function nextSendAt(): number {
     const now = Date.now();
     const merged = prune(localTimestamps, now);
-    const devRate = config.baseUrl === DEFAULT_WOC_CONFIG.baseUrl && devPublicRate > 0 ? devPublicRate : Infinity;
-    const rate = Math.max(Math.min(config.requestsPerSecond, devRate), 0.0001);
+    const devRate = cfg().baseUrl === WOC_BASE_URL && devPublicRate > 0 ? devPublicRate : Infinity;
+    const rate = Math.max(Math.min(cfg().requestsPerSecond, devRate), 0.0001);
     const last = localTimestamps.at(-1);
     const spacing = last === undefined ? now : last + 1000 / rate;
     const maxInWindow = Math.max(1, Math.floor(rate));
@@ -340,7 +347,7 @@ export function createWocActor(options: CreateWocActorOptions = {}): WocActorHan
     if (network === "test" && testProxyPath && /^\/[a-z0-9/_-]+$/u.test(testProxyPath) && !testProxyPath.startsWith("//")) {
       return `${testProxyPath.replace(/\/+$/u, "")}/test${path}`;
     }
-    return `${config.baseUrl}${networkPath(network)}${path}`;
+    return `${cfg().baseUrl}${networkPath(network)}${path}`;
   }
 
   let transportFailures = 0;
@@ -693,7 +700,7 @@ export function createWocActor(options: CreateWocActorOptions = {}): WocActorHan
   ): Promise<WocTransactionObservation> {
     if (opts.signal.aborted) return Promise.reject(opts.signal.reason);
     const txid = normalizeTxidHex(canonicalTxid);
-    const key = `${config.baseUrl}:${network}:${txid}`;
+    const key = `${cfg().baseUrl}:${network}:${txid}`;
     let observation = transactionObservations.get(key);
     if (!observation) {
       const signal = new AbortController().signal;
@@ -1064,9 +1071,16 @@ export function createWocActor(options: CreateWocActorOptions = {}): WocActorHan
   return {
     attach,
     detach,
-    getConfig: () => ({ ...config }),
+    getConfig: () => ({ ...cfg() }),
     updateConfig(input) {
-      const next: WocConfig = { ...config, ...input };
+      // 已有生效配置直接合并；尚无则先用本次输入补全，缺失字段才按显式网络查缺省。
+      // baseUrl 锁定只读，缺失时直接用锁定值，不涉及网络选择。
+      const base = config ?? pendingInitial;
+      const next: WocConfig = { ...base, ...input } as WocConfig;
+      if (next.baseUrl === undefined) next.baseUrl = WOC_BASE_URL;
+      if (next.requestsPerSecond === undefined && config === undefined) {
+        next.requestsPerSecond = normalizeWocConfig(pendingInitial, options.network()).requestsPerSecond;
+      }
       if (input.baseUrl !== undefined) next.baseUrl = input.baseUrl.replace(/\/+$/, "");
       if (input.requestsPerSecond !== undefined) {
         if (!(input.requestsPerSecond > 0)) {

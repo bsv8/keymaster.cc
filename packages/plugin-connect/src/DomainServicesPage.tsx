@@ -36,13 +36,16 @@ export function DomainServicesPage({ services }: { services: DomainSettingsClien
     catch (failure) { setError(failure instanceof Error ? failure.message : translate("connect.domain.saveFailed")); }
     finally { setBusy(false); }
   }
-  return <div className="apps-page">
-    <PageHeader title={translate("connect.domain.title")} />
-    <section aria-label={translate("connect.domain.builtin")}>
+  return <div className="apps-page domain-services-page">
+    <PageHeader
+      title={translate("connect.domain.title")}
+      description={translate("connect.domain.description", { defaultValue: "Manage built-in and third-party domain services." })}
+    />
+    <section className="domain-services-page__group" aria-label={translate("connect.domain.builtin")}>
       <h2>{translate("connect.domain.default")}</h2>
       <p>.bsv8</p>
     </section>
-    <section aria-label={translate("connect.domain.thirdParty")}>
+    <section className="domain-services-page__group" aria-label={translate("connect.domain.thirdParty")}>
       <h2>{translate("connect.domain.thirdParty")}</h2>
       {rows.map(service => <div key={service.id} className="app-details__row">
         <div>

@@ -18,6 +18,10 @@
 export const P2PKH_SETTING_FILE_NAME = "setting.json";
 export const P2PKH_SETTING_FORMAT = "keymaster.p2pkh-setting";
 export const P2PKH_SETTING_VERSION = 1;
+/** 硬切换后的用户原始设置路径：仅保存明确设置的字段，旧文件不读取。 */
+export const P2PKH_USER_SETTING_FILE_NAME = "user-setting.json";
+export const P2PKH_USER_SETTING_FORMAT = "keymaster.p2pkh-user-setting";
+export const P2PKH_USER_SETTING_VERSION = 1;
 /** 设置文件硬上限：4 KiB。 */
 export const P2PKH_SETTING_MAX_BYTES = 4 * 1024;
 
@@ -132,6 +136,57 @@ export function serializeP2pkhSettingFile(setting: P2pkhResolvedSetting): Uint8A
     version: P2PKH_SETTING_VERSION,
     ...(Object.keys(providerConfigs).length === 0 ? {} : { providerConfigs }),
   };
+  return new TextEncoder().encode(`${JSON.stringify(document, null, 2)}\n`);
+}
+
+/** 用户原始设置：仅保存明确设置的 WOC 频率，不保存锁定的 baseUrl。 */
+export interface P2pkhUserSettingOverrides {
+  providerConfigs?: {
+    woc?: {
+      requestsPerSecond?: number;
+    };
+  };
+}
+
+export function parseP2pkhUserSettingFile(bytes: Uint8Array): P2pkhUserSettingOverrides | undefined {
+  if (bytes.byteLength === 0 || bytes.byteLength > P2PKH_SETTING_MAX_BYTES) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed)) return undefined;
+  if (parsed.format !== P2PKH_USER_SETTING_FORMAT || parsed.version !== P2PKH_USER_SETTING_VERSION) return undefined;
+  const out: P2pkhUserSettingOverrides = {};
+  if (parsed.providerConfigs !== undefined) {
+    if (!isRecord(parsed.providerConfigs)) return undefined;
+    for (const key of Object.keys(parsed.providerConfigs)) {
+      if (key !== "woc") return undefined;
+    }
+    const woc = (parsed.providerConfigs as Record<string, unknown>).woc;
+    if (woc !== undefined) {
+      if (!isRecord(woc)) return undefined;
+      for (const key of Object.keys(woc)) {
+        if (key !== "requestsPerSecond") return undefined;
+      }
+      if (woc.requestsPerSecond !== undefined) {
+        if (!Number.isSafeInteger(woc.requestsPerSecond) || (woc.requestsPerSecond as number) <= 0) return undefined;
+        out.providerConfigs = { woc: { requestsPerSecond: woc.requestsPerSecond as number } };
+      }
+    }
+  }
+  return out;
+}
+
+export function serializeP2pkhUserSettingFile(overrides: P2pkhUserSettingOverrides): Uint8Array {
+  const document: Record<string, unknown> = {
+    format: P2PKH_USER_SETTING_FORMAT,
+    version: P2PKH_USER_SETTING_VERSION,
+  };
+  if (overrides.providerConfigs?.woc?.requestsPerSecond !== undefined) {
+    (document as Record<string, unknown>).providerConfigs = { woc: { requestsPerSecond: overrides.providerConfigs.woc.requestsPerSecond } };
+  }
   return new TextEncoder().encode(`${JSON.stringify(document, null, 2)}\n`);
 }
 

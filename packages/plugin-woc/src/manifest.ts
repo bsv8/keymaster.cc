@@ -1,3 +1,4 @@
+import { defaultWocConfig } from "./wocSettings.js";
 import { CHAIN_FEE_POLICY_WRITER_CAPABILITY, CHAIN_FEE_READER_CAPABILITY, bindWalletIdentity } from "@keymaster/contracts";
 import { createChainFeeReader } from "./chainFeeReader.js";
 import { createChainFeePolicyWriter } from "./chainFeePolicyWriter.js";
@@ -137,18 +138,20 @@ const wocPluginDefinition = {
     const bootstrap: Partial<WocConfig> = {};
     const bootstrapResult = await coordinator.p2pkhProviderConfigGet("woc");
     if (bootstrapResult.status === "ok") {
-      const endpoint = bootstrapResult.value.endpoint;
-      const requestsPerSecond = bootstrapResult.value.requestsPerSecond;
-      if (typeof endpoint === "string" && endpoint.trim()) {
-        bootstrap.baseUrl = endpoint.trim().replace(/\/+$/, "");
-      }
+      // baseUrl 锁定只读，不接受持久化覆盖；仅 RPS 为用户设置。
+      const requestsPerSecond = (bootstrapResult.value as { requestsPerSecond?: unknown }).requestsPerSecond;
       if (typeof requestsPerSecond === "number" && Number.isFinite(requestsPerSecond) && requestsPerSecond > 0) {
         bootstrap.requestsPerSecond = requestsPerSecond;
       }
     }
     wallet.assertActive();
-    const service = createWocService({ messageBus, initialConfig: bootstrap });
+    const service = createWocService({ messageBus, network: () => wallet.identity.bsvNetwork, initialConfig: bootstrap });
     await service.ready();
+    ctx.extension.registerSettingsReset?.(async () => {
+      const result = await coordinator.p2pkhProviderConfigReset("woc");
+      if (result.status !== "accepted" && result.status !== "ok") throw new Error("message" in result ? result.message : "WOC reset failed");
+      service.updateConfig(defaultWocConfig(wallet.identity.bsvNetwork));
+    });
     wallet.assertActive();
     // WOC capability 只向页面插件暴露只读方法。完整句柄仍由 Worker
     // 自己保留并用于注册物理广播 Provider，页面即使拿到运行时对象也

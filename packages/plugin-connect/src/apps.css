@@ -13,6 +13,13 @@
   flex-direction: column;
   gap: 16px;
 }
+/* 设置页容器与 /settings/current-key 对齐：gap 20 / max-width 1080，仅限设置页，避免影响市场列表等非设置页。 */
+.apps-page.domain-services-page,
+.apps-page.apps-market[data-testid="market-settings-page"] {
+  gap: 20px;
+  min-width: 0;
+  max-width: 1080px;
+}
 
 .apps-list {
   display: grid;
@@ -210,8 +217,77 @@
   .apps-home-widget__item-icon { width: 64px; height: 64px; border-radius: 17px; }
 }
 
-/* 市场与 App 详情使用内容卡片，操作保持紧凑。 */
-.apps-market { max-width: 1100px; margin: 0 auto; gap: 24px; }
+/* 市场与 App 详情使用内容卡片，操作保持紧凑。
+ * /settings/market 与 /settings/current-key 对齐：仅限 data-testid="market-settings-page"，
+ * 同步 / 新增 / 手工按语义分成独立分组框，不影响市场列表等非设置页。 */
+.apps-market[data-testid="market-settings-page"] { max-width: 1080px; margin: 0 auto; }
+/* ---------- 应用显示设置：与 /settings/current-key 对齐的分组框 ---------- */
+.application-display-settings { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
+.application-display-settings__groups { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.application-display-settings__group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  padding: 20px;
+}
+.application-display-settings__group > h2 { margin: 0; font-size: 16px; }
+.application-display-settings__group > p { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
+/* ---------- 域名服务设置：与 /settings/current-key 对齐的分组框 ---------- */
+.domain-services-page { max-width: 1080px; }
+.domain-services-page__group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  padding: 20px;
+}
+.domain-services-page__group > h2 { margin: 0; font-size: 16px; }
+.domain-services-page__group > p { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
+.domain-services-page__group form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+@media (max-width: 640px) {
+  .application-display-settings__group { padding: 14px; }
+  .domain-services-page__group { padding: 14px; }
+}
+.apps-market[data-testid="market-settings-page"] > section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  padding: 20px;
+}
+.apps-market[data-testid="market-settings-page"] > section > h2 { margin: 0; font-size: 16px; }
+.apps-market[data-testid="market-settings-page"] > section > h3 { margin: 0; font-size: 14px; }
+.apps-market[data-testid="market-settings-page"] > section > p, .apps-market[data-testid="market-settings-page"] > section .apps-muted { margin: 0; }
+.apps-market[data-testid="market-settings-page"] > section > div[style] { display: grid; gap: 12px; }
+/* 市场卡片与手工/待验证项：分组框内的子卡片，避免与外框混淆用 surface-2 底。 */
+.apps-market[data-testid="market-settings-page"] > section [data-testid^="market-card-"] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+}
+.apps-market[data-testid="market-settings-page"] > section ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.apps-market[data-testid="market-settings-page"] > section ul > li {
+  min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+}
 .apps-market .apps-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 20px; }
 .apps-market .apps-card { padding: 24px; gap: 18px; border-radius: 16px; }
 .apps-market .apps-card__header { align-items: center; gap: 16px; }
@@ -238,6 +314,6 @@
 .apps-market__favorites { padding: 24px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); }
 .apps-market__toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
 .apps-market__toolbar > :last-child { width: min(100%, 320px); }
-@media (max-width: 640px) { .apps-market__favorites { padding: 16px; } .apps-market__toolbar > :last-child { width: 100%; } }
+@media (max-width: 640px) { .apps-market__favorites { padding: 16px; } .apps-market__toolbar > :last-child { width: 100%; } .apps-market[data-testid="market-settings-page"] > section { padding: 14px; } }
 
 .apps-favorite-toggle svg { color: #e5b400; display: block; }

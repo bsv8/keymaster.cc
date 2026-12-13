@@ -68,14 +68,19 @@ export interface CreateWocServiceOptions {
   messageBus: MessageBus;
   /** Coordinator bootstrap 提供的运行时配置；service 不负责持久化。 */
   initialConfig?: Partial<WocConfig>;
+  /** 当前钱包网络；缺省 RPS 按此网络显式查询。setup 可能早于钱包就绪，首次需要缺省时才调用。 */
+  network: () => BsvNetwork;
 }
 
 export function createWocService(options: CreateWocServiceOptions): WocServiceHandle {
   if (!options || !options.messageBus) {
     throw new Error("createWocService: messageBus is required");
   }
+  if (typeof options.network !== "function") {
+    throw new Error("createWocService: network is required");
+  }
   const messageBus: MessageBus = options.messageBus;
-  const actor: WocActorHandle = createWocActor({ initialConfig: options.initialConfig });
+  const actor: WocActorHandle = createWocActor({ initialConfig: options.initialConfig, network: options.network });
   actor.attach(messageBus);
 
   function priorityOf(p?: WocRequestOptions["priority"]): number {

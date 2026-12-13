@@ -2,10 +2,11 @@ import { BITFS_WINDOW_CAPABILITY, type BitfsWindowService } from "./bitfs/window
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   MSFILE_BITFS_BUYER_LIMITS,
-  MSFILE_BITFS_BUYER_SETTINGS_DEFAULT,
-  MSFILE_SELLER_SETTINGS_DEFAULT,
+  msFileBitfsBuyerSettingsDefault,
+  msFileDefaultSellerSettings,
   normalizeMsFileBitfsBuyerSettings,
   normalizeMsFileSellerSettings,
+  type BsvNetwork,
   type MsFileArbitrationConnectionStatus,
   type MsFileArbitrationService,
   type MsFileBitfsBuyerSettings,
@@ -14,7 +15,7 @@ import {
   type BitfsSettingsSnapshot,
 } from "@keymaster/contracts";
 import { useOptionalPluginCapability } from "webloom-framework/react";
-import { usePluginI18n, useOptionalResourceSelector } from "@keymaster/runtime";
+import { usePluginI18n, useOptionalResourceSelector, useWalletState } from "@keymaster/runtime";
 import { Button, PageHeader } from "@keymaster/ui";
 import { ArbitrationPanel } from "./ArbitrationPanel.js";
 import { useMsFileResources } from "./MsFileResourceContext.js";
@@ -44,12 +45,23 @@ const SELLER_RUNTIME_STATUS_LABELS: Record<MsFileSellerRuntimeStatus, string> = 
 export function BitfsSettings() {
   const { t } = usePluginI18n();
   const service = useOptionalPluginCapability(BITFS_WINDOW_CAPABILITY);
+  const walletState = useWalletState();
+  // 缺省值按钱包网络查询；身份未知时不猜测网络，显示切换中。
+  const network = walletState.snapshot().activeKeyIdentity?.bsvNetwork;
+  const walletNetwork: BsvNetwork | undefined = network === "main" || network === "test" ? network : undefined;
   return (
     <div className="msfile-settings-page">
-      <PageHeader title={t("bitfs.settings.title", { defaultValue: "BitFS" })} />
-      {service ? <BitfsSettingsForm service={service} /> : (
+      <PageHeader
+        title={t("bitfs.settings.title", { defaultValue: "BitFS" })}
+        description={t("bitfs.settings.description", {
+          defaultValue: "Configure selling prices and automatic buying for BitFS files."
+        })}
+      />
+      {service && walletNetwork ? <BitfsSettingsForm key={walletNetwork} service={service} network={walletNetwork} /> : (
         <p className="msfile-settings__unavailable">
-          {t("bitfs.settings.unavailable", { defaultValue: "BitFS is unavailable." })}
+          {service
+            ? t("background.settings.switching", { defaultValue: "钱包切换中，请稍候。" })
+            : t("bitfs.settings.unavailable", { defaultValue: "BitFS is unavailable." })}
         </p>
       )}
     </div>
@@ -107,7 +119,9 @@ function ArbitrationServiceRow({ endpoint, service }: { endpoint: MsFileArbitrat
   </div>;
 }
 
-function BitfsSettingsForm({ service }: { service: BitfsWindowService }) {
+function BitfsSettingsForm({ service, network }: { service: BitfsWindowService; network: BsvNetwork }) {
+  const sellerDefaults = msFileDefaultSellerSettings(network);
+  const buyerDefaults = msFileBitfsBuyerSettingsDefault(network);
   const { t } = usePluginI18n();
   const reader = useMsFileResources();
   const settingsChanged = useOptionalResourceSelector<unknown, number>(
@@ -116,27 +130,37 @@ function BitfsSettingsForm({ service }: { service: BitfsWindowService }) {
   const [snapshot, setSnapshot] = useState<BitfsSettingsSnapshot | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const initialSellerRef = useRef<MsFileSellerSettings | null>(null);
+  const initialBuyerRef = useRef<MsFileBitfsBuyerSettings | null>(null);
   const [sellerDraft, setSellerDraft] = useState<MsFileSellerSettings>({
-    ...MSFILE_SELLER_SETTINGS_DEFAULT,
+    ...sellerDefaults,
     supportedArbiterPublicKeys: [],
   });
   const [sellerArbitersDraft, setSellerArbitersDraft] = useState("");
   const [bitfsBuyerDraft, setBitfsBuyerDraft] = useState<BitfsBuyerSettingsDraft>({
-    ...MSFILE_BITFS_BUYER_SETTINGS_DEFAULT,
-    maxConcurrentDownloads: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.maxConcurrentDownloads),
-    refundDelayBlocks: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.refundDelayBlocks),
-    poolBlocks: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.poolBlocks),
-    streamSeedPoolBlocks: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.streamSeedPoolBlocks),
-    schedulerTotalSeats: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerTotalSeats),
-    schedulerSeatsPerSeller: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerSeatsPerSeller),
-    schedulerFloatingSeats: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerFloatingSeats),
-    schedulerRequestTimeoutMs: String(MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerRequestTimeoutMs),
+    ...buyerDefaults,
+    maxConcurrentDownloads: String(buyerDefaults.maxConcurrentDownloads),
+    refundDelayBlocks: String(buyerDefaults.refundDelayBlocks),
+    poolBlocks: String(buyerDefaults.poolBlocks),
+    streamSeedPoolBlocks: String(buyerDefaults.streamSeedPoolBlocks),
+    schedulerTotalSeats: String(buyerDefaults.schedulerTotalSeats),
+    schedulerSeatsPerSeller: String(buyerDefaults.schedulerSeatsPerSeller),
+    schedulerFloatingSeats: String(buyerDefaults.schedulerFloatingSeats),
+    schedulerRequestTimeoutMs: String(buyerDefaults.schedulerRequestTimeoutMs),
   });
 
   const reload = useCallback(async () => {
     try {
-      setSnapshot(await service.getSettingsSnapshot());
-      const buyerSettings = await service.getBitfsBuyerSettings?.() ?? { ...MSFILE_BITFS_BUYER_SETTINGS_DEFAULT };
+      const nextSnapshot = await service.getSettingsSnapshot();
+      setSnapshot(nextSnapshot);
+      // 固定仲裁方只参与运行，比较和编辑都使用用户可修改的公钥。
+      const fixed = new Set(nextSnapshot.arbitrationServices.map(service => service.publicKeyHex));
+      const editableKeys = nextSnapshot.sellerSettings.supportedArbiterPublicKeys.filter(key => !fixed.has(key));
+      initialSellerRef.current = { ...nextSnapshot.sellerSettings, supportedArbiterPublicKeys: editableKeys };
+      setSellerDraft(initialSellerRef.current);
+      setSellerArbitersDraft(editableKeys.join("\n"));
+      const buyerSettings = await service.getBitfsBuyerSettings?.() ?? { ...buyerDefaults };
+      initialBuyerRef.current = { ...buyerSettings };
       setBitfsBuyerDraft({
         ...buyerSettings,
         maxConcurrentDownloads: String(buyerSettings.maxConcurrentDownloads),
@@ -158,17 +182,10 @@ function BitfsSettingsForm({ service }: { service: BitfsWindowService }) {
     void reload();
   }, [reload, settingsChanged]);
 
-  useEffect(() => {
-    if (!snapshot) return;
-    setSellerDraft({ ...snapshot.sellerSettings, supportedArbiterPublicKeys: [...snapshot.sellerSettings.supportedArbiterPublicKeys] });
-    const fixed = new Set(snapshot.arbitrationServices.map(service => service.publicKeyHex));
-    setSellerArbitersDraft(snapshot.sellerSettings.supportedArbiterPublicKeys.filter(key => !fixed.has(key)).join("\n"));
-  }, [snapshot?.sellerSettings]);
-
   async function saveSellerSettings() {
     setError(null);
     setStatusMessage(null);
-    const candidate = normalizeMsFileSellerSettings({
+    const candidate = normalizeMsFileSellerSettings(network, {
       ...sellerDraft,
       supportedArbiterPublicKeys: sellerArbitersDraft.split("\n").map((value) => value.trim().toLowerCase()).filter(Boolean),
     });
@@ -176,8 +193,19 @@ function BitfsSettingsForm({ service }: { service: BitfsWindowService }) {
       setError(t("msfile.settings.sellerInvalid"));
       return;
     }
+    // 仅提交用户明确修改的字段：与打开页面时的生效值逐字段比较，未改不动。
+    const initial = initialSellerRef.current;
+    const patch: Partial<MsFileSellerSettings> = {};
+    if (initial) {
+      for (const key of Object.keys(candidate) as (keyof MsFileSellerSettings)[]) {
+        const a = JSON.stringify((candidate as unknown as Record<string, unknown>)[key]);
+        const b = JSON.stringify((initial as unknown as Record<string, unknown>)[key]);
+        if (a !== b) (patch as unknown as Record<string, unknown>)[key] = (candidate as unknown as Record<string, unknown>)[key];
+      }
+      if (Object.keys(patch).length === 0) return;
+    } else return;
     try {
-      await service.updateSellerSettings(candidate);
+      await service.updateSellerSettings(patch);
       await reload();
       setStatusMessage("卖方设置已保存。");
     } catch (cause) {
@@ -188,7 +216,7 @@ function BitfsSettingsForm({ service }: { service: BitfsWindowService }) {
   async function saveBitfsBuyerSettings() {
     setError(null);
     setStatusMessage(null);
-    const candidate = normalizeMsFileBitfsBuyerSettings({
+    const candidate = normalizeMsFileBitfsBuyerSettings(network, {
       ...bitfsBuyerDraft,
       maxConcurrentDownloads: Number(bitfsBuyerDraft.maxConcurrentDownloads),
       refundDelayBlocks: Number(bitfsBuyerDraft.refundDelayBlocks),
@@ -207,8 +235,19 @@ function BitfsSettingsForm({ service }: { service: BitfsWindowService }) {
       setError(t("msfile.settings.buyerUnavailable"));
       return;
     }
+    const initial = initialBuyerRef.current;
+    const patch: Partial<MsFileBitfsBuyerSettings> = {};
+    if (initial) {
+      for (const key of Object.keys(candidate) as (keyof MsFileBitfsBuyerSettings)[]) {
+        const a = JSON.stringify((candidate as unknown as Record<string, unknown>)[key]);
+        const b = JSON.stringify((initial as unknown as Record<string, unknown>)[key]);
+        if (a !== b) (patch as unknown as Record<string, unknown>)[key] = (candidate as unknown as Record<string, unknown>)[key];
+      }
+      if (Object.keys(patch).length === 0) return;
+    } else return;
     try {
-      await service.updateBitfsBuyerSettings(candidate);
+      await service.updateBitfsBuyerSettings(patch);
+      initialBuyerRef.current = { ...candidate };
       setBitfsBuyerDraft({
         ...candidate,
         maxConcurrentDownloads: String(candidate.maxConcurrentDownloads),

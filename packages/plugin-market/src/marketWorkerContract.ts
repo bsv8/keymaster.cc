@@ -22,6 +22,7 @@ export type MarketWorkerCommand =
   | { type: "sync-now"; marketId?: string }
   | { type: "configure-market"; name: string; directoryUrl: string }
   | { type: "discard-market"; marketId: string }
+  | { type: "reset-markets" }
   | { type: "add-manual"; url: string }
   | { type: "update-manual"; pendingId: string; url: string }
   | { type: "retry"; pendingId: string }

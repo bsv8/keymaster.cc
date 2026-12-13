@@ -346,6 +346,8 @@ export function createKeymasterPluginHost(
     return typeof bind === "function" ? bind(consumer, scope) : undefined;
   }
 
+  // Reset handlers belong to this host and are revoked with their plugin.
+  const settingOwners = new Map<string, () => Promise<void>>();
   function createLegacyContext(
     context: WebLoomPluginContext,
     manifest: PluginManifest,
@@ -387,7 +389,25 @@ export function createKeymasterPluginHost(
       resourceRegistryInternal._revokeOwner?.(context.instanceId);
       ownedResourceIds.clear();
     });
-    const extension = {};
+    const extension: KeymasterPluginContext["extension"] = {
+      registerSettingsReset(reset) {
+        context.scope.assertActive();
+        settingOwners.set(manifest.id, reset);
+        context.scope.onRevoke(() => {
+          if (settingOwners.get(manifest.id) === reset) settingOwners.delete(manifest.id);
+        });
+      },
+      ...(manifest.id === "vault" ? {
+        async resetWalletSettings() {
+          const owners = [...settingOwners];
+          for (const [id, reset] of owners) {
+            context.scope.assertActive();
+            if (settingOwners.get(id) !== reset) throw new Error("Settings owner changed: " + id);
+            await reset();
+          }
+        },
+      } : {}),
+    };
     const capability = <C extends Capability>(
       requested: C,
     ): CapabilityClient<C> => {

@@ -12,6 +12,7 @@ export interface CollectorHostDeps {
   /** 会话存活判定（epoch 一致且已解锁）。 */
   isAlive: () => boolean;
   /** dev 诊断开关。 */
+  defaultEnabled: boolean;
   defaultEndpoint: string;
   diagnostics: boolean;
 }
@@ -24,6 +25,7 @@ export function collectorForOwner(owner: string, epoch: string, deps: CollectorH
   if (current && current.epoch === epoch) return current.service;
   current?.service.stop();
   const service = new CollectorService({
+    defaultEnabled: deps.defaultEnabled,
     defaultEndpoint: deps.defaultEndpoint,
     files: deps.files,
     crypto: deps.crypto,

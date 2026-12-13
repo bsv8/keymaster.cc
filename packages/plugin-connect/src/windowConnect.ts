@@ -106,6 +106,7 @@ export function createWindowConnect(ctx: PluginContext) {
   snapshot:()=>current,subscribe(listener){listeners.add(listener);return()=>{listeners.delete(listener)}},
   applicationOpenMode(){if(!state.opening)throw new Error("Application settings unavailable");return state.opening},
   setApplicationOpenMode:mode=>call({type:"opening",mode}).then(()=>{}),
+  resetApplicationOpenMode:()=>call({type:"opening-reset"}).then(()=>{}),
   acceptOpener(source){if(!source||source.closed||sourceIds.has(source))return;if(source!==window.opener)throw new Error("Untrusted wallet opener");const id=register(source);fire({type:"register-opener",sourceId:id});},
   permissions:key=>call({type:"permissions",key}) as Promise<import("@keymaster/contracts").ProtocolMethod[]>,
   revokePermission:(key,method)=>call({type:"revoke-permission",key,method}).then(()=>{}),

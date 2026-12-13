@@ -54,6 +54,7 @@ export interface CollectorServiceDeps {
   fetchFn?: typeof fetch;
   /** 存活检查间隔，缺省 60s。 */
   tickMs?: number;
+  defaultEnabled: boolean;
   defaultEndpoint: string;
   /** dev 诊断开关，生产保持关闭。 */
   diagnostics?: boolean;
@@ -72,7 +73,7 @@ export class CollectorService {
 
   constructor(deps: CollectorServiceDeps) {
     this.#deps = deps;
-    this.#store = new CollectorStore(deps.files);
+    this.#store = new CollectorStore(deps.files, deps.defaultEnabled);
   }
 
   nowMs(): number {
@@ -215,7 +216,13 @@ export class CollectorService {
   async updateConfig(input: MsFileCollectorConfigInput): Promise<MsFileCollectorConfig> {
     await this.#store.update(doc => {
       const config = doc.config;
-      if ("enabled" in input && typeof input.enabled === "boolean") {
+      if ("reset" in input && input.reset) {
+        config.enabled = this.#deps.defaultEnabled;
+        delete doc.userEnabled;
+        config.endpoints = [];
+        if (doc.inflight) doc.inflight.remaining = doc.inflight.remaining.filter(url => url === this.#deps.defaultEndpoint);
+      } else if ("enabled" in input && typeof input.enabled === "boolean") {
+        doc.userEnabled = input.enabled;
         config.enabled = input.enabled;
       } else if ("add" in input && typeof input.add === "string") {
         const endpoint = input.add.trim();
@@ -234,7 +241,7 @@ export class CollectorService {
     this.#testedEndpoint = null;
     const config = await this.getConfig();
     this.#log("config.update", { enabled: config.enabled, count: config.endpoints.length });
-    if (config.enabled && "enabled" in input) {
+    if (config.enabled && ("enabled" in input || "reset" in input)) {
       void this.#resumeInflightIfNeeded().then(() => this.#maybeEarly())
         .catch(error => this.#log("resume.failed", String(error)));
     }

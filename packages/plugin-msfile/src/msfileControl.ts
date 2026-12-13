@@ -7,6 +7,7 @@ import { inspectLocalMsFileSeed, listMsFileSeeds } from "./storage/msfileSeedSto
 
 const FILE_WRITES = new Set<CoordinatorMsFileControl["type"]>([
   "settings.global.update",
+  "settings.global.reset",
   "settings.readConcurrency.update",
   "settings.readConcurrency.reset",
   "supplier.upsert",
@@ -29,6 +30,7 @@ export function createMsfileControl(deps: {
   ensureService(): Promise<MsFileServiceImpl>;
   files(): BorrowedModuleFileStore;
   crypto(owner: string): ReturnType<CollectorHostDeps["crypto"]>;
+  defaultCollectorEnabled(): boolean;
   defaultCollectorEndpoint(): string;
   diagnosticsEnabled(): boolean;
 }) {
@@ -54,6 +56,7 @@ export function createMsfileControl(deps: {
       case "settings.readConcurrency.update": await service.updateReadConcurrencySettings(control.input); value = null; break;
       case "settings.readConcurrency.reset": await service.resetReadConcurrencySettings(); value = null; break;
       case "settings.global.update": await service.updateGlobalPriceSettings(control.input); value = null; break;
+      case "settings.global.reset": await service.resetGlobalPriceSettings(control.keys); value = null; break;
       case "supplier.upsert":
         if (control.expectedGeneration !== null && control.expectedGeneration !== supplierGenerationNow()) {
           return { requestId: request.requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "validation-error", message: "MSFile supplier generation changed" } };
@@ -109,6 +112,7 @@ export function createMsfileControl(deps: {
         return current.vaultStatus === "unlocked" && current.activePublicKeyHex?.trim().toLowerCase() === owner
           && current.sessionEpoch === epoch;
       },
+      defaultEnabled: deps.defaultCollectorEnabled(),
       defaultEndpoint: deps.defaultCollectorEndpoint(),
       diagnostics: deps.diagnosticsEnabled(),
     });

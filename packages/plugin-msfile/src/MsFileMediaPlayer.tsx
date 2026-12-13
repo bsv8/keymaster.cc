@@ -5,7 +5,6 @@ import { useMsFileResources, useMsFileMediaResourceId } from "./MsFileResourceCo
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@keymaster/ui";
-import { MSFILE_READ_CONCURRENCY_RECOMMENDED } from "@keymaster/contracts";
 import {
   type MsFileMediaSnapshot,
 } from "@keymaster/msfile-media/browser";
@@ -36,14 +35,13 @@ interface MsFileMediaPlayerProps {
   t(key: string, values?: Record<string, string | number | boolean | null | undefined>): string;
 }
 
-const INITIAL_MEDIA_SNAPSHOT: MsFileMediaSnapshot = {
+const INITIAL_MEDIA_SNAPSHOT: Omit<MsFileMediaSnapshot, "blockWindowLimit"> = {
   phase: "idle",
   mode: "vod",
   codecs: [],
   currentTimeSeconds: 0,
   bufferedSeconds: 0,
   blockWindowOccupancy: 0,
-  blockWindowLimit: MSFILE_READ_CONCURRENCY_RECOMMENDED.mediaBlockReadConcurrency,
   verifiedBlockCount: 0,
   readBlockCount: 0,
   debug: { enabled: true, entries: [] },

@@ -15,6 +15,7 @@ export type ConnectWorkerCommand =
  | { type: "disconnect"; key: string }
  | { type: "focus"; connectionId: string }
  | { type: "opening"; mode: ApplicationOpenMode }
+ | { type: "opening-reset" }
  | { type: "list" }
  | { type: "favorite"; key: string }
  | { type: "select"; key: string; selection: { url?: string; indexseedhashhex?: string } }

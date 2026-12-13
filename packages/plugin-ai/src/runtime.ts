@@ -1,5 +1,6 @@
 import { AiDisplayError, aiErrorText } from "./displayError.js";
-import type { I18nText } from "@keymaster/contracts";
+import type { BsvNetwork, I18nText } from "@keymaster/contracts";
+import { defaultSystemPrompt } from "./prompt.js";
 import type { AiRepository } from "./repository.js";
 import { defaultSettings } from "./repository.js";
 import { complete } from "./providers.js";
@@ -7,7 +8,8 @@ import { object, string, ToolRegistry } from "./tools.js";
 import { message, type Artifact, type Conversation, type Json, type Selection, type Settings } from "./types.js";
 
 export class AiRuntime {
-  settings: Settings = defaultSettings();
+  // 缺省设置按显式网络查询；构造时不解析，initialize() 从仓库生效值填入。
+  settings!: Settings;
   conversations: Conversation[] = [];
   selectedId: string | null = null;
   error: I18nText = "";
@@ -21,7 +23,7 @@ export class AiRuntime {
   private disposed = false;
   private settingsQueue = Promise.resolve();
   settingsWrites = 0;
-  constructor(private repo: AiRepository, private checkActive: () => void, private show: (conversationId: string, artifact: Artifact) => void, private closeResults: (conversationId?: string) => void) {
+  constructor(private repo: AiRepository, private checkActive: () => void, private show: (conversationId: string, artifact: Artifact) => void, private closeResults: (conversationId?: string) => void, private network: () => BsvNetwork) {
     this.tools.register({ id: "tools_refresh", source: "系统", description: "刷新当前动态工具清单，开始新会话或工具不可用时先调用。", parameters: object(), available: () => true, execute: async () => this.tools.enabled().map(tool => ({ name: tool.id, description: tool.description, source: tool.source, parameters: tool.parameters })) });
     this.tools.register({ id: "result_show", source: "系统", description: "展示单文件 HTML，整个钱包只复用一个结果 Tab，替换当前展示，可手工关闭；会话中的重新展示按钮可回看每次调用的 HTML。CSS/JS 必须内嵌，不允许外部资源、钱包 API 或加载时自动提交。桥：await window.keymasterAI.ready; await window.keymasterAI.submit({action:'选择',values:{...}})。反馈以 kind=ai_tab_feedback 用户消息回到本会话。提供 tabId 更新，省略则创建。", parameters: object({ title: string(120), html: string(1_000_000), tabId: string(100) }, ["title", "html"]), available: () => true, execute: async (args, context) => {
       const conversation = this.get(context.conversationId);
@@ -80,10 +82,24 @@ export class AiRuntime {
     const result = this.settingsQueue.then(async () => {
       this.assertActive();
       const next = update(this.settings);
-      await this.repo.saveSettings(next); this.assertActive();
+      await this.repo.saveSettings(this.settings, next); this.assertActive();
       this.settings = next;
       if (!next.enabled) this.disable();
       for (const [id, controller] of this.running) if (!next.providers.some(provider => provider.id === this.get(id).selection.providerId)) controller.abort();
+      this.changed(); this.tools.changed();
+    });
+    const tracked = result.finally(() => { this.settingsWrites--; if (!this.disposed) this.changed(); });
+    this.settingsQueue = tracked.catch(() => undefined);
+    return tracked;
+  }
+  resetSettings() {
+    this.assertActive(); this.settingsWrites++; this.changed();
+    const result = this.settingsQueue.then(async () => {
+      this.assertActive();
+      await this.repo.resetSettings();
+      this.assertActive();
+      this.settings = defaultSettings(this.network());
+      this.disable();
       this.changed(); this.tools.changed();
     });
     const tracked = result.finally(() => { this.settingsWrites--; if (!this.disposed) this.changed(); });
@@ -171,6 +187,12 @@ export class AiRuntime {
     if (this.disposed) return; this.disposed = true;
     for (const controller of this.running.values()) controller.abort();
     this.running.clear(); this.editing.clear(); this.failures.clear(); this.closeResults(); this.tools.dispose(); this.repo.dispose();
-    this.settings = defaultSettings(); this.conversations = []; this.selectedId = null; this.listeners.clear();
+    // 释放供应商密钥；缺省重建需要显式网络（此时身份可能已失效），留给下一次 initialize。
+    if (this.settings) this.settings = { ...this.settings, providers: [] };
+    this.conversations = []; this.selectedId = null; this.listeners.clear();
+  }
+  /** 当前钱包网络的缺省系统提示；恢复提示词时使用，不猜测网络。 */
+  systemPromptDefault(): string {
+    return defaultSystemPrompt(this.network());
   }
 }

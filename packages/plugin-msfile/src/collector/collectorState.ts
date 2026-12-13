@@ -24,6 +24,7 @@ export interface CollectorPersistedConfig {
 export interface CollectorDoc {
   version: number;
   config: CollectorPersistedConfig;
+  userEnabled?: boolean;
   /** 各 Hash 的介绍（旧记录缺省空字符串）。 */
   descriptions: Record<string, string>;
   /** 已确认状态。 */
@@ -43,10 +44,10 @@ export interface CollectorDoc {
 }
 
 /** 空文档：采集开关对新钱包缺省开启；已保存配置中的显式 false 在 sanitizeDoc 中保留。 */
-export function emptyCollectorDoc(): CollectorDoc {
+export function emptyCollectorDoc(defaultEnabled: boolean): CollectorDoc {
   return {
     version: COLLECTOR_STATE_VERSION,
-    config: { endpoints: [], enabled: true },
+    config: { endpoints: [], enabled: defaultEnabled },
     descriptions: {},
     confirmed: {},
     pending: {},
@@ -55,8 +56,8 @@ export function emptyCollectorDoc(): CollectorDoc {
   };
 }
 
-function sanitizeDoc(value: unknown): CollectorDoc {
-  const doc = emptyCollectorDoc();
+function sanitizeDoc(value: unknown, defaultEnabled: boolean): CollectorDoc {
+  const doc = emptyCollectorDoc(defaultEnabled);
   // 根结构非法或版本不支持：明确抛错（调用方禁止写回），不以空文档覆盖原文件。
   // 支持的旧文档缺少可选字段时，仍按下方兼容规则逐项补齐缺省。
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -66,12 +67,17 @@ function sanitizeDoc(value: unknown): CollectorDoc {
   if (record.version !== COLLECTOR_STATE_VERSION) {
     throw new Error(`不支持的采集状态文档版本：${String(record.version)}`);
   }
-  if (typeof record.config === "object" && record.config !== null) {
-    const config = record.config as Record<string, unknown>;
-    // 兼容原单地址配置和已签名的旧批次。
-    const addresses = Array.isArray(config.endpoints) ? config.endpoints : [config.endpoint];
-    doc.config.endpoints = addresses.filter((url): url is string => typeof url === "string" && !!url.trim());
-    if (typeof config.enabled === "boolean") doc.config.enabled = config.enabled;
+  if (record.user !== undefined) {
+    if (!record.user || typeof record.user !== "object" || Array.isArray(record.user)) throw new Error("采集设置无效");
+    const user = record.user as Record<string, unknown>;
+    if (user.enabled !== undefined) {
+      if (typeof user.enabled !== "boolean") throw new Error("采集开关无效");
+      doc.userEnabled = doc.config.enabled = user.enabled;
+    }
+    if (user.endpoints !== undefined) {
+      if (!Array.isArray(user.endpoints) || !user.endpoints.every(url => typeof url === "string" && url.trim())) throw new Error("采集地址无效");
+      doc.config.endpoints = user.endpoints;
+    }
   }
   for (const key of ["descriptions", "confirmed", "pending"] as const) {
     if (typeof record[key] === "object" && record[key] !== null) {
@@ -118,7 +124,7 @@ export class CollectorStore {
   #loadAttempt: Promise<CollectorDoc> | null = null;
   #queue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly store: BorrowedModuleFileStore) {}
+  constructor(private readonly store: BorrowedModuleFileStore, private readonly defaultEnabled: boolean) {}
 
   async #ensureLoaded(): Promise<CollectorDoc> {
     if (this.#doc) return this.#doc;
@@ -127,8 +133,8 @@ export class CollectorStore {
         const object = await this.store.get(COLLECTOR_STATE_PATH);
         // 不存在才是新钱包；读取/解析错误向上抛，不生成空文档。
         const doc = !object
-          ? emptyCollectorDoc()
-          : sanitizeDoc(JSON.parse(new TextDecoder().decode(object.bytes)) as unknown);
+          ? emptyCollectorDoc(this.defaultEnabled)
+          : sanitizeDoc(JSON.parse(new TextDecoder().decode(object.bytes)) as unknown, this.defaultEnabled);
         this.#doc = doc;
         return doc;
       })().finally(() => {
@@ -144,7 +150,11 @@ export class CollectorStore {
       try {
         const doc = await this.#ensureLoaded();
         const result = mutate(doc);
-        await this.store.put(COLLECTOR_STATE_PATH, new TextEncoder().encode(JSON.stringify(doc)));
+        const { config, userEnabled, ...state } = doc;
+        const user = userEnabled !== undefined || config.endpoints.length
+          ? { enabled: userEnabled, endpoints: config.endpoints.length ? config.endpoints : undefined }
+          : undefined;
+        await this.store.put(COLLECTOR_STATE_PATH, new TextEncoder().encode(JSON.stringify({ ...state, user })));
         return result;
       } catch (error) {
         // 写入失败或加载失败：丢弃内存文档，下一次调用从磁盘重新读取，

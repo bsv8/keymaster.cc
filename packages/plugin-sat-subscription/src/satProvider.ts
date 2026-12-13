@@ -35,7 +35,7 @@ import {
   equalBytes,
 } from "./satValidation.js";
 import type { SatSubscriptionStateStore } from "./satState.js";
-import { isBuiltInDefaultSupplierConfig, SAT_DEFAULT_SUPPLIER_ID } from "./defaults.js";
+import { isBuiltInDefaultSupplierConfig, isDefaultSatSupplierId } from "./defaults.js";
 
 /** 连接边界的错误；sentBoundary 用来禁止不安全自动重试。 */
 export class SatTransportError extends Error {
@@ -1198,7 +1198,7 @@ export class SatSubscriptionHandle {
 
   async upsertSupplier(config: SatSupplierConfigV1): Promise<void> {
     this.assertOpen();
-    if (config.supplierId === SAT_DEFAULT_SUPPLIER_ID) throw new SatSubscriptionError("config", "The built-in default Supplier cannot be edited");
+    if (isDefaultSatSupplierId(config.supplierId)) throw new SatSubscriptionError("config", "The built-in default Supplier cannot be edited");
     return this.enqueueMutation(async () => {
       this.assertOpen();
       const normalized = structuredClone(config);
@@ -1246,7 +1246,7 @@ export class SatSubscriptionHandle {
 
   async deleteSupplier(supplierId: string): Promise<void> {
     this.assertOpen();
-    if (supplierId === SAT_DEFAULT_SUPPLIER_ID) throw new SatSubscriptionError("config", "The built-in default Supplier cannot be deleted");
+    if (isDefaultSatSupplierId(supplierId)) throw new SatSubscriptionError("config", "The built-in default Supplier cannot be deleted");
     return this.enqueueMutation(async () => {
       this.assertOpen();
       const previous = this.stateStore.getSupplier(supplierId);

@@ -3,7 +3,6 @@ import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 export { Conversations, SessionList } from "./Chat.js";
 import { Button, Modal, PageHeader } from "@keymaster/ui";
 import type { AiRuntime } from "./runtime.js";
-import { DEFAULT_SYSTEM_PROMPT } from "./prompt.js";
 import { PROVIDER_PRESETS } from "./providers.js";
 import type { ApiFormat, Provider } from "./types.js";
 
@@ -17,18 +16,23 @@ export function AiSettings({ runtime, onboarding = false }: { runtime: AiRuntime
   useAi(runtime);
   const enabled = runtime.settings.enabled;
   const [error, setError] = useState("");
-  return <>
-    {!onboarding && <section className="ai-settings-page">
+  return <div className="ai-settings-page">
+    {!onboarding && <>
       <PageHeader title="AI" description={translate("ai.settings.global")} />
-      <label><input type="checkbox" role="switch" checked={enabled} disabled={runtime.settingsWrites > 0} onChange={event => {
-        const checked = event.target.checked;
-        setError("");
-        void runtime.updateSettings(settings => ({ ...settings, enabled: checked })).catch(() => setError(translate("ai.settings.toggleFailed")));
-      }} /> {translate("ai.settings.enable")}</label>
-      {error && <p role="alert">{error}</p>}
-    </section>}
+      <div className="ai-settings">
+        <section className="ai-settings__section" aria-labelledby="ai-enable-title">
+          <h2 id="ai-enable-title">{translate("ai.settings.enable")}</h2>
+          <label><input type="checkbox" role="switch" checked={enabled} disabled={runtime.settingsWrites > 0} onChange={event => {
+            const checked = event.target.checked;
+            setError("");
+            void runtime.updateSettings(settings => ({ ...settings, enabled: checked })).catch(() => setError(translate("ai.settings.toggleFailed")));
+          }} /> {translate("ai.settings.enable")}</label>
+          {error && <p role="alert">{error}</p>}
+        </section>
+      </div>
+    </>}
     {enabled && <EnabledAiSettings runtime={runtime} onboarding={onboarding} />}
-  </>;
+  </div>;
 }
 function EnabledAiSettings({ runtime, onboarding = false }: { runtime: AiRuntime; onboarding?: boolean }) {
   const { t: translate, text } = usePluginI18n();
@@ -181,7 +185,6 @@ function EnabledAiSettings({ runtime, onboarding = false }: { runtime: AiRuntime
           </div>
           <div className="ai-settings__section-actions">
             <Button onClick={() => savePrompt(prompt)}>{translate("ai.settings.savePrompt")}</Button>
-            <Button variant="ghost" onClick={() => { setPrompt(DEFAULT_SYSTEM_PROMPT); savePrompt(DEFAULT_SYSTEM_PROMPT); }}>{translate("ai.settings.resetPrompt")}</Button>
           </div>
         </section>
         <section className="ai-settings__section" aria-labelledby="ai-tools-title">

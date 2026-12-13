@@ -1257,6 +1257,15 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
+              "id": "vault.wallet-state",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "按当前钱包网络查询同步间隔缺省值"
+          },
+          {
+            "capability": {
+              "kind": "local",
               "id": "resource.registry",
               "version": "1"
             },

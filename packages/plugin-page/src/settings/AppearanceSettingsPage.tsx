@@ -10,14 +10,23 @@ export function AppearanceSettingsPage() {
   const accentGroup = useId();
   return (
     <div className="system-settings-page__groups">
-      <PageHeader title={t("settings.appearance.title", { defaultValue: "Appearance" })} />
-      <section className="system-settings-page__group">
+      <PageHeader
+        title={t("settings.appearance.title", { defaultValue: "Appearance" })}
+        description={t("settings.appearance.description", {
+          defaultValue: "Choose theme mode and color template. Applies instantly."
+        })}
+      />
+      <section className="system-settings-page__group" aria-labelledby="appearance-mode-title">
+        <h2 id="appearance-mode-title">{t("settings.appearance.mode", { defaultValue: "Theme mode" })}</h2>
         <Select
           label={t("settings.appearance.mode", { defaultValue: "Theme mode" })}
           value={mode}
           options={THEME_MODES.map(value => ({ value, label: t(`shell.onboarding.theme.${value}`) }))}
           onChange={event => setMode(event.currentTarget.value as ThemeMode)}
         />
+      </section>
+      <section className="system-settings-page__group" aria-labelledby="appearance-accent-title">
+        <h2 id="appearance-accent-title">{t("settings.appearance.accent", { defaultValue: "Color template" })}</h2>
         <fieldset className="appearance-swatches">
           <legend>{t("settings.appearance.accent", { defaultValue: "Color template" })}</legend>
           <div className="appearance-swatches__options">

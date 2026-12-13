@@ -12,7 +12,6 @@ import {
   isValidMsFileSourceId,
   MSFILE_BLOCK_SIZE_BYTES,
   MSFILE_DIGEST_SIZE_BYTES,
-  MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_DEFAULT,
   MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_MAX,
   MSFILE_MAX_BLOCK_BYTES,
   MSFILE_MAX_SEED_BYTES,
@@ -36,7 +35,6 @@ import {
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 /** 保留给未来索引辅助读取的上限；当前原生播放路径不调用该接口。 */
 const MAX_AUXILIARY_RANGE_BYTES = 8 * MSFILE_BLOCK_SIZE_BYTES;
-const DEFAULT_MAX_CONCURRENT_READS = MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_DEFAULT;
 
 export type MsFileNativeMediaContainer =
   | "mp3"
@@ -70,8 +68,8 @@ export interface MsFileRangeSourceSnapshot {
 }
 
 export interface MsFileRangeSourceOptions {
-  /** 运输层并发上限；由创建媒体 Session 时的设置固定。 */
-  maxConcurrentReads?: number;
+  /** 运输层并发上限；由创建媒体 Session 时的设置固定。调用方必须显式传入生效值。 */
+  maxConcurrentReads: number;
   /** 默认开启的安全诊断回调；回调参数不得包含 Hash、媒体字节或凭据。 */
   onDebug?(action: string, details: Record<string, MsFileMediaDebugValue>): void;
 }
@@ -199,7 +197,7 @@ export class MsFileRangeSource {
   private mediaType: string | undefined;
   private container: MsFileNativeMediaContainer | undefined;
 
-  constructor(input: MsFileVodSourceInput, options: MsFileRangeSourceOptions = {}) {
+  constructor(input: MsFileVodSourceInput, options: MsFileRangeSourceOptions) {
     const validSource = input.sourceId !== undefined
       ? input.supplierPublicKeyHex === undefined && isValidMsFileSourceId(input.sourceId)
       : isValidMsFileSupplierPublicKeyHex(input.supplierPublicKeyHex);
@@ -215,7 +213,7 @@ export class MsFileRangeSource {
     if (!input.reader || typeof input.reader.readSeed !== "function" || typeof input.reader.readBlock !== "function") {
       throw new MsFileMediaError("msfile_media_configuration");
     }
-    const requested = options.maxConcurrentReads ?? DEFAULT_MAX_CONCURRENT_READS;
+    const requested = options.maxConcurrentReads;
     if (!Number.isSafeInteger(requested) || requested < 1 || requested > MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_MAX) {
       throw new MsFileMediaError("msfile_media_configuration");
     }

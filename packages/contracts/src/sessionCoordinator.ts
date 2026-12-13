@@ -237,15 +237,18 @@ export type CoordinatorMsFileControl =
   | { type: "settings.get" }
   | { type: "bitfs.settings.get" }
   | { type: "settings.readConcurrency.get" }
-  | { type: "settings.readConcurrency.update"; input: MsFileReadConcurrencySettings }
+  | { type: "settings.readConcurrency.update"; input: Partial<MsFileReadConcurrencySettings> }
   | { type: "settings.readConcurrency.reset" }
-  | { type: "settings.global.update"; input: MsFileGlobalPriceSettings }
-  /** 保存当前 Key 的 BitFS 卖方设置。 */
-  | { type: "bitfs.settings.seller.update"; input: MsFileSellerSettings }
+  | { type: "settings.global.update"; input: Partial<MsFileGlobalPriceSettings> }
+  | { type: "settings.global.reset"; keys?: (keyof MsFileGlobalPriceSettings)[] }
+  /** 局部保存当前 Key 的 BitFS 卖方设置；仅合并明确提交的字段。 */
+  | { type: "bitfs.settings.seller.update"; input: Partial<MsFileSellerSettings> }
+  | { type: "bitfs.settings.seller.reset"; keys?: (keyof MsFileSellerSettings)[] }
   /** 读取当前 Key 的 BitFS 自动购买策略。 */
   | { type: "bitfs.settings.buyer.get" }
-  /** 保存当前 Key 的 BitFS 自动购买策略。 */
-  | { type: "bitfs.settings.buyer.update"; input: MsFileBitfsBuyerSettings }
+  /** 局部保存当前 Key 的 BitFS 自动购买策略。仅合并明确提交的字段。 */
+  | { type: "bitfs.settings.buyer.update"; input: Partial<MsFileBitfsBuyerSettings> }
+  | { type: "bitfs.settings.buyer.reset"; keys?: (keyof MsFileBitfsBuyerSettings)[] }
   /** 发布或复用指定 Seed 的 ChannelProtocol Hash 需求；不触发资金操作。 */
   | { type: "bitfs.demand.publish"; seedHashHex: string }
   | { type: "bitfs.buyer.wallet"; seedHashHex: string; operation: CoordinatorBitfsBuyerWalletOperation }
@@ -385,10 +388,15 @@ export type CoordinatorClientRequest =
     | { kind: "background.cancel"; clientId: string; requestId: string; taskId: string; expectedSessionEpoch: SessionEpoch }
     | { kind: "background.cancel-by-key"; clientId: string; requestId: string; networkIdentity: NetworkIdentity; expectedSessionEpoch: SessionEpoch }
     | { kind: "background.settings.update"; clientId: string; requestId: string; settings: CoordinatorBackgroundSyncSettings; expectedSessionEpoch: SessionEpoch }
+    | { kind: "background.settings.reset"; clientId: string; requestId: string; taskId?: string; expectedSessionEpoch: SessionEpoch }
     | { kind: "autolock.settings.update"; clientId: string; requestId: string; settings: AutoLockSettings; expectedSessionEpoch: SessionEpoch }
+    | { kind: "autolock.settings.reset"; clientId: string; requestId: string; expectedSessionEpoch: SessionEpoch }
     | { kind: "chain.fee-policy.update"; clientId: string; requestId: string; policy: ChainFeePolicy; expectedSessionEpoch: SessionEpoch }
+    | { kind: "chain.fee-policy.reset"; clientId: string; requestId: string; network?: "main" | "test"; expectedSessionEpoch: SessionEpoch }
+    | { kind: "settings.resetAll"; clientId: string; requestId: string; expectedSessionEpoch: SessionEpoch }
     | { kind: "p2pkh.provider-config.get"; clientId: string; requestId: string; providerId: string; expectedSessionEpoch: SessionEpoch }
     | { kind: "p2pkh.provider-config.update"; clientId: string; requestId: string; providerId: string; config: P2pkhProviderConfig; expectedSessionEpoch: SessionEpoch }
+    | { kind: "p2pkh.provider-config.reset"; clientId: string; requestId: string; providerId: string; expectedSessionEpoch: SessionEpoch }
     | { kind: "p2pkh.utxos.get"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; expectedSessionEpoch: SessionEpoch }
     | { kind: "p2pkh.utxos.refresh"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; expectedSessionEpoch: SessionEpoch }
     | { kind: "p2pkh.broadcast"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; submissionId: string; submission?: P2pkhBroadcastSubmission; expectedSessionEpoch: SessionEpoch }
@@ -799,10 +807,14 @@ export interface SessionCoordinatorClient {
   backgroundTrigger(taskId: string, reason: string): Promise<CoordinatorCommandResult>;
   backgroundCancel(taskId: string): Promise<CoordinatorCommandResult>;
   backgroundCancelByKey(identity: NetworkIdentity): Promise<CoordinatorCommandResult>;
-  /** 更新同步管理设置（任务 id -> 间隔毫秒；0 = 关闭）。 */
+  /** 更新同步管理设置（任务 id -> 间隔毫秒；0 = 关闭）。仅保存明确提交的字段。 */
   backgroundSettingsUpdate(settings: CoordinatorBackgroundSyncSettings): Promise<CoordinatorCommandResult>;
-  /** 更新自动锁定设置（超时毫秒；0 = 永不）。 */
+  /** 删除同步管理用户设置：taskId 缺席即清空该页面全部用户设置。 */
+  backgroundSettingsReset(taskId?: string): Promise<CoordinatorCommandResult>;
+  /** 更新自动锁定设置（超时毫秒；0 = 永不）。仅保存明确提交的值。 */
   autolockSettingsUpdate(settings: AutoLockSettings): Promise<CoordinatorCommandResult>;
+  /** 删除自动锁定用户设置，恢复为当前缺省值。 */
+  autolockSettingsReset(): Promise<CoordinatorCommandResult>;
   storageControl(control: CoordinatorStorageControl): Promise<CoordinatorValueResult<unknown>>;
   storageCancel(targetRequestId: string): Promise<CoordinatorCommandResult>;
   storageSessionAbort(walletPublicKeyHex: string): Promise<CoordinatorCommandResult>;
@@ -819,10 +831,15 @@ export interface SessionCoordinatorClient {
   satOperation(operation: CoordinatorSatOperation, signal?: AbortSignal): Promise<CoordinatorValueResult<unknown>>;
   /** 调用 SharedWorker 唯一 Channel runtime；页面不直接持有 Sat K-V/连接或私钥。 */
   channelOperation(operation: CoordinatorChannelOperation, signal?: AbortSignal): Promise<CoordinatorValueResult<unknown>>;
-  /** Persist the current wallet network's fee policy in the Coordinator Worker. */
+  /** Persist the current wallet network's fee policy in the Coordinator Worker.仅保存明确提交的策略。 */
   chainFeePolicyUpdate(policy: ChainFeePolicy): Promise<CoordinatorCommandResult>;
+  /** 删除费率用户设置：network 缺席即清空双网用户设置。 */
+  chainFeePolicyReset(network?: "main" | "test"): Promise<CoordinatorCommandResult>;
+  /** 清空当前范围内的全部用户设置（保留密钥、身份、业务数据）。 */
+  settingsResetAll(): Promise<CoordinatorCommandResult>;
   p2pkhProviderConfigGet(providerId: string): Promise<CoordinatorValueResult<P2pkhProviderConfig>>;
   p2pkhProviderConfigUpdate(providerId: string, config: P2pkhProviderConfig): Promise<CoordinatorCommandResult>;
+  p2pkhProviderConfigReset(providerId: string): Promise<CoordinatorCommandResult>;
   /** 读取 Coordinator Worker 内存中的 UTXO 快照；`available=false` 表示尚无可信快照。 */
   p2pkhUtxosGet(input: { ownerPublicKeyHex: string; network: "main" | "test" }): Promise<CoordinatorValueResult<P2pkhUtxoSnapshotResult>>;
   /** 主动刷新 UTXO 快照；失败时旧快照保留，返回旧快照或 unavailable。 */
@@ -868,32 +885,32 @@ export type StorageCoordinatorControl = CoordinatorSessionControl & Pick<Session
  * 语义，单 Key 下不再需要。
  */
 export type VaultCoordinatorControl = CoordinatorSessionControl & Pick<SessionCoordinatorClient,
-  "unlock" | "lock" | "vaultOperation" | "crypto" | "storageControl" | "autolockSettingsUpdate"
+  "unlock" | "lock" | "vaultOperation" | "crypto" | "storageControl" | "autolockSettingsUpdate" | "autolockSettingsReset" | "settingsResetAll"
 >;
 
 /** 自动锁设置 Coordinator 面；vault 插件的窄面。 */
 export type AutolockCoordinatorControl = CoordinatorSessionControl & Pick<SessionCoordinatorClient,
-  "autolockSettingsUpdate"
+  "autolockSettingsUpdate" | "autolockSettingsReset"
 >;
 
 /** Background 插件 Coordinator 面；诊断回报在旧测试夹具中可缺省。 */
 export type BackgroundCoordinatorControl = Pick<SessionCoordinatorClient,
   "getIsConnected" | "getConnectionState" | "subscribeTopic" |
   "backgroundRunNow" | "backgroundTrigger" | "backgroundCancel" |
-  "backgroundCancelByKey" | "backgroundSettingsUpdate"
+  "backgroundCancelByKey" | "backgroundSettingsUpdate" | "backgroundSettingsReset" | "settingsResetAll"
 > & {
   reportRecoverableCoordinatorFailure?: SessionCoordinatorClient["reportRecoverableCoordinatorFailure"];
 };
 
 /** P2PKH 插件的 Coordinator 面；不包含手续费策略写权限。 */
 export type P2pkhCoordinatorControl = CoordinatorSessionControl & Pick<SessionCoordinatorClient,
-  "p2pkhProviderConfigGet" | "p2pkhProviderConfigUpdate" |
+  "p2pkhProviderConfigGet" | "p2pkhProviderConfigUpdate" | "p2pkhProviderConfigReset" |
   "p2pkhUtxosGet" | "p2pkhUtxosRefresh" |
   "p2pkhTransferExecute" | "p2pkhTransferPrepare" | "p2pkhTransferSubmit" | "p2pkhPaymentStatus" | "p2pkhProtocolCommand"
 >;
 
 /** 手续费策略写 RPC 的窄面，仅提供给 chain-fee.policy-writer 装配。 */
-export type ChainFeePolicyCoordinatorControl = Pick<SessionCoordinatorClient, "chainFeePolicyUpdate">;
+export type ChainFeePolicyCoordinatorControl = Pick<SessionCoordinatorClient, "chainFeePolicyUpdate" | "chainFeePolicyReset" | "settingsResetAll">;
 
 /** WOC 装配面另含手续费策略写 RPC；普通 P2PKH Coordinator 消费者没有此权限。 */
 export type WocCoordinatorControl = P2pkhCoordinatorControl & ChainFeePolicyCoordinatorControl;

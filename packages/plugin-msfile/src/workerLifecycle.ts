@@ -12,7 +12,8 @@ export interface MsFileWorkerStores {
 }
 
 export interface MsFileWorkerLifecyclePorts {
-  network?(): "main" | "test";
+  /** 当前钱包网络；缺省值查询显式传递。Host 必须提供，禁止默认。 */
+  network(): "main" | "test";
   arbitrationServices?(): readonly import("@keymaster/contracts").MsFileArbitrationService[];
   assertAvailable(): void;
   session(): { unlocked: boolean; owner?: string; epoch: string };
@@ -77,7 +78,7 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
       try {
         candidate = await createMsFileWorkerService({
           arbitrationServices: ports.arbitrationServices?.(),
-          stores: { ...boundStores, network: ports.network?.() }, transport: ports.fixtureTransport?.() ?? createWindowP2pMsFileTransport({ get available() { return bridge?.()?.available ?? false; }, request: executor }), assertFresh,
+          stores: { ...boundStores, network: ports.network() }, transport: ports.fixtureTransport?.() ?? createWindowP2pMsFileTransport({ get available() { return bridge?.()?.available ?? false; }, request: executor }), assertFresh,
           onSellerSettingsChanged: settings => ports.configureSeller(candidate!, owner, settings), notifyStateChange: ports.changed,
         });
         assertFresh();

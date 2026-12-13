@@ -1,13 +1,17 @@
-/* packages/plugin-msfile/src/styles.css —— 本地文件设置页面 */
+/* packages/plugin-msfile/src/styles.css —— 本地文件设置页面，与 /settings/current-key 对齐 */
 
 .msfile-settings-page {
-  width: min(100%, 1120px);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  width: min(100%, 1080px);
 }
 
 .msfile-settings {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
   min-width: 0;
 }
 
@@ -41,14 +45,13 @@
 .msfile-settings__section {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   min-width: 0;
   padding: 20px;
   scroll-margin-top: 72px;
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 2px);
   background: var(--surface);
-  box-shadow: 0 1px 1px color-mix(in srgb, var(--text) 4%, transparent);
 }
 
 .msfile-settings__section-header-actions {

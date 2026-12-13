@@ -199,7 +199,7 @@ export function createStorageCoordinatorClient(client: SessionCoordinatorClient)
 export function createVaultCoordinatorClient(client: SessionCoordinatorClient): VaultCoordinatorControl {
   const facade = bindCoordinatorMethods<VaultCoordinatorControl>(client, [
     "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "subscribeTopic",
-    "unlock", "lock", "vaultOperation", "crypto", "storageControl", "autolockSettingsUpdate", "sendActivity"
+    "unlock", "lock", "vaultOperation", "crypto", "storageControl", "autolockSettingsUpdate", "autolockSettingsReset", "settingsResetAll", "sendActivity"
   ]);
   return facade;
 }
@@ -220,17 +220,17 @@ export function createPluginCoordinatorFacade(client: SessionCoordinatorClient, 
     case "vault": return createVaultCoordinatorClient(client);
     case "background": return bindCoordinatorMethods<BackgroundCoordinatorControl>(client, [
       "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "subscribeTopic", "backgroundRunNow", "backgroundTrigger",
-      "backgroundCancel", "backgroundCancelByKey", "backgroundSettingsUpdate", "reportRecoverableCoordinatorFailure"
+      "backgroundCancel", "backgroundCancelByKey", "backgroundSettingsUpdate", "backgroundSettingsReset", "settingsResetAll", "reportRecoverableCoordinatorFailure"
     ]);
     case "p2pkh": return bindCoordinatorMethods<P2pkhCoordinatorControl & Pick<SessionCoordinatorClient, "p2pkhBroadcast">>(client, [
       "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
-      "p2pkhProviderConfigGet", "p2pkhProviderConfigUpdate",
+      "p2pkhProviderConfigGet", "p2pkhProviderConfigUpdate", "p2pkhProviderConfigReset",
       "p2pkhUtxosGet", "p2pkhUtxosRefresh", "p2pkhBroadcast",
       "p2pkhTransferExecute", "p2pkhTransferPrepare", "p2pkhTransferSubmit", "p2pkhPaymentStatus", "p2pkhProtocolCommand"
     ]);
     case "woc": return bindCoordinatorMethods<WocCoordinatorControl>(client, [
       "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
-      "chainFeePolicyUpdate", "p2pkhProviderConfigGet", "p2pkhProviderConfigUpdate", "p2pkhUtxosGet", "p2pkhUtxosRefresh"
+      "chainFeePolicyUpdate", "chainFeePolicyReset", "settingsResetAll", "p2pkhProviderConfigGet", "p2pkhProviderConfigUpdate", "p2pkhProviderConfigReset", "p2pkhUtxosGet", "p2pkhUtxosRefresh"
     ]);
     case "bitfs":
     case "msfile": {

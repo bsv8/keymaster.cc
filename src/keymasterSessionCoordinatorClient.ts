@@ -216,7 +216,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
    * 不把断线期间的事件变成长期缓存。
    */
   private pendingWorkerUnitEvents = new Map<SessionEpoch, CoordinatorWorkerUnitStateEvent>();
-  private chainHeightSnapshotCache: ChainHeightSnapshot = emptyChainHeightSnapshot();
+  private chainHeightSnapshotCache: ChainHeightSnapshot | undefined = undefined;
 
   private isConnected = false;
   private connectionState: CoordinatorConnectionState = "recoverable";
@@ -1040,6 +1040,10 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
     return this.requestCommand({ kind: "p2pkh.provider-config.update", clientId: this.clientId, requestId: this.generateRequestId(), providerId, config, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
   }
 
+  async p2pkhProviderConfigReset(providerId: string): Promise<CoordinatorCommandResult> {
+    return this.requestCommand({ kind: "p2pkh.provider-config.reset", clientId: this.clientId, requestId: this.generateRequestId(), providerId, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
+  }
+
   async p2pkhBroadcast(input: { ownerPublicKeyHex: string; network: "main" | "test"; submissionId: string; submission?: import("@keymaster/contracts").P2pkhBroadcastSubmission }): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
     const request = { kind: "p2pkh.broadcast" as const, clientId: this.clientId, requestId: this.generateRequestId(), ...input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
     try {
@@ -1072,6 +1076,48 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       settings,
+      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+    };
+    return this.requestCommand(request);
+  }
+
+  async autolockSettingsReset(): Promise<CoordinatorCommandResult> {
+    const request: CoordinatorClientRequest = {
+      kind: "autolock.settings.reset",
+      clientId: this.clientId,
+      requestId: this.generateRequestId(),
+      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+    };
+    return this.requestCommand(request);
+  }
+
+  async backgroundSettingsReset(taskId?: string): Promise<CoordinatorCommandResult> {
+    const request: CoordinatorClientRequest = {
+      kind: "background.settings.reset",
+      clientId: this.clientId,
+      requestId: this.generateRequestId(),
+      ...(taskId === undefined ? {} : { taskId }),
+      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+    };
+    return this.requestCommand(request);
+  }
+
+  async chainFeePolicyReset(network?: "main" | "test"): Promise<CoordinatorCommandResult> {
+    const request: CoordinatorClientRequest = {
+      kind: "chain.fee-policy.reset",
+      clientId: this.clientId,
+      requestId: this.generateRequestId(),
+      ...(network === undefined ? {} : { network }),
+      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+    };
+    return this.requestCommand(request);
+  }
+
+  async settingsResetAll(): Promise<CoordinatorCommandResult> {
+    const request: CoordinatorClientRequest = {
+      kind: "settings.resetAll",
+      clientId: this.clientId,
+      requestId: this.generateRequestId(),
       expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
     };
     return this.requestCommand(request);
@@ -1259,7 +1305,11 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
   getChainFeeSnapshots(): ChainFeeSnapshots { return structuredClone(this.chainFeeSnapshotsCache); }
 
   getChainHeightSnapshot(): ChainHeightSnapshot {
-    return { ...this.chainHeightSnapshotCache };
+    if (this.chainHeightSnapshotCache) return { ...this.chainHeightSnapshotCache };
+    // 尚未收到任何链高度广播：按当前钱包身份网络生成空快照；身份未知时不猜测网络。
+    const network = this.bootstrapSnapshotCache.activeKeyIdentity?.bsvNetwork;
+    if (network === "main" || network === "test") return emptyChainHeightSnapshot(network);
+    throw new Error("chain height is unavailable");
   }
 
   // ============================================================

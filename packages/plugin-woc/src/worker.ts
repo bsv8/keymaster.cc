@@ -8,6 +8,8 @@ import { createChainHeightTask } from "./chainHeightTask.js";
 export interface WocWorkerPorts {
   tasks: WorkerTaskRegistrar;
   settings(): Readonly<Record<string, unknown>> | undefined;
+  /** 当前钱包网络；缺省值查询显式传递。setup 可能早于钱包就绪，首次需要缺省时才调用。 */
+  network(): BsvNetwork;
   queueChanged(snapshot: WocQueueSnapshot): void;
   publishHeight(snapshot: ChainHeightSnapshot): void;
   feePolicies(): import("@keymaster/contracts").ChainFeePolicies;
@@ -17,8 +19,10 @@ export interface WocWorkerPorts {
 /** 每次 setup 创建独立服务；链高度投影由 WOC 所有，Host 只转发事件。 */
 export function createWocWorkerRuntime(ports: WocWorkerPorts) {
   const fees = createChainFeeRuntime({ policies: ports.feePolicies, publish: ports.publishFees });
-  let height = emptyChainHeightSnapshot();
-  const snapshot = () => ({ ...height });
+  // 初始高度未知：setup 可能早于钱包就绪，没有网络时不得猜测 main；
+  // 首次读取时按显式网络生成空快照（available=false，仅占位）。
+  let height: ChainHeightSnapshot | undefined;
+  const snapshot = () => (height ? { ...height } : emptyChainHeightSnapshot(ports.network()));
   const listeners = new Set<Parameters<ChainHeightReader["subscribe"]>[0]>();
   const notify = (listener: Parameters<ChainHeightReader["subscribe"]>[0]) => {
     try { listener(snapshot()); }
@@ -33,11 +37,10 @@ export function createWocWorkerRuntime(ports: WocWorkerPorts) {
     },
   } satisfies ChainHeightReader;
   function createService(messageBus: MessageBus) {
-    const service = createWocService({ messageBus });
-    const config = ports.settings();
+    const service = createWocService({ messageBus, network: () => ports.network() });
+    const config = ports.settings() as { requestsPerSecond?: unknown } | undefined;
     if (config) {
       const next: Partial<import("@keymaster/contracts").WocConfig> = {};
-      if (typeof config.endpoint === "string" && config.endpoint.trim()) next.baseUrl = config.endpoint.trim();
       if (typeof config.requestsPerSecond === "number") next.requestsPerSecond = config.requestsPerSecond;
       if (Object.keys(next).length) service.updateConfig(next);
     }
@@ -77,5 +80,5 @@ export function createWocWorkerRuntime(ports: WocWorkerPorts) {
     context.scope.onRevoke(registration.revoke);
     context.onDispose(registration.dispose);
   });
-  return { plugin, snapshot, chainHeight, fees, createService, heightTask, resetHeight: () => { height = emptyChainHeightSnapshot(); } };
+  return { plugin, snapshot, chainHeight, fees, createService, heightTask, resetHeight: () => { height = emptyChainHeightSnapshot(ports.network()); } };
 }

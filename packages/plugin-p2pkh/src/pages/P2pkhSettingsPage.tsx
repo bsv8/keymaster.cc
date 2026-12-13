@@ -23,6 +23,12 @@ function P2pkhSettingsEditor({ writer }: { writer: ChainFeePolicyWriter }) {
   useEffect(() => { if (fee && !dirty) setDraft(String(fee.effectiveSatoshisPerKb)); }, [fee?.effectiveSatoshisPerKb, dirty]);
   async function save(policy: ChainFeePolicy) {
     if (busy) return;
+    // 点击但没有改变值不持久化。
+    if (fee && fee.policy.mode === policy.mode) {
+      if (policy.mode === "automatic" || (policy.mode === "manual" && fee.policy.mode === "manual" && (fee.policy as { satoshisPerKb?: number }).satoshisPerKb === (policy as { satoshisPerKb?: number }).satoshisPerKb)) {
+        return;
+      }
+    }
     setBusy(true); setError(undefined);
     try { await writer.setPolicy(policy); setDirty(false); }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }

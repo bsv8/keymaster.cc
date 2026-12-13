@@ -10,13 +10,14 @@
 //   - 插件资源由 `I18nPluginResources` 描述：每个插件声明自己的 namespace，
 //     资源由 runtime 在 setup 之前统一注册到 i18n service，避免 setup 中
 //     `t()` 把当前语言固化在 registry 文本里。
+import { getLanguageDefaults } from "./settingsDefaults.js";
 
 /** 系统支持的语言稳定短码。集中定义，禁止插件自行扩展。 */
 export const SUPPORTED_LANGUAGES = ["en", "zh-CN"] as const;
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
-/** 默认系统语言。 */
-export const DEFAULT_LANGUAGE: SupportedLanguage = "en";
+/** 默认系统语言。值唯一来源于统一缺省值目录 `language.language`（当前 en）。 */
+export const DEFAULT_LANGUAGE: SupportedLanguage = getLanguageDefaults().language as SupportedLanguage;
 
 /** 语言显示描述。 */
 export interface SupportedLanguageDescriptor {

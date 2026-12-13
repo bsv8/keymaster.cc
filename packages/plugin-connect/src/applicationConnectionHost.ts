@@ -1,8 +1,8 @@
 import type {
   LaunchAppViewInput, ApplicationOpenMode, ApplicationView, AppBootstrapPayload, ApplicationConnection, ApplicationConnections, ApplicationConnectionsSnapshot,
-  ApplicationConnectionEvent, ConnectedApplication, ProtocolCommandRecord, ProtocolMethod, ConnectStorageRepository, ApplicationAiTools, ConnectedAiTool,
+  ApplicationConnectionEvent, ConnectedApplication, ProtocolCommandRecord, ProtocolMethod, ConnectStorageRepository, ApplicationAiTools, ConnectedAiTool, BsvNetwork,
 } from "@keymaster/contracts";
-import { traceDev } from "@keymaster/contracts";
+import { getConnectDefaults, traceDev } from "@keymaster/contracts";
 import { KeymasterAiToolReceiver } from "keymaster-connect/server";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -114,6 +114,26 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     if (this.disposed || generation !== this.walletGeneration()) return;
     this.openMode = mode;
     this.emit();
+  }
+  async resetApplicationOpenMode(): Promise<void> {
+    if (this.disposed) throw new Error("Application host stopped");
+    const generation = this.walletGeneration();
+    // 恢复即删除用户选择：缺省按当前钱包网络显式查询，不猜测网络。
+    const network = this.requireWalletNetwork();
+    await this.repo.resetApplicationOpenMode();
+    if (this.disposed || generation !== this.walletGeneration()) return;
+    try {
+      this.openMode = await this.repo.getApplicationOpenMode();
+    } catch {
+      this.openMode = getConnectDefaults(network).applicationOpenMode as ApplicationOpenMode;
+    }
+    this.emit();
+  }
+  /** 当前钱包网络；恢复缺省等场景必须显式传递，禁止默认。 */
+  private requireWalletNetwork(): BsvNetwork {
+    const network = this.deps.walletState.snapshot().activeKeyIdentity?.bsvNetwork;
+    if (network !== "main" && network !== "test") throw new Error("Connect settings network is unavailable");
+    return network;
   }
   acceptOpener(source: Window | null): void {
     if (this.disposed || !source || source.closed) return;

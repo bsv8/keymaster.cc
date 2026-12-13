@@ -16,6 +16,7 @@ export function createPublicMsFileService(service: MsFileService, assertActive: 
     updateReadConcurrencySettings: (...args: Parameters<MsFileService["updateReadConcurrencySettings"]>) => call(() => service.updateReadConcurrencySettings(...args)),
     resetReadConcurrencySettings: (...args: Parameters<MsFileService["resetReadConcurrencySettings"]>) => call(() => service.resetReadConcurrencySettings(...args)),
     updateGlobalPriceSettings: (...args: Parameters<MsFileService["updateGlobalPriceSettings"]>) => call(() => service.updateGlobalPriceSettings(...args)),
+    resetGlobalPriceSettings: (...args: Parameters<MsFileService["resetGlobalPriceSettings"]>) => call(() => service.resetGlobalPriceSettings(...args)),
     ...(service.getCollectorConfig ? { getCollectorConfig: (...args: Parameters<NonNullable<MsFileService["getCollectorConfig"]>>) => call(() => service.getCollectorConfig!(...args)) } : {}),
     ...(service.updateCollectorConfig ? { updateCollectorConfig: (...args: Parameters<NonNullable<MsFileService["updateCollectorConfig"]>>) => call(() => service.updateCollectorConfig!(...args)) } : {}),
     ...(service.getCollectorStatus ? { getCollectorStatus: (...args: Parameters<NonNullable<MsFileService["getCollectorStatus"]>>) => call(() => service.getCollectorStatus!(...args)) } : {}),

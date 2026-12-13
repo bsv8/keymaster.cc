@@ -1,13 +1,14 @@
-import type { BorrowedModuleFileStore, VaultLocalSecretService, VaultSealedSecret } from "@keymaster/contracts";
+import type { BorrowedModuleFileStore, BsvNetwork, VaultLocalSecretService, VaultSealedSecret } from "@keymaster/contracts";
+import { getAiDefaults } from "@keymaster/contracts";
 import type { Conversation, Settings } from "./types.js";
 import { recoverConversation, recoverSettings } from "./recovery.js";
-import { DEFAULT_SYSTEM_PROMPT } from "./prompt.js";
 
-export function defaultSettings(): Settings {
-  return { version: 1, configured: false, enabled: false, providers: [], defaults: { providerId: "", model: "", reasoning: "" }, systemPrompt: DEFAULT_SYSTEM_PROMPT, disabledTools: [] };
+export function defaultSettings(network: BsvNetwork): Settings {
+  const defaults = getAiDefaults(network);
+  return { version: 1, configured: defaults.configured, enabled: defaults.enabled, providers: [], defaults: { ...defaults.defaults }, systemPrompt: defaults.systemPrompt, disabledTools: [...defaults.disabledTools] };
 }
 /** 设置及会话各占一个加密 JSON 文件；文件名不包含内容、标题或密钥。 */
-export function createAiRepository(store: BorrowedModuleFileStore, secrets: VaultLocalSecretService, assertActive: () => void) {
+export function createAiRepository(store: BorrowedModuleFileStore, secrets: VaultLocalSecretService, assertActive: () => void, network: () => BsvNetwork) {
   const observed = new Map<string, string | null>();
   let writes = Promise.resolve();
   const pendingPlaintext = new Set<Uint8Array>();
@@ -62,7 +63,7 @@ export function createAiRepository(store: BorrowedModuleFileStore, secrets: Vaul
     writes = result.catch(() => undefined);
     return result;
   }
-  function write(key: string, value: Settings | Conversation) {
+  function write(key: string, value: Partial<Settings> | Conversation) {
     // Snapshot before enqueue: later caller mutations cannot change this write.
     const bytes = new TextEncoder().encode(JSON.stringify(value));
     pendingPlaintext.add(bytes);
@@ -74,9 +75,36 @@ export function createAiRepository(store: BorrowedModuleFileStore, secrets: Vaul
       } finally { bytes.fill(0); pendingPlaintext.delete(bytes); }
     });
   }
+  const settingsKey = "user-settings";
+  let overrides: Partial<Settings> = {};
   return {
-    settings: async () => await read<Settings>("settings", recoverSettings) ?? defaultSettings(),
-    saveSettings: (settings: Settings) => write("settings", settings),
+    async settings() {
+      const defaults = defaultSettings(network());
+      const stored = await read(settingsKey, value => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("AI 用户设置无效");
+        const patch = value as Partial<Settings>;
+        recoverSettings({ ...defaults, ...patch });
+        return patch;
+      });
+      overrides = stored ?? {};
+      return { ...defaults, ...overrides };
+    },
+    async saveSettings(previous: Settings, settings: Settings) {
+      const next = { ...overrides };
+      let changed = false;
+      for (const key of Object.keys(settings) as (keyof Settings)[]) {
+        if (JSON.stringify(previous[key]) === JSON.stringify(settings[key])) continue;
+        Object.assign(next, { [key]: settings[key] });
+        changed = true;
+      }
+      if (!changed) return;
+      await write(settingsKey, next);
+      overrides = next;
+    },
+    async resetSettings() {
+      await enqueue(() => commit(settingsKey, null));
+      overrides = {};
+    },
     saveConversation: (conversation: Conversation) => write(conversationKey(conversation.id), conversation),
     async conversations() {
       const result: Conversation[] = [];

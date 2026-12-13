@@ -73,7 +73,8 @@ import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorClientRequest as 
 /** 可信 Worker 入口内的命令联合；私有浏览不进入公共 transport parser。 */
 type CoordinatorClientRequest = PublicCoordinatorClientRequest | StorageBrowsePrivateCommand;
 
-import { CENTRAL_STORAGE_DECLARATIONS, SYSTEM_STORAGE_DECLARATIONS, coordinatorClientRequestFromRpc, projectCoordinatorResponse, isValidBackgroundSyncIntervalMs, BACKGROUND_TRIGGER_REASON, AUTO_LOCK_DEFAULT_TIMEOUT_MS, isValidAutoLockTimeoutMs, normalizeAutoLockTimeoutMs } from "@keymaster/contracts";
+import { CENTRAL_STORAGE_DECLARATIONS, SYSTEM_STORAGE_DECLARATIONS, coordinatorClientRequestFromRpc, projectCoordinatorResponse, isValidBackgroundSyncIntervalMs, BACKGROUND_TRIGGER_REASON, isValidAutoLockTimeoutMs, normalizeAutoLockTimeoutMs, getSettingsDefaults, getVaultDefaults, getBackgroundDefaults } from "@keymaster/contracts";
+import type { BsvNetwork, ChainFeePolicy } from "@keymaster/contracts";
 import { BUILTIN_PLUGIN_PRODUCT_ID_SET } from "@keymaster/contracts";
 
 import { COORDINATOR_SERVICE_PROTOCOL_VERSION } from "@keymaster/contracts";
@@ -83,7 +84,7 @@ import {
   COORDINATOR_OWNER_STORAGE_RPC_CAPABILITY,
   COORDINATOR_CRYPTO_RPC_CAPABILITY,
 } from "@keymaster/contracts";
-import { MSFILE_READ_CONCURRENCY_RECOMMENDED, MSFILE_SELLER_SETTINGS_DEFAULT } from "@keymaster/contracts";
+import { getMsFileReadConcurrencyDefaults, getMsFileSellerDefaults } from "@keymaster/contracts";
 import { deriveP2pkhAddress } from "@keymaster/contracts";
 import { bytesToHex, installInsecureContextCryptoFallback, hexToBytes as cryptoHexToBytes } from "@keymaster/plugin-vault/coordinator";
 // 不能通过 runtime barrel 导入：它 re-export React hooks，Vite 会把
@@ -114,7 +115,7 @@ import { createWocService, registerWocP2pkhProviders } from "@keymaster/plugin-w
 import { p2pkhAddressToScriptHex } from "@keymaster/plugin-p2pkh/coordinator";
 import { disposeP2pkhStateRepository, parseP2pkhTransaction } from "@keymaster/plugin-p2pkh/coordinator";
 
-import type { BorrowedModuleFileStore, ModuleFileStore, PlatformRootStore, WocService, BsvNetwork } from "@keymaster/contracts";
+import type { BorrowedModuleFileStore, ModuleFileStore, PlatformRootStore, WocService } from "@keymaster/contracts";
 
 import type { StorageRuntimeController, AssetDataChangedEvent, WocUtxoResponse } from "@keymaster/contracts";
 import { createScopedStorageClients, createStorageRpcHandlers, createWorkerStorageClients, createIndexedDbWalletStore, StorageRuntimeError } from "@keymaster/platform-storage/coordinator";
@@ -162,49 +163,55 @@ function snapshotRecord(value: unknown, name: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function validateCoordinatorSettingsSnapshot(value: unknown): CoordinatorSettingsSnapshot {
-  const record = snapshotRecord(value, "Coordinator settings");
-  // 兼容旧快照：只有 scheduleSettings；新快照可携带 autoLockTimeoutMs。
-  // 旧快照缺字段时回落到缺省，而不是让 Worker 启动失败。
-  const keys = Object.keys(record);
-  const hasSchedule = Object.prototype.hasOwnProperty.call(record, "scheduleSettings");
-  const hasAutoLock = Object.prototype.hasOwnProperty.call(record, "autoLockTimeoutMs");
-  if (!hasSchedule || keys.some((k) => k !== "scheduleSettings" && k !== "autoLockTimeoutMs" && k !== "chainFeePolicies")) {
-    throw new StorageRuntimeError("storage_provider_error", "Coordinator settings snapshot value is invalid");
-  }
-  const rawFees = record.chainFeePolicies === undefined ? defaultChainFeePolicies() : snapshotRecord(record.chainFeePolicies, "Chain fee policies");
-  const chainFeePolicies: ChainFeePolicies = { main: parseChainFeePolicy(rawFees.main), test: parseChainFeePolicy(rawFees.test) };
-  const settings = snapshotRecord(record.scheduleSettings, "Coordinator schedule settings");
-  // 兼容 2026-09-20 之前的旧形状（只有 assetHoldingsIntervalMs）：旧周期
-  // 选项已废弃，直接回落到同步管理缺省，而不是让整个 Worker 启动失败。
-  if (Object.prototype.hasOwnProperty.call(settings, "assetHoldingsIntervalMs")
-    && !Object.prototype.hasOwnProperty.call(settings, "taskIntervals")) {
-    return {
-      scheduleSettings: { taskIntervals: {} },
-      autoLockTimeoutMs: parsePersistedAutoLockTimeoutMs(record.autoLockTimeoutMs), chainFeePolicies,
-    };
-  }
-  if (Object.keys(settings).length !== 1 || !Object.prototype.hasOwnProperty.call(settings, "taskIntervals")) {
-    throw new StorageRuntimeError("storage_provider_error", "Coordinator schedule settings are invalid");
-  }
-  const intervals = snapshotRecord(settings.taskIntervals, "Coordinator schedule taskIntervals");
-  const taskIntervals: Record<string, number> = {};
-  for (const [taskId, interval] of Object.entries(intervals)) {
-    if (typeof taskId !== "string" || taskId.length === 0 || taskId.length > 128
-      || !isValidBackgroundSyncIntervalMs(interval)) {
-      throw new StorageRuntimeError("storage_provider_error", "Coordinator schedule settings are invalid");
-    }
-    taskIntervals[taskId] = interval;
-  }
-  return { scheduleSettings: { taskIntervals }, autoLockTimeoutMs: parsePersistedAutoLockTimeoutMs(record.autoLockTimeoutMs), chainFeePolicies };
+/** 硬切换后的用户原始设置：仅保存用户明确设置的字段，缺失即未设置。旧快照不读取。 */
+interface CoordinatorSettingsOverrides {
+  autoLockTimeoutMs?: number;
+  taskIntervals?: Record<string, number>;
+  chainFeePolicies?: { main?: ChainFeePolicy; test?: ChainFeePolicy };
 }
 
-function parsePersistedAutoLockTimeoutMs(value: unknown): number {
-  if (value === undefined) return AUTO_LOCK_DEFAULT_TIMEOUT_MS;
-  if (!isValidAutoLockTimeoutMs(value)) {
-    throw new StorageRuntimeError("storage_provider_error", "Coordinator auto-lock settings are invalid");
+function validateCoordinatorSettingsOverrides(value: unknown): CoordinatorSettingsOverrides {
+  const record = snapshotRecord(value, "Coordinator settings overrides");
+  for (const key of Object.keys(record)) {
+    if (key !== "autoLockTimeoutMs" && key !== "taskIntervals" && key !== "chainFeePolicies") {
+      throw new StorageRuntimeError("storage_provider_error", "Coordinator settings overrides value is invalid");
+    }
   }
-  return value as number;
+  const overrides: CoordinatorSettingsOverrides = {};
+  if (record.autoLockTimeoutMs !== undefined) {
+    if (!isValidAutoLockTimeoutMs(record.autoLockTimeoutMs)) {
+      throw new StorageRuntimeError("storage_provider_error", "Coordinator auto-lock overrides are invalid");
+    }
+    overrides.autoLockTimeoutMs = record.autoLockTimeoutMs as number;
+  }
+  if (record.taskIntervals !== undefined) {
+    const intervals = snapshotRecord(record.taskIntervals, "Coordinator schedule taskIntervals overrides");
+    const taskIntervals: Record<string, number> = {};
+    for (const [taskId, interval] of Object.entries(intervals)) {
+      if (typeof taskId !== "string" || taskId.length === 0 || taskId.length > 128
+        || !isValidBackgroundSyncIntervalMs(interval)) {
+        throw new StorageRuntimeError("storage_provider_error", "Coordinator schedule overrides are invalid");
+      }
+      taskIntervals[taskId] = interval;
+    }
+    overrides.taskIntervals = taskIntervals;
+  }
+  if (record.chainFeePolicies !== undefined) {
+    const rawFees = snapshotRecord(record.chainFeePolicies, "Chain fee policy overrides");
+    const policies: { main?: ChainFeePolicy; test?: ChainFeePolicy } = {};
+    for (const network of ["main", "test"] as const) {
+      if (rawFees[network] !== undefined) {
+        policies[network] = parseChainFeePolicy(rawFees[network]);
+      }
+    }
+    for (const key of Object.keys(rawFees)) {
+      if (key !== "main" && key !== "test") {
+        throw new StorageRuntimeError("storage_provider_error", "Chain fee policy overrides are invalid");
+      }
+    }
+    overrides.chainFeePolicies = policies;
+  }
+  return overrides;
 }
 
 interface CoordinatorRuntimeSettings {
@@ -215,15 +222,49 @@ interface CoordinatorRuntimeSettings {
 }
 /** 桶级 Coordinator snapshot 保存同步间隔、自动锁与按网络的费率策略；WoC Provider 配置归 owner。 */
 type CoordinatorSettingsSnapshot = Pick<CoordinatorRuntimeSettings, "scheduleSettings" | "autoLockTimeoutMs" | "chainFeePolicies">;
-function defaultCoordinatorRuntimeSettings(): CoordinatorRuntimeSettings {
+/** 指定钱包网络的运行时缺省；网络必须显式传递。调用方须保证钱包身份已知。 */
+function defaultCoordinatorRuntimeSettings(network: BsvNetwork): CoordinatorRuntimeSettings {
   return {
     chainFeePolicies: defaultChainFeePolicies(),
     scheduleSettings: { taskIntervals: {} },
-    autoLockTimeoutMs: AUTO_LOCK_DEFAULT_TIMEOUT_MS,
+    autoLockTimeoutMs: getVaultDefaults(network).autoLockTimeoutMs,
     p2pkhProviderConfigs: {},
   };
 }
-const coordinatorMeta: CoordinatorRuntimeSettings = defaultCoordinatorRuntimeSettings();
+/** 当前钱包网络；load 时从已解锁身份或钱包文件解析并缓存，钱包切换/重置时重解析。 */
+let coordinatorSettingsNetwork: BsvNetwork | undefined;
+/** 解析当前钱包网络：已解锁身份优先，否则读钱包文件；无钱包返回 undefined。 */
+async function resolveSettingsNetwork(): Promise<BsvNetwork | undefined> {
+  const summary = vaultWorkerKeys.coordinatorActiveKeySummary?.();
+  if (summary && (summary.bsvNetwork === "main" || summary.bsvNetwork === "test")) return summary.bsvNetwork;
+  try {
+    const file = await vaultWalletWorker.walletKeys?.read();
+    const network = file?.document?.bsvNetwork;
+    if (network === "main" || network === "test") return network;
+  } catch { /* 无钱包或不可读：调用方按无网络处理 */ }
+  return undefined;
+}
+/** 业务路径必需的钱包网络；未知时抛错，禁止静默回退到某个网络的缺省值。 */
+function requireSettingsNetwork(): BsvNetwork {
+  if (coordinatorSettingsNetwork === "main" || coordinatorSettingsNetwork === "test") return coordinatorSettingsNetwork;
+  const summary = vaultWorkerKeys.coordinatorActiveKeySummary?.();
+  if (summary && (summary.bsvNetwork === "main" || summary.bsvNetwork === "test")) {
+    coordinatorSettingsNetwork = summary.bsvNetwork;
+    return summary.bsvNetwork;
+  }
+  throw new Error("settings network is unavailable");
+}
+/** load 是否已解析出钱包网络并计算出生效值；未就绪时不得发布业务缺省。 */
+let coordinatorSettingsReady = false;
+const coordinatorMeta: CoordinatorRuntimeSettings = {
+  // 预加载占位：在 loadCoordinatorMeta 计算出生效值前整体覆写。
+  // 占位绝不作为业务缺省使用：autoLock 用 NaN（非法值，直接消费会 fail closed），
+  // 其余字段为空覆盖；实际生效值一律来自 load 重算（网络显式）。
+  chainFeePolicies: defaultChainFeePolicies(),
+  scheduleSettings: { taskIntervals: {} },
+  autoLockTimeoutMs: Number.NaN,
+  p2pkhProviderConfigs: {},
+};
 
 /** 每次 Worker 载入生成一次；Worker 重启后必须变化。 */
 
@@ -259,6 +300,7 @@ const coordinatorTaskRegistrar: import("@keymaster/contracts").WorkerTaskRegistr
 const wocWorkerRuntime = createWocWorkerRuntime({
   tasks: coordinatorTaskRegistrar,
   settings: () => coordinatorMeta.p2pkhProviderConfigs?.woc,
+  network: () => requireSettingsNetwork(),
   queueChanged: snapshot => onWocQueueChanged(snapshot),
   feePolicies: () => coordinatorMeta.chainFeePolicies,
   publishFees: chainFees => { publishTopicEvent("chain.fees", { type: "chain.fees.changed", sessionEpoch: coordinatorState.sessionEpoch, chainFees }); },
@@ -314,17 +356,21 @@ const storageWorkerRoot = createStorageWorkerRoot({
   },
   async artifacts(root) {
     const binding = { walletGeneration: coordinatorState.walletGeneration, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration };
-    let settings: SnapshotStore<CoordinatorSettingsSnapshot> | undefined;
+    let settings: SnapshotStore<CoordinatorSettingsOverrides> | undefined;
     let protocol: CoordinatorProtocolStorageStores | undefined;
     try {
-      settings = await root.openSnapshot({ declaration: CENTRAL_STORAGE_DECLARATIONS.coordinatorSettings, validate: validateCoordinatorSettingsSnapshot });
+      settings = await root.openSnapshot({ declaration: CENTRAL_STORAGE_DECLARATIONS.coordinatorSettingsOverrides, validate: validateCoordinatorSettingsOverrides });
       protocol = await openCoordinatorProtocolStorageStores(root);
       const ownedSettings = settings; const ownedProtocol = protocol;
       return {
         commit() {
           if (!platformArtifactsMatch(binding)) throw storageUnavailableError("Platform storage candidate became stale");
-          coordinatorSettingsSnapshot?.close(); configureConnectStorageRepository(ownedProtocol);
-          coordinatorSettingsSnapshot = ownedSettings; coordinatorProtocolStores = ownedProtocol;
+          coordinatorSettingsOverridesSnapshot?.close(); configureConnectStorageRepository({
+            ...ownedProtocol,
+            // 缺省值按钱包网络查询；首次需要缺省时才解析（平台存储装配可能早于钱包就绪）。
+            network: () => requireSettingsNetwork(),
+          });
+          coordinatorSettingsOverridesSnapshot = ownedSettings; coordinatorProtocolStores = ownedProtocol;
           coordinatorPlatformArtifactsBinding = binding;
         },
         dispose() { closeCoordinatorProtocolStorageStores(ownedProtocol); ownedSettings.close(); },
@@ -371,7 +417,9 @@ const vaultWorkerKeys = createVaultWorkerKeys({
 
 /** Root 安装令牌；不能用 walletGeneration 代替，因为重置后可能复用世代值。 */
 
-let coordinatorSettingsSnapshot: SnapshotStore<CoordinatorSettingsSnapshot> | undefined;
+let coordinatorSettingsOverridesSnapshot: SnapshotStore<CoordinatorSettingsOverrides> | undefined;
+/** 当前用户原始设置（Overrides），仅保存明确设置的字段；旧快照不读取。 */
+let coordinatorSettingsOverrides: CoordinatorSettingsOverrides = {};
 /** 平台缓存句柄与模块句柄一样受会话代际约束；不能跨锁定/解锁复用。 */
 let coordinatorPlatformArtifactsBinding: { walletGeneration: string; sessionEpoch: string; runGeneration: string } | undefined;
 function platformArtifactsMatch(binding = coordinatorPlatformArtifactsBinding): boolean {
@@ -474,7 +522,7 @@ async function openCoordinatorProtocolStorageStores(root: PlatformRootStore): Pr
 interface CurrentPlatformStorageBinding {
   root?: StoragePrivateRootStore;
   rootToken?: object;
-  settingsSnapshot?: SnapshotStore<CoordinatorSettingsSnapshot>;
+  settingsSnapshot?: SnapshotStore<CoordinatorSettingsOverrides>;
   protocol?: CoordinatorProtocolStorageStores;
   runtime?: StorageRuntimeController & { dispose?: () => void };
 }
@@ -483,13 +531,13 @@ function captureCurrentPlatformStorageBinding(): CurrentPlatformStorageBinding {
   return {
     root: storageWorkerRoot.root,
     rootToken: storageWorkerRoot.token,
-    settingsSnapshot: coordinatorSettingsSnapshot,
+    settingsSnapshot: coordinatorSettingsOverridesSnapshot,
     protocol: coordinatorProtocolStores,
     runtime: storageWorkerRoot.controller as (StorageRuntimeController & { dispose?: () => void }) | undefined,
   };
 }
 
-function replaceCoordinatorMeta(next: CoordinatorRuntimeSettings): void {
+function replaceCoordinatorMeta(network: BsvNetwork, next: CoordinatorRuntimeSettings): void {
   const mutable = coordinatorMeta as unknown as Record<string, unknown>;
   for (const key of Object.keys(mutable)) {
     delete mutable[key];
@@ -498,6 +546,7 @@ function replaceCoordinatorMeta(next: CoordinatorRuntimeSettings): void {
   coordinatorMeta.scheduleSettings ??= { taskIntervals: {} };
   coordinatorMeta.scheduleSettings.taskIntervals ??= {};
   coordinatorMeta.autoLockTimeoutMs = normalizeAutoLockTimeoutMs(
+    network,
     (next as Partial<CoordinatorRuntimeSettings>).autoLockTimeoutMs
   );
   coordinatorMeta.p2pkhProviderConfigs ??= {};
@@ -521,7 +570,10 @@ function discardCurrentPlatformStorageBinding(): void {
   disposeCurrentPlatformStorageBinding(binding);
   storageWorkerRoot.root = undefined;
   storageWorkerRoot.token = undefined;
-  coordinatorSettingsSnapshot = undefined;
+  coordinatorSettingsOverridesSnapshot = undefined;
+  coordinatorSettingsOverrides = {};
+  coordinatorSettingsNetwork = undefined;
+  coordinatorSettingsReady = false;
   coordinatorPlatformArtifactsBinding = undefined;
   coordinatorProtocolStores = undefined;
   storageWorkerRoot.controller = undefined;
@@ -529,15 +581,28 @@ function discardCurrentPlatformStorageBinding(): void {
 }
 
 async function loadCoordinatorMeta(): Promise<void> {
-  const [settings] = await Promise.all([
-    coordinatorSettingsSnapshot?.read(),
+  const [stored] = await Promise.all([
+    coordinatorSettingsOverridesSnapshot?.read(),
   ]);
-  // 冷启动不再恢复 selected Key：正常启动一律进入锁定状态。
-  const defaults = defaultCoordinatorRuntimeSettings();
-  replaceCoordinatorMeta({
-    ...defaults,
-    ...(settings?.value ?? {}),
-  });
+  // 硬切换：旧快照不读取；新体系从未设置开始，缺失字段按统一缺省值回退。
+  coordinatorSettingsOverrides = stored?.value ? structuredClone(stored.value) : {};
+  // 钱包网络显式解析：已解锁身份优先，否则读钱包文件；无钱包时不计算生效值。
+  const network = await resolveSettingsNetwork();
+  if (!network) return;
+  coordinatorSettingsNetwork = network;
+  const unifiedAutoLock = getVaultDefaults(network).autoLockTimeoutMs;
+  const feeDefaults = defaultChainFeePolicies();
+  const effective: CoordinatorRuntimeSettings = {
+    scheduleSettings: { taskIntervals: { ...(coordinatorSettingsOverrides.taskIntervals ?? {}) } },
+    autoLockTimeoutMs: coordinatorSettingsOverrides.autoLockTimeoutMs ?? unifiedAutoLock,
+    chainFeePolicies: {
+      main: coordinatorSettingsOverrides.chainFeePolicies?.main ?? feeDefaults.main,
+      test: coordinatorSettingsOverrides.chainFeePolicies?.test ?? feeDefaults.test,
+    },
+    p2pkhProviderConfigs: {},
+  };
+  replaceCoordinatorMeta(network, effective);
+  coordinatorSettingsReady = true;
   coordinatorState.scheduleSettings = coordinatorMeta.scheduleSettings;
   coordinatorState.autoLockTimeoutMs = coordinatorMeta.autoLockTimeoutMs;
 }
@@ -564,12 +629,31 @@ async function writeCoordinatorSnapshot<T>(
   }, { auditOperation });
 }
 
-async function persistCoordinatorSettings(settings: CoordinatorSettingsSnapshot = {
-  scheduleSettings: coordinatorMeta.scheduleSettings,
-  autoLockTimeoutMs: coordinatorMeta.autoLockTimeoutMs,
-  chainFeePolicies: coordinatorMeta.chainFeePolicies,
-}): Promise<void> {
-  await writeCoordinatorSnapshot(coordinatorSettingsSnapshot, structuredClone(settings), "coordinator.settings.persist");
+// Coordinator commands are serialized. Publish a candidate only after its CAS succeeds.
+async function updateCoordinatorOverrides(change: (candidate: CoordinatorSettingsOverrides) => void): Promise<void> {
+  const store = coordinatorSettingsOverridesSnapshot;
+  const epoch = coordinatorState.sessionEpoch;
+  const candidate = structuredClone(coordinatorSettingsOverrides);
+  change(candidate);
+  await writeCoordinatorSnapshot(store, candidate, "coordinator.settings.persist");
+  if (epoch !== coordinatorState.sessionEpoch || store !== coordinatorSettingsOverridesSnapshot) {
+    throw new Error("Settings write became stale");
+  }
+  coordinatorSettingsOverrides = candidate;
+}
+
+function recomputeCoordinatorEffective(): void {
+  const network = requireSettingsNetwork();
+  const unifiedAutoLock = getVaultDefaults(network).autoLockTimeoutMs;
+  const feeDefaults = defaultChainFeePolicies();
+  coordinatorMeta.scheduleSettings = { taskIntervals: { ...(coordinatorSettingsOverrides.taskIntervals ?? {}) } };
+  coordinatorMeta.autoLockTimeoutMs = coordinatorSettingsOverrides.autoLockTimeoutMs ?? unifiedAutoLock;
+  coordinatorMeta.chainFeePolicies = {
+    main: coordinatorSettingsOverrides.chainFeePolicies?.main ?? feeDefaults.main,
+    test: coordinatorSettingsOverrides.chainFeePolicies?.test ?? feeDefaults.test,
+  };
+  coordinatorState.scheduleSettings = coordinatorMeta.scheduleSettings;
+  coordinatorState.autoLockTimeoutMs = coordinatorMeta.autoLockTimeoutMs;
 }
 
 /** 业务 K-V CAS 冲突判断；只服务 bucket/profile 等业务状态，不用于运行锁。 */
@@ -695,7 +779,7 @@ function readSessionProjection(): {
   activeKeyIdentity?: NonNullable<ReturnType<typeof vaultWorkerKeys.coordinatorActiveKeySummary>>;
   runGeneration: string;
   walletGeneration?: string;
-  autoLockTimeoutMs: number;
+  autoLockTimeoutMs?: number;
   authorityRecovery?: typeof coordinatorAuthority.coordinatorAuthorityRecovery;
   storageIoOwnerPeer?: NonNullable<CoordinatorBootstrapSnapshot["storageIoOwnerPeer"]>;
 } {
@@ -712,7 +796,10 @@ function readSessionProjection(): {
     ...(activeKeyIdentity ? { activeKeyIdentity } : {}),
     runGeneration: coordinatorState.runGeneration,
     ...(coordinatorState.walletGeneration ? { walletGeneration: coordinatorState.walletGeneration } : {}),
-    autoLockTimeoutMs: coordinatorMeta.autoLockTimeoutMs ?? AUTO_LOCK_DEFAULT_TIMEOUT_MS,
+    // 未就绪（无钱包）时不发布任何业务缺省；调用方按缺省字段处理。
+    ...(coordinatorSettingsReady && Number.isSafeInteger(coordinatorMeta.autoLockTimeoutMs)
+      ? { autoLockTimeoutMs: coordinatorMeta.autoLockTimeoutMs }
+      : {}),
     ...(coordinatorAuthority.coordinatorAuthorityRecovery ? { authorityRecovery: coordinatorAuthority.coordinatorAuthorityRecovery } : {}),
     ...(storageIoOwnerPeer ? { storageIoOwnerPeer } : {}),
   };
@@ -738,7 +825,7 @@ function publishSessionState(cause: SessionStateEvent["cause"], deferCleanup = f
     ...(projection.activeKeyIdentity ? { activeKeyIdentity: projection.activeKeyIdentity } : {}),
     runGeneration: projection.runGeneration,
     ...(projection.walletGeneration ? { walletGeneration: projection.walletGeneration } : {}),
-    autoLockTimeoutMs: projection.autoLockTimeoutMs,
+    ...(projection.autoLockTimeoutMs !== undefined ? { autoLockTimeoutMs: projection.autoLockTimeoutMs } : {}),
     ...(projection.authorityRecovery ? { authorityRecovery: projection.authorityRecovery } : {}),
     // owner 投影与 session 同一提交点推送：Window 只读缓存据此判断真实 owner。
     ...(projection.storageIoOwnerPeer ? { storageIoOwnerPeer: projection.storageIoOwnerPeer } : {}),
@@ -760,7 +847,8 @@ interface CoordinatorState {
   vaultStatus: CoordinatorVaultStatus;
   activePublicKeyHex?: string;
   scheduleSettings: CoordinatorBackgroundSyncSettings;
-  autoLockTimeoutMs: number;
+  /** 当前生效的自动锁超时；load 前未知（undefined），任何读取都发生在 load 之后。 */
+  autoLockTimeoutMs: number | undefined;
   autoLockDeadline?: number;
   lastActivityAt: number;
 }
@@ -789,8 +877,11 @@ function isStorageConflictError(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "storage_conflict");
 }
 
-const msfileWorkerProjection = createMsFileWorkerProjection({ session: () => ({ epoch: coordinatorState.sessionEpoch, unlocked: coordinatorState.vaultStatus === "unlocked" }), service: () => msfileWorkerLifecycle.service(), configChanged: () => Promise.allSettled([...msfileNetworks.values(), ...bitfsNetworks.values()].map(network => network.syncWindowP2pExecutorConfig())), pump: () => msfileWorkerRequests.pumpMsfileDataWaiters(), publish: event => { publishTopicEvent("msfile.state", event); } });
-function emitMsFileState() { msfileWorkerProjection.emitMsFileState(); }
+const msfileWorkerProjection = createMsFileWorkerProjection({ session: () => ({ epoch: coordinatorState.sessionEpoch, unlocked: coordinatorState.vaultStatus === "unlocked" }), network: requireSettingsNetwork, service: () => msfileWorkerLifecycle.service(), configChanged: () => Promise.allSettled([...msfileNetworks.values(), ...bitfsNetworks.values()].map(network => network.syncWindowP2pExecutorConfig())), pump: () => msfileWorkerRequests.pumpMsfileDataWaiters(), publish: event => { publishTopicEvent("msfile.state", event); } });
+function emitMsFileState() {
+  if (!coordinatorSettingsNetwork) return;
+  msfileWorkerProjection.emitMsFileState();
+}
 
 const networkSession = () => ({ vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex });
 const networkAdmission: WindowP2pWorkerPorts["admission"] = {
@@ -1640,7 +1731,8 @@ const coordinatorState: CoordinatorState = {
   runGeneration: makeCoordinatorAuthorityInstanceId(),
   vaultStatus: "booting",
   scheduleSettings: { taskIntervals: {} },
-  autoLockTimeoutMs: AUTO_LOCK_DEFAULT_TIMEOUT_MS,
+  // load 前未知；任何读取都发生在 load 之后（load 计算出生效值并写入此处）。
+  autoLockTimeoutMs: undefined,
   lastActivityAt: Date.now(),
 };
 
@@ -2068,12 +2160,21 @@ let assetDataRevision = 0;
 /** 统一主会话只保留一个自动锁定计时器；旧计时器不能跨解锁世代存活。 */
 const vaultAutoLock = createWorkerAutoLock({
   session: () => coordinatorState,
+  network: () => requireSettingsNetwork(),
   timeout: () => coordinatorMeta.autoLockTimeoutMs ?? coordinatorState.autoLockTimeoutMs,
-  commitTimeout: timeout => { coordinatorMeta.autoLockTimeoutMs = timeout; coordinatorState.autoLockTimeoutMs = timeout; },
+  // 运行时提交：只更新内存生效值，绝不触碰用户覆盖。
+  // 计时器重排、解锁、锁定等运行时路径经此提交，不得产生用户设置；
+  // 只有明确的用户设置更新命令才能经 persistTimeout 写入覆盖。
+  commitTimeout: timeout => {
+    coordinatorMeta.autoLockTimeoutMs = timeout;
+    coordinatorState.autoLockTimeoutMs = timeout;
+  },
   deadline: () => coordinatorState.autoLockDeadline,
   commitDeadline: deadline => { coordinatorState.autoLockDeadline = deadline; },
   keepUnlocked: () => screenMasked || coordinatorState.vaultStatus !== "unlocked",
-  persistTimeout: autoLockTimeoutMs => persistCoordinatorSettings({ scheduleSettings: coordinatorMeta.scheduleSettings, autoLockTimeoutMs, chainFeePolicies: coordinatorMeta.chainFeePolicies }),
+  persistTimeout: async autoLockTimeoutMs => {
+    await updateCoordinatorOverrides(next => { next.autoLockTimeoutMs = autoLockTimeoutMs; });
+  },
   publishSettings: () => publishSessionState("autolock-settings"),
   lock: async () => maskWalletScreen(),
 });
@@ -2140,6 +2241,7 @@ function coordinatorProductBlockedResponse(requestId: string, pluginId: string):
 const backgroundWorkerRuntime = createWorkerBackgroundRuntime({
   createTaskRuntime: input => createCoordinatorTaskRuntime(input),
   state: () => ({ scheduleSettings: coordinatorState.scheduleSettings, vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
+  network: () => requireSettingsNetwork(),
   blockedReason: coordinatorTaskBlockedReason,
   isAvailabilityBlocked: isRuntimeAvailabilityBlockedReason,
   publish: event => { publishTopicEvent("background.snapshot", event); },
@@ -2159,8 +2261,12 @@ const backgroundWorkerRuntime = createWorkerBackgroundRuntime({
     if (auditOperation) await withCoordinatorFinalIoLease("write", signal, run, { auditOperation });
     else await run(signal);
   },
-  persistSettings: scheduleSettings => persistCoordinatorSettings({ scheduleSettings, autoLockTimeoutMs: coordinatorMeta.autoLockTimeoutMs ?? AUTO_LOCK_DEFAULT_TIMEOUT_MS, chainFeePolicies: coordinatorMeta.chainFeePolicies }),
-  commitSettings: settings => { coordinatorMeta.scheduleSettings = settings; coordinatorState.scheduleSettings = settings; },
+  persistSettings: async scheduleSettings => {
+    await updateCoordinatorOverrides(next => { next.taskIntervals = { ...scheduleSettings.taskIntervals }; });
+  },
+  commitSettings: () => {
+    recomputeCoordinatorEffective();
+  },
 });
 const getTaskSnapshots = () => backgroundWorkerRuntime.snapshots();
 const { managedIntervalFor, cancelSmartSyncIdleTimer, isWocQueueIdle, canArmSmartSync, armSmartSyncIdleTimer, onWocQueueChanged, armSmartSyncIfIdle, triggerSmartSync, triggerImmediateSync, scheduleRuntime, assertTaskFresh, resolveKeyScope, handleBackgroundRunNow, handleBackgroundTrigger, handleBackgroundCancelByKey, cancelTaskRuntimesByKey, handleBackgroundCancel, handleBackgroundSettingsUpdate, executeTask } = backgroundWorkerRuntime;
@@ -2334,6 +2440,7 @@ async function buildTopicBaselines(
     if (topic === "chain.fees") return [{ topic, baselineRevision: chainFeeRevision, sessionEpoch: coordinatorState.sessionEpoch,
       snapshot: { topic, type: "chain.fees.changed", chainFeeRevision, sessionEpoch: coordinatorState.sessionEpoch, chainFees: wocWorkerRuntime.fees.snapshot() } }];
     if (topic === "chain.height") {
+      if (!coordinatorSettingsNetwork) return [];
       // 链高度是公共链状态：新 Tab 拿到的 baseline 就是 Worker 当前读数；
       // 从未成功读取过时携带 available=false，而不是伪造高度 0。
       return [{
@@ -2366,13 +2473,22 @@ async function buildTopicBaselines(
     }
     if (topic === "msfile.state") {
       const baselineRevision = msfileWorkerProjection.msfileRevision;
-      const cached = msfileWorkerProjection.lastMsFileState ?? {
+      // A fresh origin can subscribe before a wallet exists. The first live
+      // projection supplies the network-specific state once the wallet is ready.
+      if (msfileWorkerProjection.lastMsFileState) {
+        return [{ topic, baselineRevision, sessionEpoch: coordinatorState.sessionEpoch, snapshot: msfileWorkerProjection.lastMsFileState }];
+      }
+      const baselineNetwork = coordinatorSettingsNetwork;
+      if (!baselineNetwork) return [];
+      const baselineConcurrency = getMsFileReadConcurrencyDefaults(baselineNetwork);
+      const baselineSeller = getMsFileSellerDefaults(baselineNetwork);
+      const cached = {
         topic: "msfile.state" as const, type: "msfile.state.changed" as const,
         msfileRevision: baselineRevision, sessionEpoch: coordinatorState.sessionEpoch,
         status: (coordinatorState.vaultStatus === "unlocked" ? "unconfigured" : "unavailable") as import("@keymaster/contracts").MsFileServiceStatus,
         supplierGeneration: 0, globalSettings: null,
-        ...MSFILE_READ_CONCURRENCY_RECOMMENDED,
-        sellerSettings: { ...MSFILE_SELLER_SETTINGS_DEFAULT, supportedArbiterPublicKeys: [] },
+        ...baselineConcurrency,
+        sellerSettings: { ...baselineSeller, supportedArbiterPublicKeys: [] },
         sellerRuntimeStatus: coordinatorState.vaultStatus === "unlocked" ? "waiting-dependency" as const : "waiting-unlock" as const,
         pendingApprovals: []
       };
@@ -2532,6 +2648,7 @@ const bitfsBridge = createFileBridge("bitfs", currentMsfileSellerNetwork);
 const windowP2pExecutorTransport = createWindowP2pMsFileTransport(msfileBridge);
 
 const executeFileControl = createMsfileControl({
+  defaultCollectorEnabled: () => getSettingsDefaults(requireSettingsNetwork()).msfile.collectorEnabled,
   defaultCollectorEndpoint: () => serviceBaseUrl(bitfsNetwork(), "collector") + "/",
   session: networkSession,
   service: () => msfileWorkerLifecycle.service(),
@@ -2892,18 +3009,15 @@ async function refreshP2pkhUtxoSnapshots(signal?: AbortSignal, storage = current
 function cancelP2pkhSyncForProviderChange() { return backgroundWorkerRuntime.restartTasks(["p2pkh.transactions-sync", "p2pkh.utxo-snapshot"], "provider-change"); }
 
 async function handleChainFeePolicyUpdate(requestId: string, request: Extract<CoordinatorClientRequest, { kind: "chain.fee-policy.update" }>): Promise<CoordinatorResponse> {
-  // 手续费策略由手续费运行时拥有：经 Coordinator 设置事务持久化，成功后只发布 chain.fees。
+  // 手续费策略由手续费运行时拥有：经覆盖式设置事务持久化用户明确选择的策略，成功后只发布 chain.fees。
   // 不检查 P2PKH 产品可用性，不重启历史/UTXO 同步，不发布 background 快照。
-  // 存储位置：CENTRAL_STORAGE_DECLARATIONS.coordinatorSettings（字段 chainFeePolicies），保留其他设置字段、CAS 与会话/存储根围栏。
+  // 存储位置：CENTRAL_STORAGE_DECLARATIONS.coordinatorSettingsOverrides（字段 chainFeePolicies），只写用户覆盖，不回写生效对象。
   const network = vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork;
   const policy = parseChainFeePolicy(request.policy);
-  const sessionEpoch = coordinatorState.sessionEpoch;
-  const settingsStore = coordinatorSettingsSnapshot;
-  const chainFeePolicies = { ...coordinatorMeta.chainFeePolicies, [network]: policy };
-  await persistCoordinatorSettings({ scheduleSettings: coordinatorMeta.scheduleSettings, autoLockTimeoutMs: coordinatorMeta.autoLockTimeoutMs, chainFeePolicies });
-  // 写入属于原平台根；锁定或切换根后的迟到结果不能覆盖当前运行时镜像。失败/撤权不污染当前状态。
-  if (sessionEpoch !== coordinatorState.sessionEpoch || settingsStore !== coordinatorSettingsSnapshot) throw new Error("Fee settings write became stale");
-  coordinatorMeta.chainFeePolicies = chainFeePolicies;
+  await updateCoordinatorOverrides(next => {
+    next.chainFeePolicies = { ...next.chainFeePolicies, [network]: policy };
+  });
+  recomputeCoordinatorEffective();
   wocWorkerRuntime.fees.changed();
   return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
 }
@@ -2912,6 +3026,88 @@ const chainFeePolicyRoute = defineWorkerRequestRoute<Extract<CoordinatorClientRe
   policy: () => ({ scheduling: "serial", validateEpoch: true }),
   async execute(request, call) {
     return handleChainFeePolicyUpdate(call.requestId, request);
+  },
+});
+
+async function handleAutolockSettingsReset(requestId: string): Promise<CoordinatorResponse> {
+  await updateCoordinatorOverrides(next => { delete next.autoLockTimeoutMs; });
+  recomputeCoordinatorEffective();
+  vaultAutoLock.reset();
+  publishSessionState("autolock-settings");
+  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
+}
+
+async function handleBackgroundSettingsReset(requestId: string, request: Extract<CoordinatorClientRequest, { kind: "background.settings.reset" }>): Promise<CoordinatorResponse> {
+  const current = { ...(coordinatorSettingsOverrides.taskIntervals ?? {}) };
+  if (request.taskId !== undefined) {
+    const { BACKGROUND_MANAGED_SYNC_TASK_IDS: managed } = await import("@keymaster/contracts");
+    if (!(managed as readonly string[]).includes(request.taskId)) {
+      return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "validation-error", message: `Unknown sync task ${request.taskId}` } };
+    }
+    delete current[request.taskId];
+  } else {
+    for (const key of Object.keys(current)) delete current[key];
+  }
+  await updateCoordinatorOverrides(next => {
+    if (Object.keys(current).length) next.taskIntervals = current;
+    else delete next.taskIntervals;
+  });
+  recomputeCoordinatorEffective();
+  const { backgroundSyncDefaultIntervalMs: defaultFor } = await import("@keymaster/contracts");
+  const resetNetwork = requireSettingsNetwork();
+  for (const runtime of backgroundWorkerRuntime.taskRuntimes.values()) {
+    if (runtime.syncPolicy !== "managed") continue;
+    runtime.intervalMs = current[runtime.id] ?? defaultFor(resetNetwork, runtime.id);
+    backgroundWorkerRuntime.scheduleRuntime(runtime);
+  }
+  publishTopicEvent("background.snapshot", { type: "background.snapshot.changed", sessionEpoch: coordinatorState.sessionEpoch, snapshots: backgroundWorkerRuntime.snapshots() });
+  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
+}
+
+async function handleChainFeePolicyReset(requestId: string, request: Extract<CoordinatorClientRequest, { kind: "chain.fee-policy.reset" }>): Promise<CoordinatorResponse> {
+  if (request.network !== undefined && request.network !== "main" && request.network !== "test") {
+    return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "validation-error", message: "Invalid network" } };
+  }
+  await updateCoordinatorOverrides(next => {
+    if (request.network && next.chainFeePolicies) delete next.chainFeePolicies[request.network];
+    if (!request.network || !Object.keys(next.chainFeePolicies ?? {}).length) delete next.chainFeePolicies;
+  });
+  recomputeCoordinatorEffective();
+  wocWorkerRuntime.fees.changed();
+  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
+}
+
+async function handleSettingsResetAll(requestId: string): Promise<CoordinatorResponse> {
+  await updateCoordinatorOverrides(next => {
+    delete next.autoLockTimeoutMs;
+    delete next.chainFeePolicies;
+    delete next.taskIntervals;
+  });
+  recomputeCoordinatorEffective();
+  vaultAutoLock.reset();
+  const { backgroundSyncDefaultIntervalMs: defaultForAll } = await import("@keymaster/contracts");
+  const resetAllNetwork = requireSettingsNetwork();
+  for (const runtime of backgroundWorkerRuntime.taskRuntimes.values()) {
+    if (runtime.syncPolicy !== "managed") continue;
+    runtime.intervalMs = defaultForAll(resetAllNetwork, runtime.id);
+    backgroundWorkerRuntime.scheduleRuntime(runtime);
+  }
+  wocWorkerRuntime.fees.changed();
+  publishSessionState("autolock-settings");
+  publishTopicEvent("background.snapshot", { type: "background.snapshot.changed", sessionEpoch: coordinatorState.sessionEpoch, snapshots: backgroundWorkerRuntime.snapshots() });
+  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
+}
+
+const settingsResetRoute = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "autolock.settings.reset" | "background.settings.reset" | "chain.fee-policy.reset" | "settings.resetAll" }>>({
+  kinds: ["autolock.settings.reset", "background.settings.reset", "chain.fee-policy.reset", "settings.resetAll"],
+  policy: () => ({ scheduling: "serial", validateEpoch: true }),
+  async execute(request, call) {
+    switch (request.kind) {
+      case "autolock.settings.reset": return handleAutolockSettingsReset(call.requestId);
+      case "background.settings.reset": return handleBackgroundSettingsReset(call.requestId, request);
+      case "chain.fee-policy.reset": return handleChainFeePolicyReset(call.requestId, request);
+      case "settings.resetAll": return handleSettingsResetAll(call.requestId);
+    }
   },
 });
 async function handleP2pkhProviderConfigGet(requestId: string, request: Extract<CoordinatorClientRequest, { kind: "p2pkh.provider-config.get" }>): Promise<CoordinatorResponse> {
@@ -3496,7 +3692,7 @@ function withCoordinatorWorkerLifecycle(plugin: ReturnType<typeof definePlugin>)
   };
 }
 const coordinatorRequestRoutes = new Map<string, import("@keymaster/contracts").WorkerRequestRoute>();
-for (const route of [vaultWorkerOperations.route, vaultAutoLock.route, storageWorkerRequests.route, msfileWorkerRequests.route, windowNetworkRoute, channelWorkerRuntime.route, p2pkhWorkerOperations.route, p2pkhWorkerSettings.route, chainFeePolicyRoute, backgroundWorkerRuntime.route,
+for (const route of [vaultWorkerOperations.route, vaultAutoLock.route, storageWorkerRequests.route, msfileWorkerRequests.route, windowNetworkRoute, channelWorkerRuntime.route, p2pkhWorkerOperations.route, p2pkhWorkerSettings.route, chainFeePolicyRoute, settingsResetRoute, backgroundWorkerRuntime.route,
 defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "lock" }>>({
   kinds: ["lock"], policy: () => ({ scheduling: "parallel", cleanupOnly: true, validateEpoch: false }), execute: (request, call) => handleLock(call.requestId, request, call.peerId),
 }),
@@ -3972,7 +4168,6 @@ export function coordinatorTestingPorts(): CoordinatorTestingPorts {
     get p2pkhWocService() { return p2pkhWocService; },
     set p2pkhWocService(value: typeof p2pkhWocService) { p2pkhWocService = value; },
     get p2pkhWorkerRuntime() { return p2pkhWorkerRuntime; },
-    get persistCoordinatorSettings() { return persistCoordinatorSettings; },
     get processRequest() { return processRequest; },
     get readCoordinatorBitfsBlockHeight() { return readCoordinatorBitfsBlockHeight; },
     get recoverMsfileBitfsFundingSplit() { return recoverMsfileBitfsFundingSplit; },
@@ -4114,7 +4309,6 @@ export interface CoordinatorTestingPorts {
   onWocQueueChanged: typeof onWocQueueChanged;
   p2pkhWocService: (WocWorkerChainPort & Pick<ReturnType<typeof createWocService>, "ready" | "dispose">) | undefined;
   p2pkhWorkerRuntime: ReturnType<typeof createP2pkhWorkerRuntime>;
-  persistCoordinatorSettings: typeof persistCoordinatorSettings;
   processRequest: typeof processRequest;
   readCoordinatorBitfsBlockHeight: typeof readCoordinatorBitfsBlockHeight;
   recoverMsfileBitfsFundingSplit: typeof recoverMsfileBitfsFundingSplit;

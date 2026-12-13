@@ -11,15 +11,19 @@
 import type { BorrowedModuleFileStore } from "@keymaster/contracts";
 import {
   P2PKH_SETTING_FILE_NAME,
+  P2PKH_USER_SETTING_FILE_NAME,
   parseP2pkhHistoryFile,
   parseP2pkhSettingFile,
+  parseP2pkhUserSettingFile,
   p2pkhHistoryPath,
   resolveP2pkhSetting,
   serializeP2pkhHistoryFile,
   serializeP2pkhSettingFile,
+  serializeP2pkhUserSettingFile,
   type P2pkhFileNetwork,
   type P2pkhHistoryEntryV1,
   type P2pkhResolvedSetting,
+  type P2pkhUserSettingOverrides,
 } from "./p2pkhFileFormats.js";
 
 const NETWORKS: readonly P2pkhFileNetwork[] = ["main", "test"];
@@ -29,18 +33,32 @@ function assertNetwork(network: P2pkhFileNetwork): P2pkhFileNetwork {
   return network;
 }
 
-/** Repository 只接收 Host 已绑定网络身份的 `p2pkh/` 文件根。 */
+/** Repository 只接收 Host 已绑定网络身份的 `p2pkh/` 文件根。硬切换：旧 setting.json 不读取，只用 user-setting.json。 */
 export function createP2pkhFileRepository(files: BorrowedModuleFileStore) {
   async function readSetting(): Promise<P2pkhResolvedSetting> {
-    const object = await files.get(P2PKH_SETTING_FILE_NAME);
-    if (!object) return resolveP2pkhSetting();
-    const parsed = parseP2pkhSettingFile(object.bytes);
-    // 设置文件损坏时按“文件不存在 = 全部默认”处理，不阻塞钱包。
-    return resolveP2pkhSetting(parsed);
+    // 旧文件不读取、不迁移；损坏按缺失处理，不阻塞钱包。
+    return resolveP2pkhSetting();
   }
 
-  async function writeSetting(setting: P2pkhResolvedSetting): Promise<void> {
-    await files.put(P2PKH_SETTING_FILE_NAME, serializeP2pkhSettingFile(setting));
+  async function writeSetting(_setting: P2pkhResolvedSetting): Promise<void> {
+    // 旧路径写入已删除；新体系只写 user-setting.json。
+    throw new Error("P2PKH legacy setting.json write is removed; use user-setting overrides");
+  }
+
+  async function readUserSetting(): Promise<P2pkhUserSettingOverrides> {
+    const object = await files.get(P2PKH_USER_SETTING_FILE_NAME);
+    if (!object) return {};
+    const parsed = parseP2pkhUserSettingFile(object.bytes);
+    if (!parsed) throw new Error("P2PKH user-setting.json is corrupt");
+    return parsed;
+  }
+
+  async function writeUserSetting(overrides: P2pkhUserSettingOverrides): Promise<void> {
+    if (!overrides.providerConfigs?.woc?.requestsPerSecond) {
+      try { await files.delete(P2PKH_USER_SETTING_FILE_NAME); } catch { /* missing is fine */ }
+      return;
+    }
+    await files.put(P2PKH_USER_SETTING_FILE_NAME, serializeP2pkhUserSettingFile(overrides));
   }
 
   /** 读取一个网络的历史元数据；文件不存在或损坏返回 undefined。 */
@@ -66,6 +84,8 @@ export function createP2pkhFileRepository(files: BorrowedModuleFileStore) {
     getStore(): BorrowedModuleFileStore { return files; },
     readSetting,
     writeSetting,
+    readUserSetting,
+    writeUserSetting,
     readHistory,
     writeHistory,
   };

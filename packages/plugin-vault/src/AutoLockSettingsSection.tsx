@@ -3,17 +3,19 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Clock3, Infinity as InfinityIcon, SlidersHorizontal, Timer } from "lucide-react";
 import { Button, Modal, PageHeader } from "@keymaster/ui";
 import { useOptionalPluginCapability } from "webloom-framework/react";
-import { usePluginI18n, useOptionalResourceSelector } from "@keymaster/runtime";
+import { usePluginI18n, useOptionalResourceSelector, useWalletState } from "@keymaster/runtime";
 import {
   AUTO_LOCK_MAX_CUSTOM_MINUTES,
   AUTO_LOCK_NEVER_TIMEOUT_MS,
   AUTO_LOCK_PRESET_OPTIONS_MS,
   AUTOLOCK_SERVICE_CAPABILITY,
+  autoLockDefaultTimeoutMs,
   type AutoLockService,
   type AutoLockSettings,
+  type BsvNetwork,
 } from "@keymaster/contracts";
 
-const DEFAULT_SETTINGS: AutoLockSettings = { timeoutMs: 5 * 60 * 1000 };
+const SWITCHING_TEXT = "vault.autolock.switching";
 
 function timeoutMsToMinutesText(timeoutMs: number): string {
   if (timeoutMs === AUTO_LOCK_NEVER_TIMEOUT_MS) return "never";
@@ -79,22 +81,28 @@ export function AutoLockSettingsPage() {
 export function AutoLockSettingsSection() {
   const { t: translate } = usePluginI18n();
   const service = useOptionalPluginCapability(AUTOLOCK_SERVICE_CAPABILITY);
-  if (!service) {
-    return <div className="autolock-settings" role="status">{translate("vault.autolock.switching")}</div>;
+  const walletState = useWalletState();
+  // 缺省值按钱包网络查询；身份未知时不猜测网络，显示切换中。
+  const network = walletState.snapshot().activeKeyIdentity?.bsvNetwork;
+  const walletNetwork: BsvNetwork | undefined = network === "main" || network === "test" ? network : undefined;
+  if (!service || !walletNetwork) {
+    return <div className="autolock-settings" role="status">{translate(SWITCHING_TEXT)}</div>;
   }
-  return <AvailableAutoLockSettingsSection service={service} />;
+  return <AvailableAutoLockSettingsSection key={walletNetwork} service={service} network={walletNetwork} />;
 }
 
-function AvailableAutoLockSettingsSection({ service }: { service: AutoLockService }) {
+function AvailableAutoLockSettingsSection({ service, network }: { service: AutoLockService; network: BsvNetwork }) {
   const resources = useVaultResources();
   const { t } = usePluginI18n();
   const store = resources;
+  // 资源缺席（首载/跨标签同步间隙）时回退到当前网络的缺省，不猜测。
+  const fallback: AutoLockSettings = { timeoutMs: autoLockDefaultTimeoutMs(network) };
   const settings = useOptionalResourceSelector<AutoLockSettings, AutoLockSettings>(
     store,
     "vault.autoLockSettings",
     [],
-    (snapshot) => snapshot.data ?? DEFAULT_SETTINGS,
-    DEFAULT_SETTINGS
+    (snapshot) => snapshot.data ?? fallback,
+    fallback
   );
 
   const effectiveTimeoutMs = settings.timeoutMs;

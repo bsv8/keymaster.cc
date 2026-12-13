@@ -4,7 +4,7 @@ let database: Promise<IDBDatabase> | undefined;
 
 function openDatabase(): Promise<IDBDatabase> {
   return database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("keymaster-ui-preferences", 1);
+    const request = indexedDB.open("keymaster-ui-user-settings", 1);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -31,6 +31,16 @@ export async function saveAppearance(field: "mode" | "accent", value: string): P
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STORE, "readwrite");
     transaction.objectStore(STORE).put(value, field);
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+export async function clearAppearance(): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(STORE, "readwrite");
+    transaction.objectStore(STORE).clear();
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error);
   });

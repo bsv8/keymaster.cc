@@ -54,7 +54,8 @@ export function PluginManagerPage() {
   };
   return <div className="plugin-manager">
     <PageHeader title={t("pluginManager.title")} description={t("pluginManager.description")} />
-    {problems.length > 0 && <section aria-label={t("pluginManager.diagnostics.title")}>
+    {problems.length > 0 && <section className="plugin-manager__group" aria-labelledby="plugin-manager-diagnostics-title">
+      <h2 id="plugin-manager-diagnostics-title">{t("pluginManager.diagnostics.title")} ({problems.length})</h2>
       <div className="dependency-toolbar"><strong>{t("pluginManager.diagnostics.title")} ({problems.length})</strong><Button variant="ghost" onClick={() => void copyDiagnostics()}>{t("pluginManager.diagnostics.copy")}</Button><span role="status">{copyStatus}</span></div>
       {problems.map(plugin => <div key={plugin.id} className="dependency-diagnostic">
         <div><button type="button" onClick={() => open(plugin.id)}>{plugin.name} · {plugin.id}</button> · {t(plugin.kind === "blocked" ? "pluginManager.diagnostics.blocked" : plugin.kind === "failed" ? "pluginManager.diagnostics.failed" : "pluginManager.diagnostics.unitFailed")}</div>
@@ -66,6 +67,9 @@ export function PluginManagerPage() {
       </div>)}
       {error && <p role="alert">{error}</p>}
     </section>}
+    <section className="plugin-manager__group" aria-labelledby="plugin-manager-graph-title">
+      <h2 id="plugin-manager-graph-title">{t("pluginManager.graph.canvas")}</h2>
+      <p>{t("pluginManager.graph.legend")} <span>{graph.nodes.length} {t("pluginManager.graph.plugins")} · {visibleEdges.length} {t("pluginManager.graph.links")}</span></p>
     <div className="dependency-toolbar">
       <TextInput aria-label={t("pluginManager.graph.search")} placeholder={t("pluginManager.graph.search")} value={query} onChange={event => setQuery(event.currentTarget.value)} />
       <label className="dependency-page-toggle"><input type="checkbox" checked={showPageDependencies} onChange={event => setShowPageDependencies(event.currentTarget.checked)} />{t("pluginManager.graph.showPage")}</label>
@@ -76,7 +80,6 @@ export function PluginManagerPage() {
         <Button variant="ghost" aria-label={t("pluginManager.graph.zoomIn")} disabled={zoom >= 2} onClick={() => setZoom(value => Math.min(2, value + 0.2))}>+</Button>
       </div>
     </div>
-    <p className="dependency-legend">{t("pluginManager.graph.legend")} <span>{graph.nodes.length} {t("pluginManager.graph.plugins")} · {visibleEdges.length} {t("pluginManager.graph.links")}</span></p>
     {matching.size === 0 && <p role="status">{t("pluginManager.graph.empty")}</p>}
     <div className="dependency-canvas" tabIndex={0} aria-label={t("pluginManager.graph.canvas")}>
       <svg className="dependency-graph" viewBox={`0 0 ${layout.width} ${layout.height}`} style={{ width: `${zoom * 100}%`, minWidth: `${zoom * Math.min(layout.width, 1100)}px` }} role="group" aria-label={t("pluginManager.graph.canvas")}>
@@ -102,6 +105,7 @@ export function PluginManagerPage() {
         })}
       </svg>
     </div>
+    </section>
     {selected && <Modal open title={`${graph.nodes.find(node => node.id === selected)?.name ?? selected} · ${t("pluginManager.graph.details")}`} onClose={() => { setSelected(undefined); setHovered(undefined); }} closeButtonLabel={t("pluginManager.graph.close")} data-testid="plugin-function-dependencies">
       <p className="dependency-detail-note">{t("pluginManager.graph.staticNote")}</p>
       <div className="dependency-detail-tabs" role="group" aria-label={t("pluginManager.graph.direction")}>

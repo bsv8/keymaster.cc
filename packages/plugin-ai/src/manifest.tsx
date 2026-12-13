@@ -333,7 +333,8 @@ export const aiSetup: PluginSetup = async ctx => {
   const state = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
   const identity = bindWalletIdentity(state);
   const assertActive = () => { ctx.scope.assertActive(); identity.assertActive(); };
-  const repo = createAiRepository(ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, CENTRAL_STORAGE_DECLARATIONS.aiState.purposeId), ctx.capability(VAULT_LOCAL_SECRET_CAPABILITY), assertActive);
+  const network = () => { assertActive(); return identity.identity.bsvNetwork; };
+  const repo = createAiRepository(ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, CENTRAL_STORAGE_DECLARATIONS.aiState.purposeId), ctx.capability(VAULT_LOCAL_SECRET_CAPABILITY), assertActive, network);
   const page = ctx.capability(PAGE_UI_RENDERER_CAPABILITY);
   let result: { conversationId: string; view: WorkspaceResultView } | undefined;
   const runtime = new AiRuntime(repo, assertActive, (conversationId, artifact) => {
@@ -343,10 +344,11 @@ export const aiSetup: PluginSetup = async ctx => {
     result = { conversationId, view };
   }, conversationId => {
     if (!conversationId || result?.conversationId === conversationId) result?.view.close();
-  });
+  }, network);
   const unsubscribe = state.subscribe(() => { if (!identity.isActive()) runtime.dispose(); });
   ctx.scope.onRevoke(() => { unsubscribe(); runtime.dispose(); });
   try { await runtime.initialize(); } catch (error) { runtime.dispose(); unsubscribe(); throw error; }
+    ctx.extension.registerSettingsReset?.(() => runtime.resetSettings());
   assertActive();
   const p2pkh = () => ctx.optionalCapability(P2PKH_CAPABILITY);
   const msfile = () => ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY);

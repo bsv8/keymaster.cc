@@ -15,12 +15,12 @@ import {
 } from "../satValidation.js";
 import {
   isBuiltInDefaultSupplierConfig,
-  SAT_DEFAULT_SUPPLIER_ID,
+  isDefaultSatSupplierId,
 } from "../defaults.js";
 import type { SatSubscriptionStateSnapshot } from "../satState.js";
 
 /** 设置文件在 sat-subscription 文件根下的固定路径。 */
-export const SAT_SUBSCRIPTION_SETTING_FILE = "setting.json";
+export const SAT_SUBSCRIPTION_SETTING_FILE = "user-setting.json";
 /** 设置文件格式标识。 */
 export const SAT_SUBSCRIPTION_SETTING_FORMAT = "keymaster.sat-subscription-setting";
 /** 当前设置文件版本。 */
@@ -153,7 +153,7 @@ function settingFromSnapshot(
   ownerPublicKeyHex: string,
 ): SatSubscriptionSettingFileV1 | null {
   if (snapshot.ownerPublicKeyHex !== ownerPublicKeyHex) throw new Error("SatSubscription owner mismatch on save");
-  const suppliers = snapshot.suppliers.filter((supplier) => supplier.supplierId !== SAT_DEFAULT_SUPPLIER_ID);
+  const suppliers = snapshot.suppliers.filter((supplier) => !isDefaultSatSupplierId(supplier.supplierId));
   const normalizedSuppliers = suppliers.map((supplier, index) => {
     const normalized = cloneSupplier(supplier);
     assertCustomSupplier(normalized, `snapshot.suppliers[${index}]`);
@@ -167,7 +167,7 @@ function settingFromSnapshot(
   const normalizedSettings: SatOwnerSupplierSettingsV1 | null = settings;
   if (settings && new Set(settings.receiveSupplierIds).size !== settings.receiveSupplierIds.length) throw new Error("receive supplier selection contains duplicates");
   const defaultPublishSupplierId = normalizedSettings?.defaultPublishSupplierId ?? null;
-  const customDefault = defaultPublishSupplierId === SAT_DEFAULT_SUPPLIER_ID ? null : defaultPublishSupplierId;
+  const customDefault = defaultPublishSupplierId !== null && isDefaultSatSupplierId(defaultPublishSupplierId) ? null : defaultPublishSupplierId;
   if (customDefault !== null) {
     if (!supplierIds.has(customDefault)) throw new Error("default publish supplier is not configured");
     if (!normalizedSuppliers.find((supplier) => supplier.supplierId === customDefault)?.enabled) {
@@ -175,7 +175,7 @@ function settingFromSnapshot(
     }
   }
   const receiveSupplierIds = [...new Set(
-    (normalizedSettings?.receiveSupplierIds ?? []).filter((supplierId) => supplierId !== SAT_DEFAULT_SUPPLIER_ID),
+    (normalizedSettings?.receiveSupplierIds ?? []).filter((supplierId) => !isDefaultSatSupplierId(supplierId)),
   )];
   for (const supplierId of receiveSupplierIds) {
     if (!supplierIds.has(supplierId)) throw new Error("receive supplier is not configured");

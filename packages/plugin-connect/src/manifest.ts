@@ -916,6 +916,7 @@ const connectPluginDefinition = {
   async setup(ctx: PluginContext) {
     const apps = await createWindowConnect(ctx);
     const { host: applicationHost } = apps;
+    ctx.extension.registerSettingsReset?.(() => applicationHost.resetApplicationOpenMode());
     ctx.provide(APPLICATION_AI_TOOLS_CAPABILITY, apps.aiTools);
     const resources = ctx.capability(RESOURCE_REGISTRY_CAPABILITY);
     resources.register<ApplicationConnectionsSnapshot, readonly string[]>({

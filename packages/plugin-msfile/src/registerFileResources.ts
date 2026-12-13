@@ -1,5 +1,5 @@
 import {
-  MSFILE_READ_CONCURRENCY_RECOMMENDED, RESOURCE_REGISTRY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY,
+  RESOURCE_REGISTRY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY,
   type MsFileFileService, type PluginContext,
 } from "@keymaster/contracts";
 import { registerMsFileMediaResource } from "./msfileMediaResource.js";
@@ -32,10 +32,12 @@ export function registerFileResources(ctx: PluginContext, service: MsFileFileSer
     load: async () => {
       let globalSettings: import("@keymaster/contracts").MsFileGlobalPriceSettings | null = null;
       let supplierGeneration = 0;
-      let mediaBlockReadConcurrency = MSFILE_READ_CONCURRENCY_RECOMMENDED.mediaBlockReadConcurrency;
-      let globalSeedReadConcurrency = MSFILE_READ_CONCURRENCY_RECOMMENDED.globalSeedReadConcurrency;
-      let globalBlockReadConcurrency = MSFILE_READ_CONCURRENCY_RECOMMENDED.globalBlockReadConcurrency;
-      let globalStatConcurrency = MSFILE_READ_CONCURRENCY_RECOMMENDED.globalStatConcurrency;
+      // service 读取失败时无生效值：零值表示无有效配置，不伪装成某网络缺省；
+      // 错误由 error 字段表达。成功路径一律用 service 生效值覆盖。
+      let mediaBlockReadConcurrency = 0;
+      let globalSeedReadConcurrency = 0;
+      let globalBlockReadConcurrency = 0;
+      let globalStatConcurrency = 0;
       let error: { code: string; message: string } | undefined;
       try {
         const snapshot = await service.getSettingsSnapshot();

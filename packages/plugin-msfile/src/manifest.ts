@@ -344,8 +344,6 @@ export const resources: I18nPluginResources = {
       "msfile.settings.overview.service.unavailable": "Unavailable",
       "msfile.settings.overview.sources": "File sources",
       "msfile.settings.overview.sources.value": "{{enabled}} of {{total}} enabled",
-      "msfile.settings.defaults.restore": "Restore defaults",
-      "msfile.settings.defaults.restored": "Restored the default price limits for this network.",
       "msfile.settings.overview.limits": "Global limits",
       "msfile.settings.overview.limits.configured": "Configured",
       "msfile.settings.overview.limits.missing": "Not configured",
@@ -402,7 +400,6 @@ export const resources: I18nPluginResources = {
       "msfile.settings.readConcurrency.stat.hint": "Number of Stat query tasks Keymaster processes at the same time. Each query still asks every enabled Supplier.",
       "msfile.settings.readConcurrency.save": "Save concurrency",
       "msfile.settings.readConcurrency.saved": "Concurrency saved. New media sessions use the media value; queued reads use the global values.",
-      "msfile.settings.readConcurrency.reset": "Restore recommended values",
       "msfile.settings.readConcurrency.estimate": "Estimated worst-case media bytes in flight: {{bytes}} (Seed concurrency × 16 MiB + Block concurrency × 256 KiB).",
       "msfile.settings.readConcurrency.validation": "Enter safe integer values ≥ 1; media concurrency cannot exceed global Block concurrency.",
       "msfile.settings.seedCap": "Seed max price (satoshis)",
@@ -1024,8 +1021,6 @@ export const resources: I18nPluginResources = {
       "msfile.settings.overview.service.unavailable": "暂不可用",
       "msfile.settings.overview.sources": "文件来源",
       "msfile.settings.overview.sources.value": "已启用 {{enabled}} / {{total}}",
-      "msfile.settings.defaults.restore": "恢复缺省值",
-      "msfile.settings.defaults.restored": "已恢复当前网络的缺省价格上限。",
       "msfile.settings.overview.limits": "全局限额",
       "msfile.settings.overview.limits.configured": "已配置",
       "msfile.settings.overview.limits.missing": "未配置",
@@ -1081,7 +1076,6 @@ export const resources: I18nPluginResources = {
       "msfile.settings.readConcurrency.stat.hint": "Keymaster 同时处理的 Stat 查询任务数量。每个查询仍会询问所有已启用的 Supplier。",
       "msfile.settings.readConcurrency.save": "保存并发设置",
       "msfile.settings.readConcurrency.saved": "并发设置已保存。新媒体 Session 使用媒体值；之后排队的读取使用全局值。",
-      "msfile.settings.readConcurrency.reset": "恢复建议值",
       "msfile.settings.readConcurrency.estimate": "媒体最坏在途字节估算：{{bytes}}（Seed 并发 × 16 MiB + Block 并发 × 256 KiB）。",
       "msfile.settings.readConcurrency.validation": "请输入大于等于 1 的安全整数；媒体并发不能大于全局 Block 并发。",
       "msfile.settings.seedCap": "Seed 单个最高金额（聪）",
@@ -1457,8 +1451,23 @@ const msfilePluginDefinition = {
     ctx.provide(MSFILE_COORDINATOR_CONTROL_CAPABILITY, coordinator);
     const contentStore = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
     const lane = new MsFileP2pLane();
-    const service = new MsFileServiceProxy(coordinator);
+    // 缺省值按钱包网络查询；代理的初始占位在首次读取时才解析网络，setup 本身不猜测。
+    const walletState = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
+    const service = new MsFileServiceProxy(coordinator, () => {
+      const network = walletState.snapshot().activeKeyIdentity?.bsvNetwork;
+      if (network !== "main" && network !== "test") throw new Error("MSFile settings network is unavailable");
+      return network;
+    });
     service.usePageContent(contentStore);
+    ctx.extension.registerSettingsReset?.(async () => {
+      await service.updateCollectorConfig({ reset: true });
+      await service.resetGlobalPriceSettings();
+      await service.resetReadConcurrencySettings();
+      const { suppliers } = await service.getSettingsSnapshot();
+      for (const supplier of suppliers) {
+        if (!supplier.builtin) await service.deleteSupplier(supplier.supplierPublicKeyHex);
+      }
+    });
     ctx.provide(MSFILE_CONTENT_CAPABILITY, createMsFileContent(contentStore, ctx.scope.signal));
     const stopNetwork = installWindowP2pExecutor(coordinator, "msfile", lane);
     ctx.onDispose(stopNetwork);

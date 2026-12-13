@@ -1,6 +1,6 @@
 import { DomainSettingsError, validateDomainDirectory, type DomainDirectory, type DomainService } from "../domain.js";
 import type { AppDirectoryDocument, AppDirectoryRepository } from "../appDirectoryTypes.js";
-import { sameNetworkIdentity } from "@keymaster/contracts";
+import { getConnectDefaults, sameNetworkIdentity, type BsvNetwork } from "@keymaster/contracts";
 import type {
   BorrowedModuleFileStore, ConnectSessionRecord, ProtocolCommandRecord, ProtocolFeePoolDeliveryRecord,
   ProtocolFeePoolRecord, ProtocolConnectPaymentRecord, ProtocolOriginSettingsRecord, ConnectStorageRepository,
@@ -12,10 +12,11 @@ export interface ConnectStorageStores {
   durablePolicy: BorrowedModuleFileStore;
   sessions: BorrowedModuleFileStore;
   commandHistory: BorrowedModuleFileStore;
+  /** 当前钱包网络；应用打开方式缺省按此网络显式查询，禁止默认。 */
+  network: () => BsvNetwork;
 }
 interface Policy {
   directory?: { revision: number; document: AppDirectoryDocument };
-  mode: ApplicationOpenMode;
   applications: ConnectedApplication[];
   events: ApplicationConnectionEvent[];
   permissions: Array<{ key: string; methods: ProtocolMethod[]; updatedAt: number }>;
@@ -96,10 +97,18 @@ export function openDomainDirectory(files: BorrowedModuleFileStore): DomainDirec
 }
 const recordArray = (value: unknown): value is Array<Record<string, unknown>> => Array.isArray(value) && value.every(row => row && typeof row === "object" && !Array.isArray(row));
 export function openConnectApplicationRepository(stores: ConnectStorageStores): { repository: ConnectStorageRepository; appDirectory: AppDirectoryRepository } {
-  const policy = document<Policy>(stores.durablePolicy, "durable-policy.json", () => ({ mode: "iframe", applications: [], events: [], permissions: [], origins: [], feePools: [], deliveries: [], payments: [] }), (value): value is Policy => {
+  const opening = document<{ mode?: ApplicationOpenMode }>(
+    stores.durablePolicy, "user-opening.json", () => ({}),
+    (value): value is { mode?: ApplicationOpenMode } => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+      const mode = (value as { mode?: unknown }).mode;
+      return mode === undefined || mode === "iframe" || mode === "popup";
+    },
+  );
+  const policy = document<Policy>(stores.durablePolicy, "durable-policy.json", () => ({ applications: [], events: [], permissions: [], origins: [], feePools: [], deliveries: [], payments: [] }), (value): value is Policy => {
     if (!value || typeof value !== "object") return false;
     const data = value as Policy;
-    return (data.mode === "iframe" || data.mode === "popup") && [data.applications, data.events, data.permissions, data.origins, data.feePools, data.deliveries, data.payments].every(recordArray);
+    return [data.applications, data.events, data.permissions, data.origins, data.feePools, data.deliveries, data.payments].every(recordArray);
   });
   const commands = document<ProtocolCommandRecord[]>(stores.commandHistory, "command-history.json", () => [], (value): value is ProtocolCommandRecord[] => recordArray(value) && value.every(row => typeof row.id === "string" && typeof row.updatedAt === "number"));
   type ReadRecord = { status?: ConnectMsFileReadRecord };
@@ -114,8 +123,9 @@ export function openConnectApplicationRepository(stores: ConnectStorageStores): 
   const sessions = document<ConnectSessionRecord[]>(stores.sessions, "sessions.json", () => [], (value): value is ConnectSessionRecord[] => recordArray(value) && value.every(row => typeof row.sessionId === "string" && typeof row.appPublicKeyHex === "string" && typeof row.authorizationId === "string"));
   const sortedCommands = async () => (await commands.read()).value.sort((a,b) => b.updatedAt-a.updatedAt);
   const repository: ConnectStorageRepository = {
-    getApplicationOpenMode: async () => (await policy.read()).value.mode,
-    async setApplicationOpenMode(mode) { await policy.update(data => { data.mode = mode; }); },
+    getApplicationOpenMode: async () => (await opening.read()).value.mode ?? getConnectDefaults(stores.network()).applicationOpenMode as ApplicationOpenMode,
+    async setApplicationOpenMode(mode) { await opening.update(data => { data.mode = mode; }); },
+    async resetApplicationOpenMode() { await opening.update(data => { const exists = data.mode !== undefined; delete data.mode; return exists; }, { shouldWrite: Boolean }); },
     listApplicationEvents: async () => (await policy.read()).value.events,
     async putApplicationEvent(event) { await policy.update(data => upsert(data.events,event,row => row.id===event.id)); },
     listApplications: async () => (await policy.read()).value.applications,

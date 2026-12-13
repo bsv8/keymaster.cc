@@ -24,7 +24,9 @@ import { VaultChangePasswordModal } from "./VaultChangePasswordModal.js";
 import { VaultKeyHoldExportModal } from "./VaultKeyHoldExportModal.js";
 import { VaultResetWalletModal } from "./VaultResetWalletModal.js";
 
-export function CurrentKeySettingsPage() {
+export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () => Promise<void> }) {
+  const [restoring, setRestoring] = useState(false);
+  const [restored, setRestored] = useState(false);
   const vault = useInternalVault();
   const { t } = usePluginI18n();
   const [snapshot, setSnapshot] = useState<VaultLifecycleSnapshot>(() => vault.walletSnapshot());
@@ -127,6 +129,17 @@ export function CurrentKeySettingsPage() {
         </div>
       </section>}
 
+      {resetSettings && <section className="vault-key-actions">
+        <h2>{t("vault.settings.restore.title", { defaultValue: "钱包设置" })}</h2>
+        <Button variant="ghost" disabled={restoring} onClick={async () => {
+          if (!window.confirm(t("vault.settings.restore.confirm", { defaultValue: "确认恢复钱包、外观和语言的初始设置？自定义服务和 AI 供应商凭据将清除。钱包密钥、交易、文件和会话保留。" }))) return;
+          setError(null); setRestored(false); setRestoring(true);
+          try { await resetSettings(); setRestored(true); }
+          catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+          finally { setRestoring(false); }
+        }}>{t("vault.settings.restore.action", { defaultValue: "恢复全部初始设置" })}</Button>
+        {restored && <p role="status">{t("vault.settings.restore.done", { defaultValue: "钱包设置已恢复" })}</p>}
+      </section>}
       <section className="vault-key-actions" aria-label={t("vault.settings.actions.title", { defaultValue: "Key 操作" })}>
         <h2>{t("vault.settings.actions.title", { defaultValue: "Key 操作" })}</h2>
         {error ? <p className="vault-page__error" role="alert">{error}</p> : null}

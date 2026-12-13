@@ -4,7 +4,7 @@ export { SchedulerAdapter, sharedDownloadScheduler, type SchedulerAdapterInit, t
 export { SchedulerCommandExecutor, type SchedulerCommandPorts } from "./executor.js";
 export { MonotonicClock, schedulerEventId, schedulerEventTimes } from "./clock.js";
 export {
-  SCHEDULER_HOST_DEFAULTS, schedulerKernelConfig, schedulerSeatSplit,
+  defaultSchedulerHostSettings, schedulerKernelConfig, schedulerSeatSplit,
   type SchedulerHostSettings,
 } from "./settings.js";
 export {

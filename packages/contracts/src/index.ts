@@ -79,3 +79,4 @@ export { APPLICATION_OPERATION_LABELS, applicationCommandTerminal, applicationCo
 export * from "./appSources.js";
 
 export * from "./serviceCatalog.js";
+export * from "./settingsDefaults.js";

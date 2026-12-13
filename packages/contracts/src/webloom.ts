@@ -34,6 +34,8 @@ export interface KeymasterScopeAttributes extends Readonly<Record<string, unknow
 
 /** Keymaster 注入 WebLoom Context 的领域扩展。 */
 export interface KeymasterContextExtension extends WebLoomPluginContextExtension {
+  registerSettingsReset?(reset: () => Promise<void>): void;
+  resetWalletSettings?(): Promise<void>;
 }
 
 /** Keymaster 业务贡献的泛型绑定。 */

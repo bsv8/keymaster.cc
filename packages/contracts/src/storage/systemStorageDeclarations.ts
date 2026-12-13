@@ -23,6 +23,18 @@ export const CENTRAL_STORAGE_DECLARATIONS = Object.freeze({
     schemaVersion: 1,
   } satisfies PluginStorageDeclaration),
   /**
+   * 统一设置缺省值硬切换后的用户原始设置（Overrides）。
+   * 只保存用户明确设置的字段，缺失字段运行时按统一缺省值目录回退。
+   * 旧 `coordinatorSettings` 快照不读取、不迁移、不写入。
+   */
+  coordinatorSettingsOverrides: Object.freeze({
+    moduleId: "background",
+    purposeId: "settings-overrides",
+    authority: "built-in-module",
+    model: "snapshot",
+    schemaVersion: 1,
+  } satisfies PluginStorageDeclaration),
+  /**
    * P2PKH 文件根（空 purpose = 模块根）。
    * 布局（已绑定网络身份根）：`p2pkh/setting.json`、`p2pkh/history.json`。
    */

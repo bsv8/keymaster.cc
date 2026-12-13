@@ -12,6 +12,7 @@
 // name/观察时间/MSFile 覆盖额度，不序列化其它模块的附带字段。
 
 import type {
+  BsvNetwork,
   BorrowedModuleFileStore,
   MsFileAppIdentityKey,
   MsFileAppPriceOverride,
@@ -24,8 +25,8 @@ import type {
 import {
   canonicalOrigin,
   msFileDefaultPriceSettings,
-  MSFILE_READ_CONCURRENCY_RECOMMENDED,
-  MSFILE_BITFS_BUYER_SETTINGS_DEFAULT,
+  msFileReadConcurrencyDefaults,
+  msFileBitfsBuyerSettingsDefault,
   msFileDefaultSellerSettings,
   isValidMsFileSupplierPublicKeyHex,
   msFileAppPolicyKeyString,
@@ -35,13 +36,13 @@ import {
   normalizeMsFileSatoshiAmount,
 } from "@keymaster/contracts";
 
-const SETTING_FILE = "setting.json";
-const BITFS_BUYER_SETTING_FILE = "bitfs-buyer-settings.json";
+/** 硬切换后的用户原始设置路径：旧文件不读取、不迁移。仅保存明确设置的字段。 */
+const USER_SETTING_FILE = "user-setting.json";
+const USER_BITFS_BUYER_FILE = "user-bitfs-buyer-settings.json";
+const USER_SELLER_FILE = "user-seller-settings.json";
 /** 平台管理的 App 授权设置文件；同一 origin 共享这一份真值。展示名不参与许可。 */
 const APP_SETTINGS_FILE = "app-settings.json";
-const MSFILES_SETTING_FORMAT = "keymaster.msfiles-setting";
 const APP_SETTINGS_FORMAT = "keymaster.app-settings";
-const BITFS_BUYER_SETTINGS_FORMAT = "keymaster.msfile-bitfs-buyer-settings";
 /** 单文件上限，与 KeymasterFormats 文档一致。 */
 const MAX_SETTING_FILE_BYTES = 32 * 1024;
 const MAX_APP_SETTINGS_FILE_BYTES = 16 * 1024;
@@ -52,19 +53,31 @@ const MAX_ADDRESS_BYTES = 2_048;
 const MAX_APP_NAME_LENGTH = 256;
 
 export interface MsFileRepository {
+  /** 当前钱包网络；所有缺省值查询以此显式网络为准。 */
+  getNetwork(): BsvNetwork;
   /** 已绑定钱包网络的缺省价格；没有网络时不猜测。 */
   defaultPriceSettings?(): MsFileGlobalPriceSettings;
   getGlobalSettings(): Promise<MsFileGlobalSettingsSnapshot | null>;
-  putGlobalSettings(settings: MsFileGlobalPriceSettings, updatedAt: number): Promise<void>;
-  putReadConcurrencySettings(settings: MsFileReadConcurrencySettings, updatedAt: number): Promise<void>;
+  /** 局部保存：仅合并明确提交的字段，即使等于缺省也保留为显式选择。 */
+  putGlobalSettings(settings: Partial<MsFileGlobalPriceSettings>, updatedAt: number): Promise<void>;
+  /** 删除用户设置字段：keys 缺席即清空该范围全部用户设置，业务数据保留。 */
+  resetGlobalSettings(keys?: (keyof MsFileGlobalPriceSettings)[]): Promise<void>;
+  putReadConcurrencySettings(settings: Partial<MsFileReadConcurrencySettings>, updatedAt: number): Promise<void>;
+  resetReadConcurrencySettings(keys?: (keyof MsFileReadConcurrencySettings)[]): Promise<void>;
   putMediaBlockReadConcurrency(settings: { mediaBlockReadConcurrency: number } | number, updatedAt: number): Promise<void>;
   /** 保存当前钱包的卖方交易条件。 */
   getSellerSettings?(): Promise<MsFileSellerSettings>;
-  putSellerSettings(settings: MsFileSellerSettings, updatedAt: number): Promise<void>;
-  /** 读取独立文件中的买方策略；旧版文件缺失时返回关闭自动购买的安全缺省值。 */
+  putSellerSettings(settings: Partial<MsFileSellerSettings>, updatedAt: number): Promise<void>;
+  resetSellerSettings(keys?: (keyof MsFileSellerSettings)[]): Promise<void>;
+  /** 读取独立文件中的买方策略；缺失时按统一缺省回退，不补写。 */
   getBitfsBuyerSettings?(): Promise<MsFileBitfsBuyerSettings>;
-  /** 原子替换当前 Key 的 BitFS 买方策略。 */
-  putBitfsBuyerSettings?(settings: MsFileBitfsBuyerSettings, updatedAt: number): Promise<void>;
+  /** 局部保存买方策略：仅合并明确提交的字段。 */
+  putBitfsBuyerSettings?(settings: Partial<MsFileBitfsBuyerSettings>, updatedAt: number): Promise<void>;
+  resetBitfsBuyerSettings?(keys?: (keyof MsFileBitfsBuyerSettings)[]): Promise<void>;
+  /** 查询用户原始设置（Overrides），用于设置页展示来源与恢复。 */
+  getUserOverrides?(): Promise<{ priceLimits?: Partial<MsFileGlobalPriceSettings>; readConcurrency?: Partial<MsFileReadConcurrencySettings> }>;
+  getBuyerOverrides?(): Promise<Partial<MsFileBitfsBuyerSettings>>;
+  getSellerOverrides?(): Promise<Partial<MsFileSellerSettings>>;
   listSuppliers(): Promise<MsFileSupplierConfig[]>;
   getSupplier(supplierPublicKeyHex: string): Promise<MsFileSupplierConfig | null>;
   upsertSupplier(config: MsFileSupplierConfig): Promise<void>;
@@ -113,19 +126,13 @@ export interface MsFileGlobalSettingsSnapshot {
  * 按钱包 Owner 前缀分目录。
  */
 export interface MsFileRepositoryStores {
-  /** 由钱包权威身份注入；文件句柄已按该身份的网络隔离。 */
-  network?: "main" | "test";
+  /** 由钱包权威身份注入；文件句柄已按该身份的网络隔离。读取缺省值必须显式传递该网络，禁止默认。 */
+  network: BsvNetwork;
   /** 当前 active owner；用于生成 App 授权行的稳定身份键。 */
   ownerPublicKeyHex: string;
   settings: BorrowedModuleFileStore;
   appSettings: BorrowedModuleFileStore;
   bitfsSettings?(): BorrowedModuleFileStore;
-}
-
-interface StoredSettingSnapshot {
-  priceLimits: MsFileGlobalPriceSettings | null;
-  readConcurrency: MsFileReadConcurrencySettings;
-  suppliers: MsFileSupplierConfig[];
 }
 
 interface StoredAppEntry {
@@ -194,41 +201,45 @@ function parseSupplier(value: unknown, index: number): MsFileSupplierConfig {
   return { name, supplierPublicKeyHex: publicKeyHex, addresses, enabled: record.enabled };
 }
 
-function parseSettingFile(bytes: Uint8Array): StoredSettingSnapshot {
-  const label = "MSFile setting.json";
-  const record = decodeJsonObject(bytes, MAX_SETTING_FILE_BYTES, label);
-  assertKnownKeys(record, ["format", "version", "priceLimits", "readConcurrency", "suppliers"], label);
-  if (record.format !== MSFILES_SETTING_FORMAT || record.version !== 4) fail(`${label} format/version is invalid`);
+/** 硬切换后的用户原始设置：仅保存明确设置的字段，旧文件不读取。 */
+interface UserSettingOverrides {
+  priceLimits?: Partial<MsFileGlobalPriceSettings>;
+  readConcurrency?: Partial<MsFileReadConcurrencySettings>;
+}
 
-  let priceLimits: MsFileGlobalPriceSettings | null = null;
+function parseUserSettingFile(bytes: Uint8Array): { overrides: UserSettingOverrides; suppliers: MsFileSupplierConfig[] } {
+  const label = "MSFile user-setting.json";
+  const record = decodeJsonObject(bytes, MAX_SETTING_FILE_BYTES, label);
+  assertKnownKeys(record, ["priceLimits", "readConcurrency", "suppliers"], label);
+  const overrides: UserSettingOverrides = {};
   if (record.priceLimits !== undefined) {
     const limits = expectRecord(record.priceLimits, `${label} priceLimits`);
     assertKnownKeys(limits, ["seedMaxPriceSatoshis", "blockMaxPriceSatoshis"], `${label} priceLimits`);
-    const seedMaxPriceSatoshis = normalizeMsFileSatoshiAmount(limits.seedMaxPriceSatoshis);
-    const blockMaxPriceSatoshis = normalizeMsFileSatoshiAmount(limits.blockMaxPriceSatoshis);
-    if (seedMaxPriceSatoshis === undefined || blockMaxPriceSatoshis === undefined) fail(`${label} priceLimits is invalid`);
-    priceLimits = { seedMaxPriceSatoshis, blockMaxPriceSatoshis };
+    const partial: Partial<MsFileGlobalPriceSettings> = {};
+    if (limits.seedMaxPriceSatoshis !== undefined) {
+      const v = normalizeMsFileSatoshiAmount(limits.seedMaxPriceSatoshis);
+      if (v === undefined) fail(`${label} priceLimits.seedMaxPriceSatoshis is invalid`);
+      partial.seedMaxPriceSatoshis = v;
+    }
+    if (limits.blockMaxPriceSatoshis !== undefined) {
+      const v = normalizeMsFileSatoshiAmount(limits.blockMaxPriceSatoshis);
+      if (v === undefined) fail(`${label} priceLimits.blockMaxPriceSatoshis is invalid`);
+      partial.blockMaxPriceSatoshis = v;
+    }
+    if (Object.keys(partial).length > 0) overrides.priceLimits = partial;
   }
-
-  let readConcurrency: MsFileReadConcurrencySettings = { ...MSFILE_READ_CONCURRENCY_RECOMMENDED };
   if (record.readConcurrency !== undefined) {
     const candidate = expectRecord(record.readConcurrency, `${label} readConcurrency`);
-    assertKnownKeys(candidate, [
-      "mediaBlockReadConcurrency",
-      "globalSeedReadConcurrency",
-      "globalBlockReadConcurrency",
-      "globalStatConcurrency",
-    ], `${label} readConcurrency`);
-    const normalized = normalizeMsFileReadConcurrencySettings({
-      mediaBlockReadConcurrency: candidate.mediaBlockReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.mediaBlockReadConcurrency,
-      globalSeedReadConcurrency: candidate.globalSeedReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalSeedReadConcurrency,
-      globalBlockReadConcurrency: candidate.globalBlockReadConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalBlockReadConcurrency,
-      globalStatConcurrency: candidate.globalStatConcurrency ?? MSFILE_READ_CONCURRENCY_RECOMMENDED.globalStatConcurrency,
-    });
-    if (!normalized) fail(`${label} readConcurrency is invalid`);
-    readConcurrency = normalized;
+    assertKnownKeys(candidate, ["mediaBlockReadConcurrency", "globalSeedReadConcurrency", "globalBlockReadConcurrency", "globalStatConcurrency"], `${label} readConcurrency`);
+    const partial: Partial<MsFileReadConcurrencySettings> = {};
+    for (const key of ["mediaBlockReadConcurrency", "globalSeedReadConcurrency", "globalBlockReadConcurrency", "globalStatConcurrency"] as const) {
+      if (candidate[key] !== undefined) {
+        if (!Number.isSafeInteger(candidate[key])) fail(`${label} readConcurrency.${key} is invalid`);
+        (partial as Record<string, unknown>)[key] = candidate[key];
+      }
+    }
+    if (Object.keys(partial).length > 0) overrides.readConcurrency = partial;
   }
-
   let suppliers: MsFileSupplierConfig[] = [];
   if (record.suppliers !== undefined) {
     if (!Array.isArray(record.suppliers) || record.suppliers.length > MAX_SUPPLIERS) fail(`${label} suppliers is invalid`);
@@ -240,46 +251,75 @@ function parseSettingFile(bytes: Uint8Array): StoredSettingSnapshot {
       return parsed;
     });
   }
-  return { priceLimits, readConcurrency, suppliers };
+  return { overrides, suppliers };
 }
 
-function parseBitfsBuyerSettingsFile(bytes: Uint8Array): MsFileBitfsBuyerSettings {
-  const label = "MSFile bitfs-buyer-settings.json";
-  const record = decodeJsonObject(bytes, 64 * 1024, label);
-  assertKnownKeys(record, ["format", "version", "settings"], label);
-  if (record.format !== BITFS_BUYER_SETTINGS_FORMAT || record.version !== 1) fail(`${label} format/version is invalid`);
-  const normalized = normalizeMsFileBitfsBuyerSettings(record.settings);
-  if (!normalized) fail(`${label} settings are invalid`);
-  return normalized;
-}
-
-function serializeBitfsBuyerSettingsFile(settings: MsFileBitfsBuyerSettings): Uint8Array {
-  const normalized = normalizeMsFileBitfsBuyerSettings(settings);
-  if (!normalized) fail("MSFile BitFS buyer settings are invalid");
-  return encodeJsonObject({ format: BITFS_BUYER_SETTINGS_FORMAT, version: 1, settings: normalized });
-}
-
-function serializeSettingFile(snapshot: StoredSettingSnapshot): Uint8Array {
-  const record: Record<string, unknown> = {
-    format: MSFILES_SETTING_FORMAT,
-    version: 4,
-    ...(snapshot.priceLimits === null ? {} : {
-      priceLimits: {
-        seedMaxPriceSatoshis: snapshot.priceLimits.seedMaxPriceSatoshis,
-        blockMaxPriceSatoshis: snapshot.priceLimits.blockMaxPriceSatoshis,
-      },
-    }),
-    readConcurrency: { ...snapshot.readConcurrency },
-    ...(snapshot.suppliers.length === 0 ? {} : {
-      suppliers: snapshot.suppliers.map((supplier) => ({
-        name: supplier.name,
-        publicKeyHex: supplier.supplierPublicKeyHex,
-        addresses: [...supplier.addresses],
-        enabled: supplier.enabled,
-      })),
-    }),
-  };
+function serializeUserSettingFile(overrides: UserSettingOverrides, suppliers: MsFileSupplierConfig[]): Uint8Array {
+  const record: Record<string, unknown> = {};
+  if (overrides.priceLimits && Object.keys(overrides.priceLimits).length > 0) record.priceLimits = { ...overrides.priceLimits };
+  if (overrides.readConcurrency && Object.keys(overrides.readConcurrency).length > 0) record.readConcurrency = { ...overrides.readConcurrency };
+  if (suppliers.length > 0) {
+    record.suppliers = suppliers.map((s) => ({ name: s.name, publicKeyHex: s.supplierPublicKeyHex, addresses: [...s.addresses], enabled: s.enabled }));
+  }
   return encodeJsonObject(record);
+}
+
+function parseBuyerOverrides(bytes: Uint8Array): Partial<MsFileBitfsBuyerSettings> {
+  const label = "MSFile user-bitfs-buyer-settings.json";
+  const record = decodeJsonObject(bytes, 64 * 1024, label);
+  // 允许部分字段；未知字段拒绝；有效性按单字段校验，跨字段约束在合并生效后校验。
+  const allowed = ["buyerAutoPurchaseEnabled", "maxFullBlockPriceSatoshis", "maxConcurrentDownloads", "refundDelayBlocks", "poolBlocks", "streamSeedPoolBlocks", "schedulerTotalSeats", "schedulerSeatsPerSeller", "schedulerFloatingSeats", "schedulerRequestTimeoutMs", "schedulerMode"] as const;
+  assertKnownKeys(record, allowed as unknown as readonly string[], label);
+  const out: Partial<MsFileBitfsBuyerSettings> = {};
+  if (record.buyerAutoPurchaseEnabled !== undefined) {
+    if (typeof record.buyerAutoPurchaseEnabled !== "boolean") fail(`${label} buyerAutoPurchaseEnabled is invalid`);
+    out.buyerAutoPurchaseEnabled = record.buyerAutoPurchaseEnabled as boolean;
+  }
+  if (record.maxFullBlockPriceSatoshis !== undefined) {
+    const v = normalizeMsFileSatoshiAmount(record.maxFullBlockPriceSatoshis);
+    if (v === undefined) fail(`${label} maxFullBlockPriceSatoshis is invalid`);
+    out.maxFullBlockPriceSatoshis = v;
+  }
+  for (const key of ["maxConcurrentDownloads", "refundDelayBlocks", "poolBlocks", "streamSeedPoolBlocks", "schedulerTotalSeats", "schedulerSeatsPerSeller", "schedulerFloatingSeats", "schedulerRequestTimeoutMs"] as const) {
+    if (record[key] !== undefined) {
+      if (!Number.isSafeInteger(record[key])) fail(`${label} ${key} is invalid`);
+      (out as Record<string, unknown>)[key] = record[key];
+    }
+  }
+  if (record.schedulerMode !== undefined) {
+    if (record.schedulerMode !== "off" && record.schedulerMode !== "on") fail(`${label} schedulerMode is invalid`);
+    out.schedulerMode = record.schedulerMode as "off" | "on";
+  }
+  return out;
+}
+
+function parseSellerOverrides(bytes: Uint8Array): Partial<MsFileSellerSettings> {
+  const label = "MSFile user-seller-settings.json";
+  const record = decodeJsonObject(bytes, MAX_SETTING_FILE_BYTES, label);
+  const allowed = ["seedPriceSatoshis", "fullBlockPriceSatoshis", "maxBlocksPerBatch", "streamSeedMaxBlocksPerBatch", "quoteLifetimeSeconds", "paymentTimeoutSeconds", "supportedArbiterPublicKeys", "maxConcurrentSales", "minRefundDelayBlocks"] as const;
+  assertKnownKeys(record, allowed as unknown as readonly string[], label);
+  const out: Partial<MsFileSellerSettings> = {};
+  if (record.seedPriceSatoshis !== undefined) {
+    const v = normalizeMsFileSatoshiAmount(record.seedPriceSatoshis);
+    if (v === undefined) fail(`${label} seedPriceSatoshis is invalid`);
+    out.seedPriceSatoshis = v;
+  }
+  if (record.fullBlockPriceSatoshis !== undefined) {
+    const v = normalizeMsFileSatoshiAmount(record.fullBlockPriceSatoshis);
+    if (v === undefined) fail(`${label} fullBlockPriceSatoshis is invalid`);
+    out.fullBlockPriceSatoshis = v;
+  }
+  for (const key of ["maxBlocksPerBatch", "streamSeedMaxBlocksPerBatch", "quoteLifetimeSeconds", "paymentTimeoutSeconds", "maxConcurrentSales", "minRefundDelayBlocks"] as const) {
+    if (record[key] !== undefined) {
+      if (!Number.isSafeInteger(record[key])) fail(`${label} ${key} is invalid`);
+      (out as Record<string, unknown>)[key] = record[key];
+    }
+  }
+  if (record.supportedArbiterPublicKeys !== undefined) {
+    if (!Array.isArray(record.supportedArbiterPublicKeys)) fail(`${label} supportedArbiterPublicKeys is invalid`);
+    out.supportedArbiterPublicKeys = [...record.supportedArbiterPublicKeys] as string[];
+  }
+  return out;
 }
 
 function parseAppEntry(value: unknown, origin: string): StoredAppEntry {
@@ -366,8 +406,15 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
     throw new Error("MSFile owner public key is invalid");
   }
   // 生命周期绑定后网络不再变化；价格与文件句柄必须属于同一钱包身份。
-  const defaultPrices = stores.network === undefined ? undefined : msFileDefaultPriceSettings(stores.network);
-  const defaultSellerSettings = msFileDefaultSellerSettings(stores.network);
+  // 缺省值查询必须显式传递该网络，禁止回退到 main。
+  if (stores.network !== "main" && stores.network !== "test") {
+    throw new Error("MSFile repository requires an explicit wallet network");
+  }
+  const network: BsvNetwork = stores.network;
+  const defaultPrices = msFileDefaultPriceSettings(network);
+  const defaultSellerSettings = msFileDefaultSellerSettings(network);
+  const defaultConcurrency = msFileReadConcurrencyDefaults(network);
+  const defaultBuyerSettings = msFileBitfsBuyerSettingsDefault(network);
   function bitfsSettingsStore(): BorrowedModuleFileStore {
     const store = stores.bitfsSettings?.();
     if (!store) throw new Error("BitFS settings are unavailable");
@@ -376,22 +423,42 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
   let closed = false;
   const assertOpen = () => { if (closed) throw new Error("MSFile storage is closed"); };
 
-  const emptySetting = (): StoredSettingSnapshot => ({
-    priceLimits: null,
-    readConcurrency: { ...MSFILE_READ_CONCURRENCY_RECOMMENDED },
-    suppliers: [],
-  });
-  const readSetting = async (): Promise<StoredSettingSnapshot> => {
-    const file = await stores.settings.get(SETTING_FILE);
-    return file ? parseSettingFile(file.bytes) : emptySetting();
+  const readUserSetting = async (): Promise<{ overrides: UserSettingOverrides; suppliers: MsFileSupplierConfig[] }> => {
+    const file = await stores.settings.get(USER_SETTING_FILE);
+    if (!file) return { overrides: {}, suppliers: [] };
+    return parseUserSettingFile(file.bytes);
   };
-  const writeSetting = async (snapshot: StoredSettingSnapshot): Promise<void> => {
-    await stores.settings.put(SETTING_FILE, serializeSettingFile(snapshot));
+  const writeUserSetting = async (overrides: UserSettingOverrides, suppliers: MsFileSupplierConfig[]): Promise<void> => {
+    const hasOverrides = (overrides.priceLimits && Object.keys(overrides.priceLimits).length > 0) || (overrides.readConcurrency && Object.keys(overrides.readConcurrency).length > 0);
+    if (!hasOverrides && suppliers.length === 0) {
+      await stores.settings.delete(USER_SETTING_FILE);
+      return;
+    }
+    await stores.settings.put(USER_SETTING_FILE, serializeUserSettingFile(overrides, suppliers));
   };
-  const mutateSetting = async (mutate: (snapshot: StoredSettingSnapshot) => void): Promise<void> => {
-    const snapshot = await readSetting();
-    mutate(snapshot);
-    await writeSetting(snapshot);
+  const readBuyerOverrides = async (): Promise<Partial<MsFileBitfsBuyerSettings>> => {
+    const file = await bitfsSettingsStore().get(USER_BITFS_BUYER_FILE);
+    if (!file) return {};
+    return parseBuyerOverrides(file.bytes);
+  };
+  const writeBuyerOverrides = async (overrides: Partial<MsFileBitfsBuyerSettings>): Promise<void> => {
+    if (Object.keys(overrides).length === 0) {
+      await bitfsSettingsStore().delete(USER_BITFS_BUYER_FILE);
+      return;
+    }
+    await bitfsSettingsStore().put(USER_BITFS_BUYER_FILE, encodeJsonObject({ ...overrides }));
+  };
+  const readSellerOverrides = async (): Promise<Partial<MsFileSellerSettings>> => {
+    const file = await bitfsSettingsStore().get(USER_SELLER_FILE);
+    if (!file) return {};
+    return parseSellerOverrides(file.bytes);
+  };
+  const writeSellerOverrides = async (overrides: Partial<MsFileSellerSettings>): Promise<void> => {
+    if (Object.keys(overrides).length === 0) {
+      await bitfsSettingsStore().delete(USER_SELLER_FILE);
+      return;
+    }
+    await bitfsSettingsStore().put(USER_SELLER_FILE, encodeJsonObject({ ...overrides }));
   };
 
   const readAppSettings = async (): Promise<Map<string, StoredAppEntry>> => {
@@ -410,97 +477,171 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
   };
 
   return {
-    ...(defaultPrices === undefined ? {} : { defaultPriceSettings: () => ({ ...defaultPrices }) }),
+    getNetwork: () => network,
+    defaultPriceSettings: () => ({ ...defaultPrices }),
     async getGlobalSettings() {
       assertOpen();
-      const file = await stores.settings.get(SETTING_FILE);
-      if (!file && defaultPrices === undefined) return null;
-      const snapshot = file ? parseSettingFile(file.bytes) : emptySetting();
+      const { overrides } = await readUserSetting();
+      const effectivePrices = { ...defaultPrices, ...(overrides.priceLimits ?? {}) };
+      const effectiveConcurrency = { ...defaultConcurrency, ...(overrides.readConcurrency ?? {}) };
       return {
-        settings: snapshot.priceLimits ?? (defaultPrices === undefined ? null : { ...defaultPrices }),
-        ...snapshot.readConcurrency,
+        settings: effectivePrices,
+        ...effectiveConcurrency,
         updatedAt: null,
         sellerSettings: { ...defaultSellerSettings, supportedArbiterPublicKeys: [...defaultSellerSettings.supportedArbiterPublicKeys] },
       };
     },
-    async putGlobalSettings(settings, updatedAt) {
+    async getUserOverrides() {
       assertOpen();
-      void updatedAt;
-      await mutateSetting((snapshot) => {
-        snapshot.priceLimits = {
-          seedMaxPriceSatoshis: settings.seedMaxPriceSatoshis,
-          blockMaxPriceSatoshis: settings.blockMaxPriceSatoshis,
-        };
-      });
+      const { overrides } = await readUserSetting();
+      return { ...(overrides.priceLimits ? { priceLimits: { ...overrides.priceLimits } } : {}), ...(overrides.readConcurrency ? { readConcurrency: { ...overrides.readConcurrency } } : {}) };
     },
-    async putReadConcurrencySettings(settings, updatedAt) {
+    async putGlobalSettings(patch, updatedAt) {
       assertOpen();
       void updatedAt;
-      const normalized = normalizeMsFileReadConcurrencySettings(settings);
+      if (!patch || typeof patch !== "object") throw new Error("invalid MSFile global price patch");
+      for (const key of Object.keys(patch) as (keyof MsFileGlobalPriceSettings)[]) {
+        if (key !== "seedMaxPriceSatoshis" && key !== "blockMaxPriceSatoshis") throw new Error(`unknown price field: ${key}`);
+        if (normalizeMsFileSatoshiAmount((patch as Record<string, unknown>)[key]) === undefined) throw new Error(`invalid price field: ${key}`);
+      }
+      const { overrides, suppliers } = await readUserSetting();
+      const next: UserSettingOverrides = {
+        ...(overrides.priceLimits || overrides.readConcurrency ? { ...overrides } : {}),
+        priceLimits: { ...(overrides.priceLimits ?? {}), ...patch },
+      };
+      if (overrides.readConcurrency) next.readConcurrency = { ...overrides.readConcurrency };
+      await writeUserSetting(next, suppliers);
+    },
+    async resetGlobalSettings(keys) {
+      assertOpen();
+      const { overrides, suppliers } = await readUserSetting();
+      if (!overrides.priceLimits) return;
+      if (keys === undefined) {
+        delete overrides.priceLimits;
+      } else {
+        for (const k of keys) delete overrides.priceLimits[k];
+        if (Object.keys(overrides.priceLimits).length === 0) delete overrides.priceLimits;
+      }
+      await writeUserSetting(overrides, suppliers);
+    },
+    async putReadConcurrencySettings(patch, updatedAt) {
+      assertOpen();
+      void updatedAt;
+      if (!patch || typeof patch !== "object") throw new Error("invalid MSFile read concurrency patch");
+      const allowed = ["mediaBlockReadConcurrency", "globalSeedReadConcurrency", "globalBlockReadConcurrency", "globalStatConcurrency"] as const;
+      for (const key of Object.keys(patch)) {
+        if (!(allowed as readonly string[]).includes(key)) throw new Error(`unknown concurrency field: ${key}`);
+        if (!Number.isSafeInteger((patch as Record<string, unknown>)[key])) throw new Error(`invalid concurrency field: ${key}`);
+      }
+      const { overrides, suppliers } = await readUserSetting();
+      const merged = { ...defaultConcurrency, ...(overrides.readConcurrency ?? {}), ...patch };
+      const normalized = normalizeMsFileReadConcurrencySettings(merged);
       if (!normalized) throw new Error("invalid MSFile read concurrency settings");
-      await mutateSetting((snapshot) => { snapshot.readConcurrency = normalized; });
+      // 仅保存明确提交的字段，即使等于缺省也保留。
+      const next: UserSettingOverrides = { ...overrides, readConcurrency: { ...(overrides.readConcurrency ?? {}), ...patch } };
+      await writeUserSetting(next, suppliers);
+    },
+    async resetReadConcurrencySettings(keys) {
+      assertOpen();
+      const { overrides, suppliers } = await readUserSetting();
+      if (!overrides.readConcurrency) return;
+      if (keys === undefined) {
+        delete overrides.readConcurrency;
+      } else {
+        for (const k of keys) delete overrides.readConcurrency[k];
+        if (Object.keys(overrides.readConcurrency).length === 0) delete overrides.readConcurrency;
+      }
+      await writeUserSetting(overrides, suppliers);
     },
     async putMediaBlockReadConcurrency(input, updatedAt) {
       assertOpen();
       void updatedAt;
-      const snapshot = await readSetting();
       const requested = typeof input === "number" ? input : input.mediaBlockReadConcurrency;
-      const normalized = normalizeMsFileReadConcurrencySettings({
-        ...snapshot.readConcurrency,
-        mediaBlockReadConcurrency: requested,
-      });
-      if (!normalized) throw new Error("invalid MSFile read concurrency settings");
-      snapshot.readConcurrency = normalized;
-      await writeSetting(snapshot);
+      if (!Number.isSafeInteger(requested)) throw new Error("invalid MSFile read concurrency settings");
+      const { overrides, suppliers } = await readUserSetting();
+      const merged = { ...defaultConcurrency, ...(overrides.readConcurrency ?? {}), mediaBlockReadConcurrency: requested };
+      if (!normalizeMsFileReadConcurrencySettings(merged)) throw new Error("invalid MSFile read concurrency settings");
+      await writeUserSetting({ ...overrides, readConcurrency: { ...(overrides.readConcurrency ?? {}), mediaBlockReadConcurrency: requested } }, suppliers);
     },
     async getSellerSettings() {
       assertOpen();
-      const file = await bitfsSettingsStore().get("seller-settings.json");
-      if (!file) return defaultSellerSettings;
-      const settings = normalizeMsFileSellerSettings(decodeJsonObject(file.bytes, MAX_SETTING_FILE_BYTES, "BitFS seller settings"));
-      if (!settings) throw new Error("Invalid BitFS seller settings");
-      return settings;
+      const overrides = await readSellerOverrides();
+      return { ...defaultSellerSettings, ...overrides, supportedArbiterPublicKeys: [...(overrides.supportedArbiterPublicKeys ?? defaultSellerSettings.supportedArbiterPublicKeys)] };
     },
-    async putSellerSettings(settings, updatedAt) {
+    async getSellerOverrides() {
+      assertOpen();
+      return { ...(await readSellerOverrides()) };
+    },
+    async putSellerSettings(patch, updatedAt) {
       assertOpen();
       void updatedAt;
-      const normalized = normalizeMsFileSellerSettings(settings);
-      if (!normalized) throw new Error("Invalid BitFS seller settings");
-      await bitfsSettingsStore().put("seller-settings.json", encodeJsonObject({ ...normalized }));
+      if (!patch || typeof patch !== "object") throw new Error("Invalid BitFS seller settings patch");
+      const current = await readSellerOverrides();
+      const next = { ...current, ...patch };
+      const effective = { ...defaultSellerSettings, ...next };
+      if (!normalizeMsFileSellerSettings(network, effective)) throw new Error("Invalid BitFS seller settings");
+      await writeSellerOverrides(next);
+    },
+    async resetSellerSettings(keys) {
+      assertOpen();
+      const current = await readSellerOverrides();
+      if (keys === undefined) {
+        await writeSellerOverrides({});
+        return;
+      }
+      for (const k of keys) delete (current as Record<string, unknown>)[k as string];
+      await writeSellerOverrides(current);
     },
     async getBitfsBuyerSettings() {
       assertOpen();
-      const file = await bitfsSettingsStore().get(BITFS_BUYER_SETTING_FILE);
-      return file ? parseBitfsBuyerSettingsFile(file.bytes) : { ...MSFILE_BITFS_BUYER_SETTINGS_DEFAULT };
+      const overrides = await readBuyerOverrides();
+      return { ...defaultBuyerSettings, ...overrides };
     },
-    async putBitfsBuyerSettings(settings, updatedAt) {
+    async getBuyerOverrides() {
+      assertOpen();
+      return { ...(await readBuyerOverrides()) };
+    },
+    async putBitfsBuyerSettings(patch, updatedAt) {
       assertOpen();
       void updatedAt;
-      await bitfsSettingsStore().put(BITFS_BUYER_SETTING_FILE, serializeBitfsBuyerSettingsFile(settings));
+      if (!patch || typeof patch !== "object") throw new Error("Invalid BitFS buyer settings patch");
+      const current = await readBuyerOverrides();
+      const next = { ...current, ...patch };
+      const effective = { ...defaultBuyerSettings, ...next };
+      if (!normalizeMsFileBitfsBuyerSettings(network, effective)) throw new Error("Invalid BitFS buyer settings");
+      await writeBuyerOverrides(next);
+    },
+    async resetBitfsBuyerSettings(keys) {
+      assertOpen();
+      const current = await readBuyerOverrides();
+      if (keys === undefined) {
+        await writeBuyerOverrides({});
+        return;
+      }
+      for (const k of keys) delete (current as Record<string, unknown>)[k as string];
+      await writeBuyerOverrides(current);
     },
     async listSuppliers() {
       assertOpen();
-      return (await readSetting()).suppliers.map((supplier) => ({ ...supplier, addresses: [...supplier.addresses] }));
+      return (await readUserSetting()).suppliers.map((supplier) => ({ ...supplier, addresses: [...supplier.addresses] }));
     },
     async getSupplier(supplierPublicKeyHex) {
       assertOpen();
-      const supplier = (await readSetting()).suppliers.find((entry) => entry.supplierPublicKeyHex === supplierPublicKeyHex);
+      const supplier = (await readUserSetting()).suppliers.find((entry) => entry.supplierPublicKeyHex === supplierPublicKeyHex);
       return supplier ? { ...supplier, addresses: [...supplier.addresses] } : null;
     },
     async upsertSupplier(config) {
       assertOpen();
-      await mutateSetting((snapshot) => {
-        const next = snapshot.suppliers.filter((entry) => entry.supplierPublicKeyHex !== config.supplierPublicKeyHex);
-        if (next.length >= MAX_SUPPLIERS) throw new Error("MSFile supplier limit reached");
-        next.push({ ...config, addresses: [...config.addresses] });
-        snapshot.suppliers = next;
-      });
+      const { overrides, suppliers } = await readUserSetting();
+      const next = suppliers.filter((entry) => entry.supplierPublicKeyHex !== config.supplierPublicKeyHex);
+      if (next.length >= MAX_SUPPLIERS) throw new Error("MSFile supplier limit reached");
+      next.push({ ...config, addresses: [...config.addresses] });
+      await writeUserSetting(overrides, next);
     },
     async deleteSupplier(supplierPublicKeyHex) {
       assertOpen();
-      await mutateSetting((snapshot) => {
-        snapshot.suppliers = snapshot.suppliers.filter((entry) => entry.supplierPublicKeyHex !== supplierPublicKeyHex);
-      });
+      const { overrides, suppliers } = await readUserSetting();
+      await writeUserSetting(overrides, suppliers.filter((entry) => entry.supplierPublicKeyHex !== supplierPublicKeyHex));
     },
     async listAppPolicies() {
       assertOpen();

@@ -1,4 +1,4 @@
-import { serviceBaseUrl, type BsvNetwork, defineBuiltinWorkerPlugin, STORAGE_FILE_CLIENTS_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, MANUAL_SOURCE_ID, DEFAULT_MARKET_SOURCE_ID, traceDev, type AppSourceChangeResult, type ConnectAppSourceBatch, type AppSourceChange } from "@keymaster/contracts";
+import { serviceBaseUrl, getMarketDefaults, type BsvNetwork, defineBuiltinWorkerPlugin, STORAGE_FILE_CLIENTS_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, MANUAL_SOURCE_ID, DEFAULT_MARKET_SOURCE_ID, traceDev, type AppSourceChangeResult, type ConnectAppSourceBatch, type AppSourceChange } from "@keymaster/contracts";
 import { MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS, type MarketWorkerSnapshot } from "./marketWorkerContract.js";
 import { openMarketRepository } from "./marketRepository.js";
 import { decodeProtocolDirectory, marketContentKey } from "./marketValidate.js";
@@ -22,18 +22,25 @@ function canonicalDirectoryURL(input: string): string {
 export function createMarketWorkerPlugin(network: () => BsvNetwork) {
   return defineBuiltinWorkerPlugin("apps", [MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS], async ctx => {
     const files = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
-    const repository = openMarketRepository(files);
+    const repository = openMarketRepository(files, network);
+    // setup 可能早于钱包就绪：初始占位不含任何市场缺省（不得猜测 main），
+    // 首次就绪时载入持久化记录，无记录才按显式网络重建缺省。
+    const defaultMarketState = (): MarketStateDocument => ({
+      version: 1,
+      markets: getMarketDefaults(network()).defaultMarkets.map(m => ({ id: m.id, name: m.name, directoryUrl: m.directoryUrl, builtIn: m.builtIn })),
+      applied: {}, pending: {}, sync: {}, journal: null,
+    });
+    let state: MarketStateDocument = {
+      version: 1,
+      markets: [],
+      applied: {}, pending: {}, sync: {}, journal: null,
+    };
     // 装配期可能还没有解锁身份；实际读取和同步时再选网络。
     const effectiveDirectory = (market: { builtIn: boolean; directoryUrl: string }) =>
       market.builtIn ? serviceBaseUrl(network(), "market") + "/v1/apps" : market.directoryUrl;
     const visibleDirectory = (market: { builtIn: boolean; directoryUrl: string }) => {
       try { return effectiveDirectory(market); }
       catch { return ""; }
-    };
-    let state: MarketStateDocument = {
-      version: 1,
-      markets: [{ id: DEFAULT_MARKET_SOURCE_ID, name: "内置市场", directoryUrl: "", builtIn: true }],
-      applied: {}, pending: {}, sync: {}, journal: null,
     };
     let revision: number | undefined;
     let blocked: Error | undefined;
@@ -77,6 +84,10 @@ export function createMarketWorkerPlugin(network: () => BsvNetwork) {
         const record = await repository.read();
         ctx.scope.assertActive();
         if (record) { state = record.document; revision = record.revision; }
+        else {
+          // 无持久化记录：按显式网络重建缺省；网络未知时抛错，不猜测 main。
+          state = defaultMarketState();
+        }
       } catch (cause) { blocked = cause instanceof Error ? cause : new Error(String(cause)); }
       emit();
     })();
@@ -458,6 +469,13 @@ export function createMarketWorkerPlugin(network: () => BsvNetwork) {
       });
     }
 
+    async function resetMarketsNow(): Promise<void> {
+      const customIds = state.markets.filter(m => !m.builtIn).map(m => m.id);
+      for (const id of customIds) {
+        await discardMarketNow(id);
+      }
+    }
+
     async function execute(command: Extract<import("./marketWorkerContract.js").MarketWorkerCommand, { type: string }>): Promise<unknown> {
       await ensureReady(); if (blocked) throw blocked;
       switch (command.type) {
@@ -469,6 +487,7 @@ export function createMarketWorkerPlugin(network: () => BsvNetwork) {
         }
         case "configure-market": return configureMarketNow(command.name, command.directoryUrl);
         case "discard-market": await discardMarketNow(command.marketId); return;
+        case "reset-markets": await resetMarketsNow(); return;
         case "add-manual": {
           if (typeof command.url !== "string" || !command.url.trim()) throw new Error("请输入应用网址");
           const parsed = new URL(command.url.trim());
@@ -571,9 +590,8 @@ export function createMarketWorkerPlugin(network: () => BsvNetwork) {
     }
     ctx.handlePrivate(MARKET_PRIVATE_COMMAND, (command, call) => {
       void call;
-      // sync-now 与 configure/discard 之外的手工命令进入命令队列；市场拉取
-      // 请求挂起时，本页与其他页的手工命令照常执行。
-      const work = command.type === "sync-now" || command.type === "configure-market" || command.type === "discard-market"
+      // 这些命令内部自行排队。总恢复逐个调用 discardMarketNow，外层再入队会等待自身。
+      const work = command.type === "sync-now" || command.type === "configure-market" || command.type === "discard-market" || command.type === "reset-markets"
         ? execute(command as Extract<import("./marketWorkerContract.js").MarketWorkerCommand, { type: string }>)
         : serial(() => execute(command as Extract<import("./marketWorkerContract.js").MarketWorkerCommand, { type: string }>));
       return work.then(value => ({ snapshot: buildSnapshot(), ...(value === undefined ? {} : { value }) }));

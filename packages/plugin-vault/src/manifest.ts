@@ -300,6 +300,10 @@ const vaultResources: I18nPluginResources = {
       "vault.currentKey.export.action": "Export KeyHold",
       "vault.settings.empty.label": "Unnamed",
       "vault.settings.actions.title": "Key actions",
+      "vault.settings.restore.title": "Wallet settings",
+      "vault.settings.restore.action": "Reset all settings",
+      "vault.settings.restore.confirm": "Reset wallet, appearance and language settings? Custom services and AI provider credentials will be cleared. Wallet keys, transactions, files and conversations will be kept.",
+      "vault.settings.restore.done": "Settings reset",
       "vault.settings.action.rename": "Rename",
       "vault.settings.action.changePassword": "Change password",
       "vault.settings.action.resetWallet": "Reset wallet",
@@ -577,6 +581,10 @@ const vaultResources: I18nPluginResources = {
       "vault.currentKey.export.action": "导出 KeyHold",
       "vault.settings.empty.label": "未命名",
       "vault.settings.actions.title": "Key 操作",
+      "vault.settings.restore.title": "钱包设置",
+      "vault.settings.restore.action": "恢复全部初始设置",
+      "vault.settings.restore.confirm": "确认恢复钱包、外观和语言的初始设置？自定义服务和 AI 供应商凭据将清除。钱包密钥、交易、文件和会话保留。",
+      "vault.settings.restore.done": "已恢复全部初始设置",
       "vault.settings.action.rename": "重命名",
       "vault.settings.action.changePassword": "修改密码",
       "vault.settings.action.resetWallet": "重置钱包",
@@ -697,6 +705,10 @@ const vaultPluginDefinition = {
     // 自动锁 facade：真值在 Coordinator，页面经 session.state 收敛多 tab。
     const autoLockService: AutoLockService = createAutoLockServiceCoordinator({ coordinatorClient });
     ctx.provide(AUTOLOCK_SERVICE_CAPABILITY, autoLockService);
+    ctx.extension.registerSettingsReset?.(async () => {
+      const result = await coordinatorClient.settingsResetAll();
+      if (result.status !== "accepted") throw new Error("message" in result ? result.message : "Settings reset failed");
+    });
 
     const resources = ctx.capability(RESOURCE_REGISTRY_CAPABILITY);
     resources.register<AutoLockSettings, readonly string[]>({
@@ -760,7 +772,7 @@ const vaultPluginDefinition = {
     pages.register({ kind: "frame", slot: "wallet-entry", id: "vault.wallet-entry", label: "Wallet", render: () => createElement(WalletEntry) });
     const Unlock = bindVaultUi(ctx, VaultUnlockPage, service, importers);
     const Create = bindVaultUi(ctx, VaultCreatePage, service, importers);
-    const CurrentKey = bindVaultUi(ctx, CurrentKeySettingsPage, service, importers);
+    const CurrentKey = bindVaultUi(ctx, () => createElement(CurrentKeySettingsPage, { resetSettings: ctx.extension.resetWalletSettings }), service, importers);
     const AutoLock = bindVaultUi(ctx, AutoLockSettingsPage, service, importers);
     for (const [id, path, label, Component] of [
       ["vault.unlock", "/vault/unlock", { key: "vault.route.unlock", fallback: "Unlock wallet" }, Unlock],

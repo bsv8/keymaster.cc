@@ -13,6 +13,8 @@ import { defineCapability } from "webloom-framework";
 //   - 本文件只允许类型、字面量常量与无依赖纯函数。
 
 import type { BinaryField } from "./protocol.js";
+import type { BsvNetwork } from "./networkIdentity.js";
+import { getMsFileBuyerDefaults, getMsFilePriceLimits, getMsFileReadConcurrencyDefaults, getMsFileSellerDefaults } from "./settingsDefaults.js";
 
 /** libp2p protocol ID；wire 真值来自 MSFile Proxy Wire Messages v1。 */
 export const MSFILE_PROTOCOL_ID = "/msfile/1.0.0";
@@ -37,17 +39,14 @@ export const MSFILE_MEDIA_PREFETCH_BLOCKS_MIN = 2;
 export const MSFILE_MEDIA_PREFETCH_BLOCKS_MAX = 64;
 
 /**
- * MSFile 读取并发建议值。
- *
+ * MSFile 读取并发缺省值。网络必须显式传递，禁止默认。
  * 这些值是设置页的一键恢复值，不是技术硬上限。硬上限依据浏览器内存
  * 压力预算单独定义，避免把推荐配置误当成所有设备都适用的固定值。
+ * 值唯一来源于统一缺省值目录 `msfile.readConcurrency`。
  */
-export const MSFILE_READ_CONCURRENCY_RECOMMENDED: Readonly<MsFileReadConcurrencySettings> = Object.freeze({
-  mediaBlockReadConcurrency: 2,
-  globalSeedReadConcurrency: 4,
-  globalBlockReadConcurrency: 8,
-  globalStatConcurrency: 4,
-});
+export function msFileReadConcurrencyDefaults(network: BsvNetwork): MsFileReadConcurrencySettings {
+  return { ...getMsFileReadConcurrencyDefaults(network) };
+}
 
 /**
  * 读取并发技术硬上限。
@@ -64,8 +63,10 @@ export const MSFILE_READ_CONCURRENCY_HARD_LIMITS: Readonly<MsFileReadConcurrency
   globalStatConcurrency: 16,
 });
 
-/** 原生 Range 媒体 Session 创建时固定采用的 Block 并发默认值。 */
-export const MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_DEFAULT = MSFILE_READ_CONCURRENCY_RECOMMENDED.mediaBlockReadConcurrency;
+/** 原生 Range 媒体 Session 创建时的 Block 并发缺省值。网络必须显式传递。 */
+export function msFileMediaBlockReadConcurrencyDefault(network: BsvNetwork): number {
+  return getMsFileReadConcurrencyDefaults(network).mediaBlockReadConcurrency;
+}
 export const MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_MIN = 1;
 export const MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_MAX = MSFILE_READ_CONCURRENCY_HARD_LIMITS.mediaBlockReadConcurrency;
 
@@ -83,11 +84,9 @@ export interface MsFileReadConcurrencySettings {
 /** 单个内容对象的最高金额。规范十进制字符串："0" 表示显式不限。 */
 export type MsFileSatoshiAmount = string;
 
-/** 单个 Seed/Block 的网络缺省价格上限；返回副本，防止调用方改写全局值。 */
-export function msFileDefaultPriceSettings(network: "main" | "test"): MsFileGlobalPriceSettings {
-  if (network === "test") return { seedMaxPriceSatoshis: "20", blockMaxPriceSatoshis: "30" };
-  if (network === "main") return { seedMaxPriceSatoshis: "200", blockMaxPriceSatoshis: "300" };
-  throw new TypeError("MSFile price defaults require a valid wallet network");
+/** 单个 Seed/Block 的网络缺省价格上限；返回副本，防止调用方改写全局值。值唯一来源于统一缺省值目录 `msfile.priceLimits`。网络必须显式传递。 */
+export function msFileDefaultPriceSettings(network: BsvNetwork): MsFileGlobalPriceSettings {
+  return { ...getMsFilePriceLimits(network) };
 }
 
 export interface MsFileGlobalPriceSettings {
@@ -383,20 +382,10 @@ export interface MsFileBitfsBuyerSettings {
   schedulerMode: "off" | "on";
 }
 
-/** 自动购买安全缺省值；升级旧配置时必须保持关闭。 */
-export const MSFILE_BITFS_BUYER_SETTINGS_DEFAULT: Readonly<MsFileBitfsBuyerSettings> = Object.freeze({
-  buyerAutoPurchaseEnabled: false,
-  maxFullBlockPriceSatoshis: "0",
-  maxConcurrentDownloads: 1,
-  refundDelayBlocks: 5,
-  poolBlocks: 4,
-  streamSeedPoolBlocks: 32,
-  schedulerTotalSeats: 8,
-  schedulerSeatsPerSeller: 1,
-  schedulerFloatingSeats: 2,
-  schedulerRequestTimeoutMs: 5_000,
-  schedulerMode: "on",
-});
+/** 自动购买安全缺省值；升级旧配置时必须保持关闭。网络必须显式传递。值唯一来源于统一缺省值目录 `msfile.buyer`。 */
+export function msFileBitfsBuyerSettingsDefault(network: BsvNetwork): MsFileBitfsBuyerSettings {
+  return { ...getMsFileBuyerDefaults(network) } as MsFileBitfsBuyerSettings;
+}
 
 /** BitFS 买方并发范围；任务数有界，避免报价洪峰同时占用资金和连接。 */
 export const MSFILE_BITFS_BUYER_LIMITS = Object.freeze({
@@ -412,19 +401,20 @@ export const MSFILE_BITFS_BUYER_LIMITS = Object.freeze({
   refundDelayBlocks: 499_999_999,
 });
 
-/** 严格校验买方设置；非法输入整体拒绝保存。 */
-export function normalizeMsFileBitfsBuyerSettings(input: unknown): MsFileBitfsBuyerSettings | undefined {
+/** 严格校验买方设置；非法输入整体拒绝保存。缺失字段按指定网络的缺省值补齐，网络必须显式传递。 */
+export function normalizeMsFileBitfsBuyerSettings(network: BsvNetwork, input: unknown): MsFileBitfsBuyerSettings | undefined {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
   const value = input as Record<string, unknown>;
+  const defaults = getMsFileBuyerDefaults(network);
   const maxFullBlockPriceSatoshis = normalizeMsFileSatoshiAmount(value.maxFullBlockPriceSatoshis);
-  const refundDelayBlocks = value.refundDelayBlocks === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.refundDelayBlocks : value.refundDelayBlocks;
-  const poolBlocks = value.poolBlocks === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.poolBlocks : value.poolBlocks;
-  const streamSeedPoolBlocks = value.streamSeedPoolBlocks === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.streamSeedPoolBlocks : value.streamSeedPoolBlocks;
-  const schedulerTotalSeats = value.schedulerTotalSeats === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerTotalSeats : value.schedulerTotalSeats;
-  const schedulerSeatsPerSeller = value.schedulerSeatsPerSeller === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerSeatsPerSeller : value.schedulerSeatsPerSeller;
-  const schedulerFloatingSeats = value.schedulerFloatingSeats === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerFloatingSeats : value.schedulerFloatingSeats;
-  const schedulerRequestTimeoutMs = value.schedulerRequestTimeoutMs === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerRequestTimeoutMs : value.schedulerRequestTimeoutMs;
-  const schedulerMode = value.schedulerMode === undefined ? MSFILE_BITFS_BUYER_SETTINGS_DEFAULT.schedulerMode : value.schedulerMode;
+  const refundDelayBlocks = value.refundDelayBlocks === undefined ? defaults.refundDelayBlocks : value.refundDelayBlocks;
+  const poolBlocks = value.poolBlocks === undefined ? defaults.poolBlocks : value.poolBlocks;
+  const streamSeedPoolBlocks = value.streamSeedPoolBlocks === undefined ? defaults.streamSeedPoolBlocks : value.streamSeedPoolBlocks;
+  const schedulerTotalSeats = value.schedulerTotalSeats === undefined ? defaults.schedulerTotalSeats : value.schedulerTotalSeats;
+  const schedulerSeatsPerSeller = value.schedulerSeatsPerSeller === undefined ? defaults.schedulerSeatsPerSeller : value.schedulerSeatsPerSeller;
+  const schedulerFloatingSeats = value.schedulerFloatingSeats === undefined ? defaults.schedulerFloatingSeats : value.schedulerFloatingSeats;
+  const schedulerRequestTimeoutMs = value.schedulerRequestTimeoutMs === undefined ? defaults.schedulerRequestTimeoutMs : value.schedulerRequestTimeoutMs;
+  const schedulerMode = value.schedulerMode === undefined ? defaults.schedulerMode : value.schedulerMode;
   if (typeof value.buyerAutoPurchaseEnabled !== "boolean"
     || maxFullBlockPriceSatoshis === undefined
     || !Number.isSafeInteger(value.maxConcurrentDownloads)
@@ -689,23 +679,9 @@ export type MsFileStreamSeedReadResult =
   | { status: "end"; nodeId: string }
   | { status: "available"; nodeId: string; blockLengths: number[]; content: Uint8Array };
 
-/** 卖方缺省值，价格以 mainnet 为基准。 */
-export const MSFILE_SELLER_SETTINGS_DEFAULT: Readonly<MsFileSellerSettings> = Object.freeze({
-  seedPriceSatoshis: "100",
-  fullBlockPriceSatoshis: "100",
-  maxBlocksPerBatch: 1,
-  streamSeedMaxBlocksPerBatch: 64,
-  quoteLifetimeSeconds: 300,
-  paymentTimeoutSeconds: 60,
-  supportedArbiterPublicKeys: [],
-  maxConcurrentSales: 1,
-  minRefundDelayBlocks: 4,
-});
-
-/** 当前钱包网络的卖方缺省设置。 */
-export function msFileDefaultSellerSettings(network: "main" | "test" | undefined): MsFileSellerSettings {
-  const price = network === "test" ? "10" : MSFILE_SELLER_SETTINGS_DEFAULT.seedPriceSatoshis;
-  return { ...MSFILE_SELLER_SETTINGS_DEFAULT, seedPriceSatoshis: price, fullBlockPriceSatoshis: price, supportedArbiterPublicKeys: [] };
+/** 当前钱包网络的卖方缺省设置。网络必须显式传递，禁止默认。值唯一来源于统一缺省值目录 `msfile.seller[network]`。 */
+export function msFileDefaultSellerSettings(network: BsvNetwork): MsFileSellerSettings {
+  return { ...getMsFileSellerDefaults(network) };
 }
 
 /** 卖方设置边界；设置页与 Coordinator DTO 校验共同使用。 */
@@ -722,10 +698,11 @@ export const MSFILE_SELLER_LIMITS = Object.freeze({
   supportedArbiters: 32,
 });
 
-/** 严格规范化卖方设置；任一字段不合法时返回 undefined。 */
-export function normalizeMsFileSellerSettings(input: unknown): MsFileSellerSettings | undefined {
+/** 严格规范化卖方设置；任一字段不合法时返回 undefined。缺失字段按指定网络的缺省值补齐，网络必须显式传递。 */
+export function normalizeMsFileSellerSettings(network: BsvNetwork, input: unknown): MsFileSellerSettings | undefined {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
   const value = input as Record<string, unknown>;
+  const defaults = getMsFileSellerDefaults(network);
   const seedPriceSatoshis = normalizeMsFileSatoshiAmount(value.seedPriceSatoshis);
   const fullBlockPriceSatoshis = normalizeMsFileSatoshiAmount(value.fullBlockPriceSatoshis);
   if (seedPriceSatoshis === undefined || fullBlockPriceSatoshis === undefined) return undefined;
@@ -737,11 +714,11 @@ export function normalizeMsFileSellerSettings(input: unknown): MsFileSellerSetti
     || (value.maxConcurrentSales as number) > MSFILE_SELLER_LIMITS.maxConcurrentSales) return undefined;
   if (!Array.isArray(value.supportedArbiterPublicKeys)
     || value.supportedArbiterPublicKeys.length > MSFILE_SELLER_LIMITS.supportedArbiters) return undefined;
-  const maxBlocksPerBatch = value.maxBlocksPerBatch ?? MSFILE_SELLER_SETTINGS_DEFAULT.maxBlocksPerBatch;
+  const maxBlocksPerBatch = value.maxBlocksPerBatch ?? defaults.maxBlocksPerBatch;
   if (!Number.isSafeInteger(maxBlocksPerBatch) || (maxBlocksPerBatch as number) < 1 || (maxBlocksPerBatch as number) > MSFILE_SELLER_LIMITS.maxBlocksPerBatch) return undefined;
-  const streamSeedMaxBlocksPerBatch = value.streamSeedMaxBlocksPerBatch === undefined ? MSFILE_SELLER_SETTINGS_DEFAULT.streamSeedMaxBlocksPerBatch : value.streamSeedMaxBlocksPerBatch;
+  const streamSeedMaxBlocksPerBatch = value.streamSeedMaxBlocksPerBatch === undefined ? defaults.streamSeedMaxBlocksPerBatch : value.streamSeedMaxBlocksPerBatch;
   if (!Number.isSafeInteger(streamSeedMaxBlocksPerBatch) || (streamSeedMaxBlocksPerBatch as number) < 1 || (streamSeedMaxBlocksPerBatch as number) > MSFILE_SELLER_LIMITS.maxBlocksPerBatch) return undefined;
-  const minRefundDelayBlocks = value.minRefundDelayBlocks === undefined ? MSFILE_SELLER_SETTINGS_DEFAULT.minRefundDelayBlocks : value.minRefundDelayBlocks;
+  const minRefundDelayBlocks = value.minRefundDelayBlocks === undefined ? defaults.minRefundDelayBlocks : value.minRefundDelayBlocks;
   if (!Number.isSafeInteger(minRefundDelayBlocks) || (minRefundDelayBlocks as number) < 1
     || (minRefundDelayBlocks as number) >= 500_000_000) return undefined;
   const paymentTimeoutSeconds = value.paymentTimeoutSeconds ?? 60;
@@ -875,6 +852,7 @@ export interface MsFileCollectorConfig {
 
 /** 每次只改变一个设置，避免覆盖其他页面已保存的服务。 */
 export type MsFileCollectorConfigInput =
+  | { reset: true }
   | { enabled: boolean }
   | { add: string }
   | { remove: string };
@@ -981,19 +959,22 @@ export interface MsFileService {
   subscribe(listener: () => void): () => void;
 
   getSettingsSnapshot(): Promise<MsFileSettingsSnapshot>;
-  /** 读取四项并发设置；旧数据缺失字段时返回建议值。 */
+  /** 读取四项并发设置；缺失字段按统一缺省回退，不补写。 */
   getReadConcurrencySettings(): Promise<MsFileReadConcurrencySettings>;
-  /** 原子保存四项并发设置；非法输入不得产生部分写入。 */
-  updateReadConcurrencySettings(input: MsFileReadConcurrencySettings): Promise<void>;
+  /** 局部保存四项并发设置；仅合并明确提交的字段。 */
+  updateReadConcurrencySettings(input: Partial<MsFileReadConcurrencySettings>): Promise<void>;
   /** 一键恢复施工单定义的建议值。 */
   resetReadConcurrencySettings(): Promise<void>;
-  updateGlobalPriceSettings(input: MsFileGlobalPriceSettings): Promise<void>;
-  /** 原子保存当前 Key 的 BitFS 卖方设置。 */
-  updateSellerSettings(input: MsFileSellerSettings): Promise<void>;
+  updateGlobalPriceSettings(input: Partial<MsFileGlobalPriceSettings>): Promise<void>;
+  resetGlobalPriceSettings(keys?: (keyof MsFileGlobalPriceSettings)[]): Promise<void>;
+  /** 局部保存当前 Key 的 BitFS 卖方设置；仅合并明确提交的字段。 */
+  updateSellerSettings(input: Partial<MsFileSellerSettings>): Promise<void>;
+  resetSellerSettings(keys?: (keyof MsFileSellerSettings)[]): Promise<void>;
   /** 读取当前 Key 的 BitFS 自动购买策略；缺失方法的旧代理按自动购买关闭处理。 */
   getBitfsBuyerSettings?(): Promise<MsFileBitfsBuyerSettings>;
-  /** 保存当前 Key 的 BitFS 自动购买策略；不改变已开始的购买任务。 */
-  updateBitfsBuyerSettings?(input: MsFileBitfsBuyerSettings): Promise<void>;
+  /** 局部保存当前 Key 的 BitFS 自动购买策略；不改变已开始的购买任务。仅合并明确提交的字段。 */
+  updateBitfsBuyerSettings?(input: Partial<MsFileBitfsBuyerSettings>): Promise<void>;
+  resetBitfsBuyerSettings?(keys?: (keyof MsFileBitfsBuyerSettings)[]): Promise<void>;
   /** 读取采集提交配置（地址、启用开关）。 */
   getCollectorConfig?(): Promise<MsFileCollectorConfig>;
   /** 保存采集提交配置；首次启用会补齐已有完整文件。 */
@@ -1056,7 +1037,7 @@ export interface MsFileService {
 
 export type BitfsSettingsSnapshot = Pick<MsFileSettingsSnapshot, "sellerSettings" | "sellerRuntimeStatus" | "arbitrationServices">;
 export type BitfsWindowService = Pick<MsFileService,
- "updateSellerSettings" | "getBitfsBuyerSettings" | "updateBitfsBuyerSettings" |
+ "updateSellerSettings" | "resetSellerSettings" | "getBitfsBuyerSettings" | "updateBitfsBuyerSettings" | "resetBitfsBuyerSettings" |
   "testArbitrationService" | "listBitfsArbitrations" | "operateBitfsArbitration" |
   "publishBitfsDemand" | "resumeBitfsDownload" | "getBitfsDemand" | "startBitfsPurchase" |
   "cancelBitfsPurchase" | "cancelBitfsDemand"

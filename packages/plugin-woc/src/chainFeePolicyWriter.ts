@@ -16,5 +16,14 @@ export function createChainFeePolicyWriter(
         throw new Error(`Saving fee policy failed (${result.status})${detail ? `: ${detail}` : ""}`);
       }
     },
+    async resetPolicy(network?) {
+      wallet.assertActive();
+      const result = await coordinator.chainFeePolicyReset(network);
+      wallet.assertActive();
+      if (result.status !== "accepted" && result.status !== "ok") {
+        const detail = "message" in result && typeof result.message === "string" ? result.message : "";
+        throw new Error(`Resetting fee policy failed (${result.status})${detail ? `: ${detail}` : ""}`);
+      }
+    },
   };
 }
