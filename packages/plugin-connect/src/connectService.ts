@@ -247,7 +247,9 @@ export interface ConnectServiceDeps {
   runtimeSignal?: AbortSignal;
   walletOrigin?: string;
   getChain?: () => import("@keymaster/contracts").WocService | undefined;
-  chainHeight?: Pick<import("@keymaster/contracts").ChainHeightReader, "get" | "subscribe">;
+  chainHeight?: Pick<import("@keymaster/contracts").ChainHeightReader, "subscribe"> & {
+    get(): import("@keymaster/contracts").ChainHeightSnapshot | undefined;
+  };
   getChainBroadcast?: () => import("@keymaster/contracts").WocWorkerBroadcastService | undefined;
   runChainBroadcast?: <T>(signal: AbortSignal | undefined, submit: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   runConnectRequest?: (execute: (lease: ConnectExecutionLease) => Promise<void>) => Promise<void>;

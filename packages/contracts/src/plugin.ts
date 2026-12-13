@@ -1,3 +1,4 @@
+import { eventApi, viewApi, RESOURCE_REGISTRY } from "webloom-framework";
 import type { ProtocolMethod } from "./protocol.js";
 // packages/contracts/src/plugin.ts
 // 插件契约：描述 PluginManifest、PluginContext、PluginDependency。
@@ -61,37 +62,30 @@ export type PluginDependency = CapabilityDependency;
 /** 运行单元依赖；静态清单只保存 descriptor，不保存 parser/handler。 */
 export type RuntimeUnitDependency = WebLoomRuntimeUnitDependency;
 
-/**
- * 运行单元能力契约的默认绑定。
- *
- * 这些值只描述平台已经发布的 capability 契约，不描述某个插件是否依赖
- * 它；依赖列表仍必须写在对应 RuntimeUnitDescriptor.dependencies 中。
- * 统一生成版本字符串可以避免 Window 与 Worker 手写出两个漂移的版本。
- */
-/** 旧的字符串版本推导已删除；能力版本来自 defineCapability。 */
-
-/**
- * 将人类可读的依赖清单物化为严格的运行单元依赖契约。
- *
- * `defaults` 只用于尚未进入平台绑定表的本地 Registry；跨环境服务必须
- * 先补入上面的绑定表，不能依赖调用方猜测 sourceRuntime / scopeKind。
- */
-export function defineRuntimeUnitDependencies(
-  dependencies: readonly CapabilityDependency[],
-  runtime: RuntimeKind = "window-main",
-): RuntimeUnitDependency[] {
-  return dependencies.map((dependency) => ({
-    capability: {
-      kind: dependency.capability.kind,
-      id: dependency.capability.id,
-      version: dependency.capability.version,
-    },
-    ...(dependency.source === "peer"
-      ? { source: "peer" as const }
-      : { sourceRuntime: dependency.sourceRuntime ?? runtime }),
-    ...(dependency.reason !== undefined ? { reason: dependency.reason } : {}),
-    ...(dependency.optional !== undefined ? { optional: dependency.optional } : {}),
-  }));
+/** 公开契约保留真实能力和方法策略，钱包目录只保存可序列化的身份与来源。 */
+export function runtimeUnit(
+  contract: import("webloom-framework").PluginContract & Pick<RuntimeUnitDescriptor,
+    "scopeKind" | "storage" | "storages" | "connect"> & { unitId: string; runtime: RuntimeKind },
+  privateProvides?: readonly CapabilityDescriptor[],
+): RuntimeUnitDescriptor {
+  const { unitId, runtime, scopeKind, storage, storages, connect } = contract;
+  return {
+    id: unitId, runtime, scopeKind, storage, storages, connect,
+    views: contract.views as RuntimeUnitDescriptor["views"], events: contract.events, resources: contract.resources,
+    provides: [...contract.provides, ...(contract.events ?? []).map(eventApi), ...(contract.views ?? []).map(viewApi)],
+    ...(privateProvides ? { privateProvides } : {}),
+    dependencies: [
+      ...contract.dependencies,
+      ...(contract.resources?.length && !contract.dependencies.some(d => d.capability.id === RESOURCE_REGISTRY.id)
+        ? [{ capability: RESOURCE_REGISTRY } as CapabilityDependency] : []),
+    ].map(({ capability, ...metadata }) => ({
+      capability: { kind: capability.kind, id: capability.id, version: capability.version },
+      ...(metadata.source === "peer" ? { source: "peer" as const } : { sourceRuntime: metadata.sourceRuntime ?? runtime }),
+      ...(metadata.reason !== undefined ? { reason: metadata.reason } : {}),
+      ...(metadata.optional !== undefined ? { optional: metadata.optional } : {}),
+      ...("methods" in metadata ? { methods: metadata.methods } : {}),
+    })),
+  };
 }
 
 /**
@@ -148,6 +142,9 @@ export interface RuntimeUnitDescriptor extends Omit<
   "dependencies" | "provides" | "permissions" | "contribution"
 > {
   /** Keymaster 领域的 Scope 绑定类别；不进入 WebLoom Host。 */
+  readonly views?: readonly import("webloom-framework").PublicPort<import("./page.js").PageUiLocation>[];
+  readonly events?: import("webloom-framework").PluginContract["events"];
+  readonly resources?: import("webloom-framework").PluginContract["resources"];
   readonly scopeKind?: KeymasterScopeKind;
   /** 本单元所需的 typed capability 依赖。 */
   readonly dependencies?: readonly RuntimeUnitDependency[];

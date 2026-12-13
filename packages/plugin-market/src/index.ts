@@ -1,1 +1,1 @@
-export { marketPlugin, marketSetup } from "./manifest.js";
+export { default as windowContract } from "./public/window.js";

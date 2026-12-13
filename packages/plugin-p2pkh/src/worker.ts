@@ -1,5 +1,9 @@
+import { BITFS_FUNDING } from "./public/funding.js";
+import { createBitfsFunding } from "./internal/funding.js";
+import { assemblePlugin, bindApi } from "webloom-framework";
+import contract from "./public/worker.js";
 import {
-  defineBuiltinWorkerPlugin, STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY,
+  STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY,
   VAULT_WORKER_CRYPTO_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY,
   P2PKH_WORKER_TRANSFER_CAPABILITY,
   requireUnlockedWalletIdentity,
@@ -70,7 +74,7 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
     await purgeRetiredForumProtocolData(own.storage);
     snapshots = createP2pkhUtxoSnapshotStore({ woc: ports.snapshotSource(source), manager, assertActive });
   }
-  const plugin = defineBuiltinWorkerPlugin("p2pkh", [P2PKH_WORKER_TRANSFER_CAPABILITY], async context => {
+  const plugin = assemblePlugin(contract, "shared-worker", async context => {
     const own: InstanceBinding = {
       storage: context.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(context.consumer, context.scope, ""),
       walletState: context.capability(VAULT_WALLET_STATE_CAPABILITY).bind(context.consumer, context.scope),
@@ -94,7 +98,7 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
       ports.resetSettings();
     });
     context.onDispose(async () => { await Promise.allSettled([released?.starting, released?.protocolStarting]); });
-    context.provide(P2PKH_WORKER_TRANSFER_CAPABILITY, Object.freeze({
+    const transferBinding = bindApi(P2PKH_WORKER_TRANSFER_CAPABILITY, Object.freeze({
       async getService() {
         context.scope.assertActive();
         const service = await transfer.ensure();
@@ -133,6 +137,7 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
       context.scope.onRevoke(registration.revoke);
       context.onDispose(registration.dispose);
     }
+    return [transferBinding, bindApi(BITFS_FUNDING, createBitfsFunding(transfer, () => context.scope.assertActive()))];
   });
   return {
     subscribeUtxoSeq: subscribeWorkerUtxoSeq, publishUtxoSeq: publishWorkerUtxoSeq, plugin, transfer, initialize, registry: () => registry, snapshots: () => snapshots, binding: () => binding, query: () => query,
@@ -140,4 +145,5 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
   };
 }
 
+export { createBitfsFunding };
 export { createP2pkhWorkerOperations } from "./workerOperations.js";

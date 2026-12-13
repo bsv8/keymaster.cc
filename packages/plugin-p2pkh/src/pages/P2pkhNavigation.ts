@@ -1,3 +1,4 @@
+import { views } from "../public/views.js";
 import { createElement } from "react";
 import { bindP2pkhUi } from "../P2pkhResourceContext.js";
 import type { BusinessFeatureRegistry, PageUiRegistration, PluginContext } from "@keymaster/contracts";
@@ -18,8 +19,9 @@ export function registerP2pkhNavigation(deps: P2pkhNavigationDeps): () => void {
   ];
   for (const { view, label, order, icon } of routes) {
     const Component = bindP2pkhUi(deps.context, () => createElement<{ view?: P2pkhWalletView }>(P2pkhWalletPage, { view }));
-    const id = `p2pkh.${view}`, path = `/p2pkh/${view}`;
-    deps.pages.register({ kind: "page", id, path, label, render: () => createElement(Component) });
+    const route = view === "transactions" ? views.p2pkhTransactions : views.p2pkhLocalTransactions;
+    const { id, path } = route;
+    deps.pages.register({ ...route, label, render: () => createElement(Component) });
     deps.business.registerFeature("p2pkh", "assets", {
       id: `assets.p2pkh.${view}`, label, order, icon,
       entry: { path, routeId: id, visibleWhen: ({ unlocked }) => unlocked, activeWhen: current => isP2pkhListOrDetailPath(current, view) },

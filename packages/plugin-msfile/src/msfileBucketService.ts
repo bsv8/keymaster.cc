@@ -4,7 +4,8 @@
 // 服务不接触 Provider、凭据或浏览器持久化；所有远程 I/O 都由 Worker 侧的
 // ModuleFileStore 完成。MasterSeed 算法全部来自 `masterseed` 官方 SDK。
 
-import { defineCapability } from "webloom-framework";
+import type { MsFileBucketService, MsFileBucketOperationOptions } from "./msfile/public/msfileBucketService.js";
+export * from "./msfile/public/msfileBucketService.js";
 import type { MsFileCoordinatorControl, BorrowedModuleFileStore } from "@keymaster/contracts";
 import {
   MsFileSeedStoreError,
@@ -26,28 +27,7 @@ import {
 /** 单次上传/读取的浏览器分片大小。 */
 export const MSFILE_BUCKET_READ_CHUNK_BYTES = 1024 * 1024;
 
-export interface MsFileBucketOperationOptions {
-  signal?: AbortSignal;
-  onProgress?(progress: MsFileSeedStoreProgress): void;
-}
 
-export interface MsFileBucketService {
-  list(options?: { signal?: AbortSignal }): Promise<MsFileSeedEntry[]>;
-  upload(source: MsFileSeedSource, options?: MsFileBucketOperationOptions): Promise<MsFileSeedUploadResult>;
-  read(seedHashHex: string, options?: MsFileBucketOperationOptions): Promise<MsFileSeedReadResult>;
-  verify(seedHashHex: string, options?: MsFileBucketOperationOptions): Promise<MsFileSeedVerifyResult>;
-  remove(seedHashHex: string, options?: { signal?: AbortSignal }): Promise<void>;
-  /** 重命名自有文件并通知采集队列；购买/下载所得不经此入口。 */
-  rename?(seedHashHex: string, fileName: string, options?: { signal?: AbortSignal }): Promise<MsFileSeedMeta>;
-  /** 设置文件介绍（采集自有存储，不改动原始内容）并通知采集队列。 */
-  updateDescription?(seedHashHex: string, description: string): Promise<void>;
-}
-
-export const MSFILE_BUCKET_SERVICE_CAPABILITY = defineCapability<MsFileBucketService>({
-  kind: "local",
-  id: "msfile.bucket.service",
-  version: "1",
-});
 
 /**
  * 浏览器 `File` -> 上传源。`File` 只在当前窗口内存中使用；`stream()` 供

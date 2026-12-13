@@ -12,6 +12,7 @@ export interface WorkerAutoLockPorts {
   commitDeadline(deadline: number | undefined): void;
   keepUnlocked(): boolean;
   persistTimeout(timeoutMs: number): Promise<void>;
+  clearTimeoutOverride(): Promise<void>;
   publishSettings(): void;
   lock(): Promise<unknown>;
 }
@@ -61,8 +62,16 @@ export function createWorkerAutoLock(ports: WorkerAutoLockPorts) {
     ports.publishSettings();
     return { requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "accepted" } };
   }
-  const route = defineWorkerRequestRoute<Extract<import("@keymaster/contracts").CoordinatorClientRequest, { kind: "autolock.settings.update" }>>({
-    kinds: ["autolock.settings.update"], policy: () => ({ scheduling: "serial", validateEpoch: true }), execute: (request, call) => update(call.requestId, request),
+  const route = defineWorkerRequestRoute<Extract<import("@keymaster/contracts").CoordinatorClientRequest, { kind: "autolock.settings.update" | "autolock.settings.reset" }>>({
+    kinds: ["autolock.settings.update", "autolock.settings.reset"],
+    policy: () => ({ scheduling: "serial", validateEpoch: true }),
+    async execute(request, { requestId }) {
+      if (request.kind === "autolock.settings.update") return update(requestId, request);
+      await ports.clearTimeoutOverride();
+      reset();
+      ports.publishSettings();
+      return { requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "accepted" } };
+    },
   });
   return { route, reset, pause, update };
 }

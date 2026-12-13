@@ -4,8 +4,9 @@ import { usePluginI18n, useResourceView } from "@keymaster/runtime";
 import { Button, EmptyState, PageHeader } from "@keymaster/ui";
 import { VAULT_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { useVaultResources } from "./VaultResourceContext.js";
-import type { VaultKeyResourceState } from "./manifest.js";
-export type WalletGuard = { kind: "normal" } | { kind: "needs-repair"; publicKeyHex?: string } | { kind: "diagnostic"; error: string };
+import type { VaultKeyResourceState } from "./public/types.js";
+import type { WalletGuard } from "./public/types.js";
+export type { WalletGuard } from "./public/types.js";
 export function VaultWalletGuard({ children, sendActivity }: { children?: ReactNode; sendActivity(): void }) {
   const resources = useVaultResources();
   const vault = usePluginCapability(VAULT_SERVICE_CAPABILITY);

@@ -1,0 +1,11 @@
+{
+  "id": "p2pkh",
+  "window": {
+    "contract": "public/window.ts",
+    "setup": "internal/window.ts"
+  },
+  "worker": {
+    "contract": "public/worker.ts",
+    "setup": "internal/worker.ts"
+  }
+}

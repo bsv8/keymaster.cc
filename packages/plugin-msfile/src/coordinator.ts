@@ -195,3 +195,4 @@ export { createWorkerFundingRuntime } from "./bitfs/workerFundingRuntime.js";
 export { createBitfsWorkerRuntime } from "./bitfs/workerRuntime.js";
 
 export { createPublicMsFileService } from "./publicMsFileService.js";
+export { createBitfsBindings } from "./bitfs/internal/bindings.js";

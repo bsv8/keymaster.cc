@@ -92,6 +92,8 @@ export default defineConfig({
     format: "es"
   },
   server: {
+    // Window 完成首屏模块加载之前预热 Worker 图，避免会话握手等待冷编译。
+    warmup: { clientFiles: ["./src/keymasterSessionCoordinator.worker.ts"] },
     // 只监听本机地址，外部访问统一通过 Tailscale HTTPS 转发到 localhost。
     host: "127.0.0.1",
     // 允许所有主机访问 dev server（避免需要逐个添加域名到白名单）。
@@ -108,7 +110,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "keymaster-bitfs": join(bitfsSource, "dist", "index.js"),
-      // WebLoom 在开发阶段通过 link 接入；所有 React Hook 必须解析到
+      // 所有 React Hook 必须解析到
       // Keymaster 应用的同一份 React，避免 peer 依赖产生第二份 dispatcher。
       react: new URL("./node_modules/react", import.meta.url).pathname,
       // `keymaster-multisig-pool` 当前发布包直接 import Node `crypto`。
@@ -121,12 +123,13 @@ export default defineConfig({
     preserveSymlinks: false
   },
   optimizeDeps: {
+    entries: ["index.html", "src/keymasterSessionCoordinator.worker.ts", "src/msfileMediaServiceWorker.ts"],
     exclude: ["keymaster-bitfs"],
     include: [
       "@noble/hashes/ripemd160",
       "@noble/hashes/sha256",
       "@noble/hashes/argon2",
-      "@noble/ciphers/chacha.js",
+      "@keymaster/plugin-vault > @noble/ciphers/chacha.js",
       "@noble/secp256k1"
     ]
   }

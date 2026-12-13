@@ -21,6 +21,7 @@ import type {
 import {
   traceDev, sanitizeDiagnosticText,
   CHANNEL_RUNTIME_CAPABILITY,
+  PAGE_UI_REGISTRY_CAPABILITY,
   I18N_SERVICE_CAPABILITY,
   RESOURCE_REGISTRY_CAPABILITY,
   OWNED_RESOURCE_ACCESS_CAPABILITY,
@@ -35,7 +36,7 @@ import { bindWebLoomHost } from "./pluginHostContract.js";
 import { createI18nService } from "./i18n/createI18nService.js";
 import { createScopedChannelRuntime } from "./lifecycle/scopedChannelRuntime.js";
 import {
-  createMessageBus,
+  assemblePlugin, bindEvent, bindView, createMessageBus,
   capabilityKey,
 } from "webloom-framework";
 import { createPluginHost as createWebLoomPluginHost, createResourceRegistry, createRuntimeUnitImplementationRegistry, registerOwnedResource, bridgeForRuntimeHandle, type ContributionAdapter, type PluginHost as WebLoomPluginHost, type RuntimeUnitParentScopeInput, type HostCapabilityRegistration } from "webloom-framework/advanced";
@@ -355,6 +356,7 @@ export function createKeymasterPluginHost(
     rememberIssuedConsumer(context.consumer, context.scope);
     const scopedCache = new Map<string, { source: unknown; view: unknown }>();
     let scopedChannelFactory: ChannelRuntimeFactory | undefined;
+    const declaredResources = currentUnit(manifest, hostRuntime)?.resources ?? [];
     const ownedResourceIds = new Set<string>();
     const resourceRegistryInternal = legacyResourceRegistry as KeymasterResourceRegistry & {
       _registerForOwner?: <T, TArgs extends readonly string[]>(
@@ -366,6 +368,9 @@ export function createKeymasterPluginHost(
     const scopedResourceRegistry: KeymasterResourceRegistry = {
       register<T, TArgs extends readonly string[]>(definition: KeymasterResourceDefinition<T, TArgs>): void {
         context.scope.assertActive();
+        if (!declaredResources.some(port => port.id === definition.id)) {
+          throw new Error(`${manifest.id} 未声明资源 ${definition.id}`);
+        }
         resourceRegistryInternal._registerForOwner?.(context.instanceId, definition);
         ownedResourceIds.add(definition.id);
       },
@@ -487,7 +492,30 @@ export function createKeymasterPluginHost(
       }
       let result: Awaited<ReturnType<PluginSetup>>;
       try {
-        result = await setup(createLegacyContext(context, manifest));
+        const plugin = createLegacyContext(context, manifest);
+        result = await setup(plugin);
+        const unit = currentUnit(manifest, hostRuntime);
+        if (unit?.resources?.length) {
+          const registered = plugin.capability(RESOURCE_REGISTRY_CAPABILITY)._ids();
+          for (const port of unit.resources) {
+            if (!registered.includes(port.id)) throw new Error(`${manifest.id} 未绑定资源 ${port.id}`);
+          }
+        }
+        if (unit && (unit.views?.length || unit.events?.length)) {
+          if (!unit.runtime) throw new Error(`${unit.id} 缺少公开端口的运行环境`);
+          // 同一实例和 Scope 上装配公开端口，订阅的双方撤销由 WebLoom 处理。
+          const { views = [], events = [] } = unit;
+          const ports: import("webloom-framework").PluginContract = {
+            id: manifest.id, unitId: unit.id, provides: [], dependencies: [], views, events,
+          };
+          await assemblePlugin(ports, unit.runtime, () => [
+            ...views.map(port => bindView(port, location => {
+              const registry = context.consumer.capability(PAGE_UI_REGISTRY_CAPABILITY);
+              return registry.bind(context.consumer, context.scope).view.renderOwned(port.id, location);
+            })),
+            ...events.map(port => bindEvent(port, emit => context.messageBus.subscribe(port.id, emit))),
+          ]).setup(context);
+        }
       } catch (error) {
         traceDev("runtime.plugins", "setup.failed", () => ({ pluginId: manifest.id, unitId: context.unitId, instanceId: context.instanceId, runtime: hostRuntime, error }));
         throw error;

@@ -1,6 +1,5 @@
 import { useAppsModel } from "./useAppsModel.js";
-import { useConnectApps } from "./AppContext.js";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { usePluginI18n } from "@keymaster/runtime";
 import { type ApplicationOpenMode } from "@keymaster/contracts";
 import { useApplicationReminders } from "./applicationReminders.js";
@@ -9,17 +8,16 @@ import { Button, PageHeader, Select } from "@keymaster/ui";
 /** 钱包统一的打开方式；落盘成功后才更新界面，不迁移已打开应用。 */
 export function ApplicationDisplaySettings() {
   const { controller: reminders, sound, notification } = useApplicationReminders();
-  const { host } = useConnectApps();
-  const { directory, entries } = useAppsModel();
+  const { host, directory, entries } = useAppsModel();
   const { t } = usePluginI18n();
-  const [mode, setMode] = useState<ApplicationOpenMode>();
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    const read = () => { try { setMode(host.applicationOpenMode()); } catch (failure) { setError(failure instanceof Error ? failure.message : t("connect.display.loadFailed")); } };
-    read();
-    return host.subscribe(read);
-  }, [host]);
+  // useAppsModel 已订阅 host，保存和重置都在落盘后通知它。
+  let mode: ApplicationOpenMode | undefined;
+  let loadError = "";
+  try { mode = host.applicationOpenMode(); }
+  catch (failure) { loadError = failure instanceof Error ? failure.message : t("connect.display.loadFailed"); }
   async function save(next: ApplicationOpenMode) {
     if (busy || next === mode) return;
     setBusy(true); setError("");
@@ -61,7 +59,7 @@ export function ApplicationDisplaySettings() {
         finally { setBusy(false); }
       }}>{t("connect.display.delete")}</Button>
     </div>)}
-    {error && <p role="alert">{error}</p>}
+    {(error || loadError) && <p role="alert">{error || loadError}</p>}
     </section>
     </div>
   </div>;

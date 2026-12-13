@@ -4,7 +4,7 @@ import { usePluginI18n, useResourceView } from "@keymaster/runtime";
 import { Button } from "@keymaster/ui";
 import { Lock } from "lucide-react";
 import { useVaultResources } from "./VaultResourceContext.js";
-import type { VaultKeyResourceState } from "./manifest.js";
+import type { VaultKeyResourceState } from "./public/types.js";
 
 export function VaultLockButton() {
   const resources = useVaultResources();

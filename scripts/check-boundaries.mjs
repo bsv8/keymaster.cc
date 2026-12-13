@@ -32,24 +32,38 @@ function recordViolation(file, detail) {
   violations.push(`${relative(root, file)} ${detail}`);
 }
 
-// These integration fixtures exercise public package entry points together.
-// Private subpaths and all production imports remain forbidden.
-const publicIntegrationImports = new Map();
+// 只有包显式导出的 public 子路径可跨插件引用。绝不放行包根、相对深链或装配入口。
+const pluginDirectories = JSON.parse(readFileSync(join(root, "webloom.json"), "utf8")).plugins;
+const publicRoots = pluginDirectories.map(directory => resolve(root, directory, "public") + sep);
+const isPublicContract = file => publicRoots.some(directory => file.startsWith(directory));
+const publicExports = new Map(pluginNames.map(name => {
+  const pkg = JSON.parse(readFileSync(join(packagesDir, name, "package.json"), "utf8"));
+  return [name, new Set(Object.entries(pkg.exports ?? {})
+    .filter(([key, target]) => key.startsWith("./public/") && typeof target === "string"
+      && target.startsWith("./src/") && isPublicContract(resolve(packagesDir, name, target)))
+    .map(([key]) => pkg.name + key.slice(1)))];
+}));
 /** 所有插件（包括 Storage）通过契约协作，禁止实现互导与私有装配入口。 */
 for (const plugin of pluginNames) {
   const src = join(packagesDir, plugin, "src");
   if (!existsSync(src)) continue;
   for (const file of walk(src)) {
     const text = readFileSync(file, "utf8");
-    const imports = [...text.matchAll(/(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/gu)].map((match) => match[1]);
+    const imports = [...text.matchAll(/(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']([^"']+)["']/gu)].map((match) => match[1]);
     for (const specifier of imports) {
+      if (isPublicContract(file) && specifier.startsWith(".")) {
+        const target = resolve(file, "..", specifier);
+        if (!isPublicContract(target)) {
+          recordViolation(file, "public contract imports implementation: " + specifier);
+        }
+      }
       for (const other of pluginNames) {
         if (other === plugin) continue;
         const pkg = `@keymaster/${other}`;
         const target = specifier.startsWith(".") ? resolve(file, "..", specifier) : undefined;
         const otherRoot = join(packagesDir, other) + sep;
         if (specifier === pkg || specifier.startsWith(pkg + "/") || target?.startsWith(otherRoot)) {
-          if (!publicIntegrationImports.get(relative(root, file))?.has(specifier)) recordViolation(file, `imports another plugin implementation: ${specifier}`);
+          if (!publicExports.get(other).has(specifier)) recordViolation(file, `imports another plugin implementation: ${specifier}`);
         }
       }
       if (/^@keymaster\/platform-storage\/(?:assembly|coordinator)(?:\/|$)/u.test(specifier) && plugin !== "platform-storage") {
@@ -194,13 +208,13 @@ function packageJsonForSource(file) {
   return undefined;
 }
 const webLoomPackageName = "webloom-framework";
-const legacyWebLoomImport = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']webloom(?:["']|\/)/u;
+const legacyWebLoomImport = /(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']webloom(?:["']|\/)/u;
 const webLoomDeepImport = new RegExp(
-  String.raw`(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']${webLoomPackageName}\/(?!react["']|advanced["']|testing["'])`,
+  String.raw`(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']${webLoomPackageName}\/(?!react["']|advanced["']|testing["'])`,
   "u",
 );
 const webLoomPublicImport = new RegExp(
-  String.raw`(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']${webLoomPackageName}(?:["']|\/(?:react|testing)["'])`,
+  String.raw`(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']${webLoomPackageName}(?:["']|\/(?:react|testing)["'])`,
   "u",
 );
 for (const consumerRoot of webLoomConsumerRoots) {
@@ -216,14 +230,14 @@ for (const consumerRoot of webLoomConsumerRoots) {
   }
   for (const file of walk(source)) {
     const text = readFileSync(file, "utf8");
-    const pagePrivateImports = [...text.matchAll(/(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/gu)]
+    const pagePrivateImports = [...text.matchAll(/(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']([^"']+)["']/gu)]
       .map(match => match[1]).some(specifier =>
         specifier.startsWith("@keymaster/plugin-page/")
         || (specifier.startsWith(".") && resolve(file, "..", specifier).startsWith(join(packagesDir, "plugin-page/src") + sep)));
     if (pagePrivateImports && !file.startsWith(join(packagesDir, "plugin-page/src") + sep)) {
       recordViolation(file, "page implementation is private; consume its typed UI services");
     }
-    const consumerIssuerReferences = [...text.matchAll(/(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/gu)]
+    const consumerIssuerReferences = [...text.matchAll(/(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']([^"']+)["']/gu)]
       .map(match => match[1]).filter(specifier =>
         /^@keymaster\/runtime\/(?:src\/)?consumerAuthority(?:\.|$)/u.test(specifier)
         || (specifier.startsWith(".") && resolve(file, "..", specifier).replace(/\.js$/u, ".ts") === join(packagesDir, "runtime/src/consumerAuthority.ts")));
@@ -237,7 +251,7 @@ for (const consumerRoot of webLoomConsumerRoots) {
       const names = imports.flatMap(match => match[1].split(",").map(name => name.trim().split(/\s+as\s+/u)[0]));
       if (!allowedNames || consumerIssuerReferences.length !== 1 || imports.length !== 1 || names.some(name => !allowedNames.has(name))) recordViolation(file, "consumer issuer is private to the production runtime adapter");
     }
-    const storagePrivateImports = [...text.matchAll(/(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/gu)]
+    const storagePrivateImports = [...text.matchAll(/(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']([^"']+)["']/gu)]
       .map(match => match[1]).filter(specifier => {
         if (/^@keymaster\/platform-storage\/(?:assembly|coordinator)(?:$|\/)/u.test(specifier)) return true;
         if (!specifier.startsWith(".")) return false;
@@ -300,8 +314,7 @@ for (const file of walk(shellDir)) {
 
 /** 硬切换 002：manifest setup 不得绕过 runtime 直接读取启停配置存储。 */
 for (const file of pluginNames.flatMap((plugin) => {
-  const manifest = join(packagesDir, plugin, "src", "manifest.ts");
-  return existsSync(manifest) && statSync(manifest).isFile() ? [manifest] : [];
+  return walk(join(packagesDir, plugin, "src")).filter(file => /[/\\]internal[/\\]window\.tsx?$/u.test(file));
 })) {
   const text = readFileSync(file, "utf8");
   if (/keymaster\.plugins\.runtime|pluginConfigStore|PluginConfigStore/.test(text)) {

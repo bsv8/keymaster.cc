@@ -1,0 +1,94 @@
+{
+  "id": "keymaster",
+  "target": "host",
+  "plugins": [
+    "packages/plugin-page/src",
+    "packages/plugin-scan/src",
+    "packages/platform-storage/src",
+    "packages/plugin-vault/src",
+    "packages/plugin-msfile/src/msfile",
+    "packages/plugin-msfile/src/bitfs",
+    "packages/plugin-sat-subscription/src",
+    "packages/plugin-connect/src",
+    "packages/plugin-background/src",
+    "packages/plugin-woc/src",
+    "packages/plugin-p2pkh/src",
+    "packages/plugin-market/src",
+    "packages/plugin-ai/src"
+  ],
+  "hostCapabilities": {
+    "window": [
+      {
+        "kind": "local",
+        "id": "resource.owned-access",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "resource.registry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "runtime.diagnostics",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "i18n.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "storage.coordinator-client-binding",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "vault.coordinator-client-binding",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "storage.file-clients",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "msfile.coordinator-client-binding",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "bitfs.coordinator-client-binding",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "sat-subscription.coordinator-client-binding",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "background.coordinator-client-binding",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "woc.coordinator-client-binding",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "runtime.messageBus",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "p2pkh.coordinator-client-binding",
+        "version": "1"
+      }
+    ],
+    "worker": []
+  }
+}

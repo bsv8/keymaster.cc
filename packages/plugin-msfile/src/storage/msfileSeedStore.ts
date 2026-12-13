@@ -73,80 +73,8 @@ export function isMsFileSeedStoreError(value: unknown): value is MsFileSeedStore
 }
 
 /** KeymasterFormats《msfiles/meta/<seedhash>.json》的完整字段。 */
-export interface MsFileSeedMeta {
-  seedHashHex: string;
-  fileName: string;
-  mediaType: string;
-  fileSizeBytes: string;
-  blockCount: number;
-  seedSizeBytes: string;
-  storedAt: string;
-}
-
-/**
- * 列表条目：`meta/` 是列表真值，一个 meta 文件就是一个条目。
- *
- * 列表阶段只读 `meta/`：不检查种子、不检查块，避免“一来就翻整桶”。
- * 缺失检查是懒的：读取/校验失败后调用方可以把 `seedPresent` 标记为 false；
- * undefined 表示“尚未检查”，不是“存在”。
- */
-export interface MsFileSeedEntry {
-  seedHashHex: string;
-  meta: MsFileSeedMeta | null;
-  /**
-   * 种子是否存在：懒检测。列表不填；读取/校验/删除发现种子缺失后由调用方标记。
-   */
-  seedPresent?: boolean;
-}
-
-/** 上传源。核心逻辑不依赖浏览器 File，测试用内存实现。 */
-export interface MsFileSeedSource {
-  readonly name: string;
-  readonly mediaType: string;
-  readonly size: bigint;
-  stream(options: { signal?: AbortSignal }): AsyncIterable<Uint8Array>;
-  read(offset: bigint, length: number, options?: { signal?: AbortSignal }): Promise<Uint8Array>;
-}
-
-export interface MsFileSeedStoreProgress {
-  phase: "hashing" | "storing-blocks" | "reading-blocks";
-  completedBytes: string;
-  totalBytes: string;
-  completedBlocks?: number;
-  totalBlocks?: number;
-}
-
-export interface MsFileSeedUploadResult {
-  entry: MsFileSeedEntry;
-  /** 元数据写入成功；与 entry.meta 相同，便于调用方直接展示。 */
-  meta: MsFileSeedMeta;
-}
-
-export interface MsFileSeedReadResult {
-  meta: MsFileSeedMeta;
-  seedBytes: Uint8Array;
-  /** 按块顺序的已验证内容。 */
-  parts: Uint8Array[];
-}
-
-/**
- * 桶内“校验”结果：只做存在性与结构完整性检查，不计算任何 SHA-256。
- *
- * 检查项：meta 是否可用且与种子一致、种子是否存在且长度合法、
- * 种子引用的每个块 hash 文件是否存在。内容是否与 hash 相符留给下载路径。
- */
-export interface MsFileSeedVerifyResult {
-  metaAvailable: boolean;
-  seedPresent: boolean;
-  /** 种子长度是 32 的整数倍（结构性合法）。 */
-  seedValid: boolean;
-  /** 元数据存在时与种子长度/块数一致；元数据缺失时视为未检查（true）。 */
-  metaConsistent: boolean;
-  blockCount: string;
-  /** 缺失的块文件个数（按去重后的 hash 位置统计）。 */
-  missingBlocks: number;
-  complete: boolean;
-}
+import type { MsFileSeedMeta, MsFileSeedEntry, MsFileSeedSource, MsFileSeedStoreProgress, MsFileSeedUploadResult, MsFileSeedReadResult, MsFileSeedVerifyResult } from "../msfile/public/types.js";
+export type { MsFileSeedMeta, MsFileSeedEntry, MsFileSeedSource, MsFileSeedStoreProgress, MsFileSeedUploadResult, MsFileSeedReadResult, MsFileSeedVerifyResult } from "../msfile/public/types.js";
 
 /** local MSFile Stat 成功后的已验证内容摘要。 */
 export interface MsFileLocalSeedDescriptor {
@@ -538,25 +466,7 @@ export async function updateMsFileSeedFileName(input: {
  * Seed 只验哈希，清单按 Seed 字节读出，每块只验哈希；文件大小取实际字节
  * 总和记入 meta，不信任报价声明与网络层“已验证”声明。
  */
-export async function commitPurchasedMsFileContent(input: {
-  /** 当前 Owner 的 `msfiles/` 根。 */
-  store: BorrowedModuleFileStore;
-  /** 报价与购买会话绑定的 Seed Hash。 */
-  seedHashHex: string;
-  /** exact Seed 原文。 */
-  seedBytes: Uint8Array;
-  /** 用户可见文件名。 */
-  fileName: string;
-  /** 用户可见 MIME 类型。 */
-  mediaType: string;
-  /** 取消本次提交。 */
-  signal?: AbortSignal;
-  /** 显式时钟，仅用于 meta.storedAt。 */
-  now?(): number;
-} & (
-  { blocks: readonly Uint8Array[]; readBlock?: never }
-  | { blocks?: never; readBlock(index: number, hash: string, signal: AbortSignal | undefined): Promise<Uint8Array> }
-)): Promise<MsFileSeedUploadResult> {
+export async function commitPurchasedMsFileContent(input: import("../msfile/public/types.js").CommitContent & { store: BorrowedModuleFileStore }): Promise<MsFileSeedUploadResult> {
   const { store, signal } = input;
   const seedHashHex = input.seedHashHex;
   const now = input.now ?? Date.now;

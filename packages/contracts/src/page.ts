@@ -1,5 +1,5 @@
 // page 只公开注册和渲染入口，不公开贡献方组件、consumer 或私有服务列表。
-import { defineCapability, type PluginConsumer, type LifecycleScope } from "webloom-framework";
+import { defineCapability, definePort, type PublicPort, type PluginConsumer, type LifecycleScope } from "webloom-framework";
 import type { ScopedRegistryView } from "webloom-framework/advanced";
 import type { ReactNode } from "react";
 import type { I18nText } from "./i18n.js";
@@ -10,7 +10,7 @@ export interface PageUiLocation {
   readonly width?: "narrow" | "wide" | "wizard";
   readonly params: Readonly<Record<string, string>>;
 }
-interface PageUiCommon { id: string; order?: number; label: I18nText; render(location: PageUiLocation): ReactNode }
+interface PageUiCommon extends PublicPort<PageUiLocation> { order?: number; label: I18nText; render(location: PageUiLocation): ReactNode }
 export type PageUiContribution = PageUiCommon & (
   | { kind: "page"; path: string; settingsPlacement?: "after" | "embedded" }
   | { kind: "settings-block"; path: string }
@@ -18,7 +18,17 @@ export type PageUiContribution = PageUiCommon & (
   | { kind: "home"; slot: "main" | "aside"; space?: { id: string; label: I18nText; order: number }; visibleWhen?: (context: { unlocked: boolean }) => boolean }
   | { kind: "header"; slot: "topbar" | "above-header" }
 );
+type ViewTarget<T> = T extends PageUiContribution ? Omit<T, keyof PageUiCommon | "visibleWhen" | "space"> : never;
+
+/** 对外路由和插槽只声明一次。渲染函数、可见性和组件状态留在实现层。 */
+export function definePageView<const T extends ViewTarget<PageUiContribution>>(id: string, target: T) {
+  const location = "path" in target ? target.path : target.slot;
+  const port = { ...definePort<PageUiLocation>(id, target.kind + " " + location), ...target };
+  return Object.freeze<typeof port>(port);
+}
+
 export interface PageUiRegistration {
+  renderOwned(id: string, location: PageUiLocation): ReactNode;
   register(entry: PageUiContribution): void;
   unregister(id: string): void;
 }

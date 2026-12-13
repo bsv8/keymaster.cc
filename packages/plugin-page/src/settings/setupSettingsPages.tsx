@@ -1,3 +1,4 @@
+import { views } from "../public/views.js";
 import { bindPageUi } from "../PageResourceContext.js";
 import { BsvChainSettingsPage } from "./BsvChainSettingsPage.js";
 import { createElement } from "react";
@@ -38,7 +39,7 @@ const settingsBusiness: import("@keymaster/contracts").PluginBusinessContributio
 export function setupSettingsPages(ctx: PluginContext) {
     const Appearance = bindPageUi(ctx, AppearanceSettingsPage);
     ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view.register({
-      id: "settings.appearance.page", path: "/settings/appearance", kind: "page", settingsPlacement: "embedded",
+      ...views.settingsAppearancePage,
       label: appearanceLabel, render: () => createElement(Appearance),
     });
     ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY).register({
@@ -46,14 +47,13 @@ export function setupSettingsPages(ctx: PluginContext) {
       resolve: () => [{ label: { key: "settings.crumb.settings", fallback: "Settings" } }, { label: appearanceLabel }],
     });
     ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view.register({
-      id: "settings.system-status.page", path: "/settings/system-status",
-      kind: "page", settingsPlacement: "embedded",
+      ...views.settingsSystemStatusPage,
       label: { key: "settings.systemStatus.title", fallback: "Broadcast gateway" }, render: () => createElement(SystemStatusPage),
     });
     const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
     for (const domain of settingsBusiness.domains) business.register("page", domain);
   const ChainSettings = bindPageUi(ctx, BsvChainSettingsPage);
-  ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view.register({ id: "settings.bsv-chain", kind: "page", path: "/settings/bsv-chain", settingsPlacement: "embedded",
+  ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view.register({ ...views.settingsBsvChain,
     label: { key: "bsvChain.menu", fallback: "BSV Chain" }, render: () => createElement(ChainSettings),
   });
   ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("page", "settings", {
@@ -66,7 +66,7 @@ export function setupSettingsPages(ctx: PluginContext) {
   });
     const diagnostics = ctx.capability(RUNTIME_DIAGNOSTICS_CAPABILITY).bind(ctx.consumer, ctx.scope);
     ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view.register({
-      id: "settings.plugins.page", kind: "page", path: "/settings/plugins",
+      ...views.settingsPluginsPage,
       label: { key: "settings.route.plugins", fallback: "Plugins" },
       render: () => createElement(SettingsDiagnosticsProvider, { view: diagnostics, isActive: () => ctx.scope.state === "active" && ctx.consumer.status === "active", children: createElement(PluginManagerPage) }),
     });

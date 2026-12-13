@@ -12,7 +12,7 @@
   "dependencies": {
     "@keymaster/contracts": "*",
     "@keymaster/runtime": "*",
-    "webloom-framework": "0.6.3",
+    "webloom-framework": "0.7.1",
     "@keymaster/ui": "*",
     "lucide-react": "^0.468.0"
   },

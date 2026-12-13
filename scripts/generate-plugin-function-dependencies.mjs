@@ -47,8 +47,8 @@ function registerMethods(type, capability, prefix = "", depth = 0, visited = new
 for (const file of program.getSourceFiles()) {
   if (!paths.includes(file.fileName)) continue;
   function visit(node) {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "defineCapability" && node.typeArguments?.[0] && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
-      const fields = {};
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ["defineCapability", "defineApi"].includes(node.expression.text) && node.typeArguments?.[0] && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
+      const fields = node.expression.text === "defineApi" ? { kind: "local" } : {};
       for (const property of node.arguments[0].properties) if (ts.isPropertyAssignment(property) && ["id", "kind", "version"].includes(property.name.getText(file))) {
         const type = checker.getTypeAtLocation(property.initializer);
         if (type.isStringLiteral()) fields[property.name.getText(file)] = type.value;
@@ -61,7 +61,7 @@ for (const file of program.getSourceFiles()) {
   visit(file);
 }
 const packageCatalog = new Map(catalog.map(plugin => [plugin.id === "storage" ? "platform-storage" : plugin.id === "apps" ? "plugin-market" : plugin.id === "protocol" ? "plugin-connect" : "plugin-" + plugin.id, plugin]));
-const bitfsFiles = /^packages\/plugin-msfile\/src\/(?:bitfs\/|bitfsManifest\.ts$|bitfsLane\.ts$|BitfsSettings\.tsx$|MsFile(?:DemandsPage|FundingPoolsTable|PurchasePanel|PurchasesPage)\.tsx$)/u;
+const bitfsFiles = /^packages\/plugin-msfile\/src\/(?:bitfs\/|bitfsLane\.ts$|MsFile(?:DemandsPage|FundingPoolsTable|PurchasePanel|PurchasesPage)\.tsx$)/u;
 // 显示名已统一为 Market/Connect，但 pluginId 仍保留 apps/protocol（A 方案硬切换，不迁移存储）。
 // 目录已随包名改为 plugin-market/plugin-connect，这里显式映射持久身份到新目录。
 // 两个产品目录沿用其领域包名。

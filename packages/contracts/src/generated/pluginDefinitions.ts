@@ -33,10 +33,60 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "kind": "local",
             "id": "page.ui.renderer",
             "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.page.shell",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.page.onboarding",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.home.overview",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.settings.appearance.page",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.settings.system-status.page",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.settings.bsv-chain",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.settings.plugins.page",
+            "version": "1"
           }
         ],
         "privateProvides": [],
         "dependencies": [
+          {
+            "capability": {
+              "kind": "local",
+              "id": "storage.appearance",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "首帧使用默认主题，Storage 就绪后恢复外观",
+            "optional": true,
+            "methods": [
+              "read",
+              "save",
+              "reset"
+            ]
+          },
           {
             "capability": {
               "kind": "local",
@@ -70,10 +120,26 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "布局语言"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "permissions": [],
-        "storages": []
+        "storages": [
+          {
+            "moduleId": "page",
+            "purposeId": "",
+            "authority": "built-in-module",
+            "model": "files",
+            "schemaVersion": 1
+          }
+        ]
       }
     ]
   },
@@ -99,6 +165,16 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "scan.ui",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.scan.home",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.scan.frame",
             "version": "1"
           }
         ],
@@ -137,7 +213,27 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "provides": [
           {
             "kind": "local",
+            "id": "storage.appearance",
+            "version": "1"
+          },
+          {
+            "kind": "local",
             "id": "storage.runtime-controller",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.storage.guard",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.storage.browse",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.storage.persistence",
             "version": "1"
           }
         ],
@@ -205,6 +301,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "为 /settings/storage 提供面包屑"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "permissions": [],
@@ -266,6 +370,46 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "vault.autolock-service",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.vault.wallet-guard",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.vault.lock-button",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.vault.screen-guard",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.vault.wallet-entry",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.vault.unlock",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.vault.create",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.vault.current-key",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.vault.auto-lock",
             "version": "1"
           }
         ],
@@ -342,6 +486,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "vault breadcrumbs"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "connect": {
@@ -423,6 +575,26 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "msfile.content",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.msfile.home.file",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.msfile.bucket.storage",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.msfile.settings",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.msfile.bucket-storage",
             "version": "1"
           }
         ],
@@ -518,6 +690,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "注册 MSFile 文件入口"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "connect": {
@@ -545,6 +725,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "runtime": "shared-worker",
         "scopeKind": "owner-session",
         "provides": [
+          {
+            "kind": "local",
+            "id": "msfile.bitfs-settings",
+            "version": "1"
+          },
           {
             "kind": "local",
             "id": "msfile.service",
@@ -614,6 +799,31 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "bitfs.management",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.bitfs.buy",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.bitfs.demands",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.bitfs.purchases",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.bitfs.purchase.detail",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.bitfs.settings",
             "version": "1"
           }
         ],
@@ -727,6 +937,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "登记交易和会话资源"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "connect": {
@@ -775,6 +993,39 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
+              "id": "p2pkh.bitfs-funding",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "按需使用当前钱包的资金计划、预签、派发和回执",
+            "optional": true,
+            "methods": [
+              "presign",
+              "releasePrepared",
+              "releasePreparedSubmission",
+              "planFunding",
+              "releaseFundingPlan",
+              "submitWalletExact",
+              "observeBusinessReceipt"
+            ]
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "msfile.bitfs-settings",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "读取买方偏好，按当前身份启动和观察卖方",
+            "methods": [
+              "getBuyerSettings",
+              "sellerReady",
+              "startSeller"
+            ]
+          },
+          {
+            "capability": {
+              "kind": "local",
               "id": "storage.file-clients",
               "version": "1"
             },
@@ -807,6 +1058,16 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "shared-worker",
             "reason": "文件需求发现与信令",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "chain-height.reader",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "读取当前钱包网络同步的区块高度",
             "optional": true
           },
           {
@@ -873,6 +1134,16 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "kind": "local",
             "id": "sat.coordinator-control",
             "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.sat-subscription.reconnect",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.sat-subscription.system-status",
+            "version": "1"
           }
         ],
         "privateProvides": [],
@@ -921,6 +1192,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "注册 SatSubscription 广播网关"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "connect": {
@@ -940,6 +1219,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "sat-subscription.service",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "sat-subscription.connect-channel",
             "version": "1"
           }
         ],
@@ -989,6 +1273,41 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "protocol.ai-tools",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.connect.launcher",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.connect.detail",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.connect.home",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.connect.application-display",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.connect.domain-services",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.connect.mask-status",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.connect.application-controls",
             "version": "1"
           }
         ],
@@ -1066,6 +1385,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "sourceRuntime": "window-main",
             "reason": "可选 MSFile 方法",
             "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "connect": {
@@ -1142,6 +1469,16 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
+              "id": "chain-height.reader",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "订阅当前 WOC 实例的同步高度并响应链高度查询",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
               "id": "woc.service",
               "version": "1"
             },
@@ -1178,6 +1515,22 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "sourceRuntime": "shared-worker",
             "reason": "文件导入与已存文件读取",
             "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "sat-subscription.connect-channel",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "解锁后使用 Connect 会话收发公开频道消息",
+            "optional": true,
+            "methods": [
+              "publish",
+              "subscriptionSet",
+              "release",
+              "subscribe"
+            ]
           },
           {
             "capability": {
@@ -1240,6 +1593,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "background.coordinator-control",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.background.smart-scheduling",
             "version": "1"
           }
         ],
@@ -1336,6 +1694,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "注册智能调度设置路由"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "permissions": [],
@@ -1375,6 +1741,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "chain-height.reader",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.woc.settings",
             "version": "1"
           }
         ],
@@ -1440,6 +1811,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "注册链高度资源（跨标签同步）"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "permissions": [],
@@ -1450,6 +1829,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "runtime": "shared-worker",
         "scopeKind": "owner-session",
         "provides": [
+          {
+            "kind": "local",
+            "id": "chain-height.reader",
+            "version": "1"
+          },
           {
             "kind": "local",
             "id": "woc.service",
@@ -1525,6 +1909,56 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "p2pkh.coordinator-control",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "event.p2pkh.address.derived",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "event.p2pkh.rehydrate.error",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "event.p2pkh.balance.changed",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.p2pkh.transaction",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.p2pkh.identity",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.p2pkh.settings",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.p2pkh.balance",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.p2pkh.transactions",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.p2pkh.local-transactions",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.transfer.page",
             "version": "1"
           }
         ],
@@ -1665,6 +2099,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "订阅 key lifecycle events"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "webloom.resource.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main"
           }
         ],
         "connect": {
@@ -1697,6 +2139,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "p2pkh.worker-transfer",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "p2pkh.bitfs-funding",
             "version": "1"
           }
         ],
@@ -1769,7 +2216,13 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "id": "apps.window",
         "runtime": "window-main",
         "scopeKind": "root",
-        "provides": [],
+        "provides": [
+          {
+            "kind": "local",
+            "id": "view.market.settings",
+            "version": "1"
+          }
+        ],
         "privateProvides": [],
         "dependencies": [
           {
@@ -1824,6 +2277,15 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
+              "id": "vault.wallet-state",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "按当前解锁身份读取市场目录缺省值"
+          },
+          {
+            "capability": {
+              "kind": "local",
               "id": "storage.file-clients",
               "version": "1"
             },
@@ -1862,7 +2324,33 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "id": "ai.window",
         "runtime": "window-main",
         "scopeKind": "owner-session",
-        "provides": [],
+        "provides": [
+          {
+            "kind": "local",
+            "id": "view.ai-session-actions",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.ai-session-list",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.ai-conversations",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.ai.settings",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.ai.onboarding",
+            "version": "1"
+          }
+        ],
         "privateProvides": [],
         "dependencies": [
           {

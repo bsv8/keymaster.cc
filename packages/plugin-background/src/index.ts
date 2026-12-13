@@ -1,3 +1,2 @@
 // packages/plugin-background/src/index.ts
-export { backgroundPlugin, backgroundSetup } from "./manifest.js";
 export { createBackgroundBundle } from "./backgroundService.js";

@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@11.5.1",
   "config": {
-    "webloomFrameworkReleaseVersion": "0.6.3"
+    "webloomFrameworkReleaseVersion": "0.7.1"
   },
   "workspaces": [
     "packages/*",
@@ -28,8 +28,8 @@
     "lint:webloom-release": "node scripts/check-webloom-release-boundary.mjs",
     "verify:webloom-registry": "node scripts/check-webloom-registry-consumer.mjs",
     "lint:react-boundaries": "node scripts/check-react-resource-boundaries.mjs",
-    "generate:plugin-catalog": "node scripts/materialize-plugin-catalog.mjs --write && node scripts/generate-plugin-function-dependencies.mjs",
-    "check:plugin-catalog": "node scripts/materialize-plugin-catalog.mjs && node scripts/generate-plugin-function-dependencies.mjs --check",
+    "generate:plugin-catalog": "webloom generate && node scripts/materialize-plugin-catalog.mjs --write && node scripts/generate-plugin-function-dependencies.mjs",
+    "check:plugin-catalog": "webloom check && node scripts/materialize-plugin-catalog.mjs && node scripts/generate-plugin-function-dependencies.mjs --check",
     "generate:plugin-dependencies": "node scripts/generate-plugin-function-dependencies.mjs",
     "check:plugin-dependencies": "node scripts/generate-plugin-function-dependencies.mjs --check",
     "check:types": "pnpm check:plugin-catalog && pnpm typecheck && pnpm check:contracts && pnpm lint:worker-boundaries",
@@ -79,7 +79,7 @@
     "buffer": "^6.0.3",
     "keyhold": "2.1.0",
     "sat-subscription-protocol": "0.4.1",
-    "webloom-framework": "0.6.3",
+    "webloom-framework": "0.7.1",
     "@keymaster/plugin-page": "*",
     "@keymaster/plugin-scan": "workspace:*"
   },

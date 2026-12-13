@@ -1,3 +1,4 @@
+import { createConnectChannelRuntime } from "./internal/connectChannel.js";
 import { defineWorkerRequestRoute } from "@keymaster/contracts";
 import { type CoordinatorClientRequest, type CoordinatorResponse, type ChannelSubscriptionStatus, type ChannelPrivateMessageEvent, type ChannelMessageReceivedEventData, type ChannelPublishResult } from "@keymaster/contracts";
 import { inboxChannel, parsePublicKey } from "bsv8-channel-protocol";
@@ -462,6 +463,23 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     },
   });
   return {
+    connect: createConnectChannelRuntime({
+      sessionEpoch: () => ports.session().sessionEpoch,
+      subscribePublic(listener) {
+        channelPublicSubscribers.add(listener);
+        return () => { channelPublicSubscribers.delete(listener); };
+      },
+      async channelOperation(operation) {
+        const clientId = "protocol.worker";
+        const response = await executeChannelRequest({
+          kind: "channel.operation", clientId, requestId: crypto.randomUUID(),
+          expectedSessionEpoch: ports.session().sessionEpoch, operation,
+        }, clientId);
+        return response.ack.status === "ok"
+          ? { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch }
+          : response.ack;
+      },
+    }),
     release, route, channelRequests, channelRequestKey,
     get channelSubscriptionMux() { return channelSubscriptionMux; }, set channelSubscriptionMux(value: typeof channelSubscriptionMux) { channelSubscriptionMux = value; },
     get channelMuxOwnerPublicKeyHex() { return channelMuxOwnerPublicKeyHex; }, set channelMuxOwnerPublicKeyHex(value: typeof channelMuxOwnerPublicKeyHex) { channelMuxOwnerPublicKeyHex = value; },

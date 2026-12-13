@@ -53,7 +53,7 @@ export interface WorkerBackgroundPorts {
   queueSnapshot(): WocQueueSnapshot | undefined;
   activate(taskId: string): string | undefined;
   runAudited(taskId: string, signal: AbortSignal, run: (signal: AbortSignal) => Promise<void>): Promise<void>;
-  persistSettings(settings: CoordinatorBackgroundSyncSettings): Promise<void>;
+  persistSettings(settings: CoordinatorBackgroundSyncSettings, reset?: boolean): Promise<void>;
   commitSettings(settings: CoordinatorBackgroundSyncSettings): void;
 }
 /** Background owns scheduling and task completion; the authority owns physical I/O leases. */
@@ -387,13 +387,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     const nextSettings = normalizeBackgroundSyncSettings(request.settings);
     await deps.persistSettings(nextSettings);
     deps.commitSettings(nextSettings);
-    const network = deps.network();
-    for (const runtime of taskRuntimes.values()) {
-      if (runtime.syncPolicy !== "managed") continue;
-      runtime.intervalMs = nextSettings.taskIntervals[runtime.id] ?? backgroundSyncDefaultIntervalMs(network, runtime.id);
-      scheduleRuntime(runtime);
-    }
-
+    applyIntervals(nextSettings.taskIntervals);
     deps.publish({
       type: "background.snapshot.changed",
       sessionEpoch: deps.state().sessionEpoch,
@@ -575,8 +569,33 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
       if (runtime && deps.state().vaultStatus === "unlocked" && deps.state().activePublicKeyHex) void executeTask(runtime.id, reason);
     }
   }
-  const route = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "background.run-now" | "background.trigger" | "background.cancel" | "background.cancel-by-key" | "background.settings.update" }>>({
-    kinds: ["background.run-now", "background.trigger", "background.cancel", "background.cancel-by-key", "background.settings.update"],
+  function applyIntervals(intervals: Record<string, number>) {
+    const network = deps.network();
+    for (const runtime of taskRuntimes.values()) {
+      if (runtime.syncPolicy !== "managed") continue;
+      runtime.intervalMs = intervals[runtime.id] ?? backgroundSyncDefaultIntervalMs(network, runtime.id);
+      scheduleRuntime(runtime);
+    }
+  }
+
+  async function resetSettings(requestId: string, taskId?: string): Promise<CoordinatorResponse> {
+    const intervals: Record<string, number> = taskId === undefined ? {} : { ...deps.state().scheduleSettings.taskIntervals };
+    if (taskId !== undefined) {
+      if (!(BACKGROUND_MANAGED_SYNC_TASK_IDS as readonly string[]).includes(taskId)) {
+        return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: { status: "validation-error", message: `Unknown sync task ${taskId}` } };
+      }
+      delete intervals[taskId];
+    }
+    const settings = { taskIntervals: intervals };
+    await deps.persistSettings(settings, true);
+    deps.commitSettings(settings);
+    applyIntervals(intervals);
+    deps.publish({ type: "background.snapshot.changed", sessionEpoch: deps.state().sessionEpoch, snapshots: getTaskSnapshots() });
+    return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: { status: "accepted" } };
+  }
+
+  const route = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "background.run-now" | "background.trigger" | "background.cancel" | "background.cancel-by-key" | "background.settings.update" | "background.settings.reset" }>>({
+    kinds: ["background.run-now", "background.trigger", "background.cancel", "background.cancel-by-key", "background.settings.update", "background.settings.reset"],
     policy: () => ({ scheduling: "serial", validateEpoch: true }),
     async execute(request, call) {
       switch (request.kind) {
@@ -584,9 +603,10 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
         case "background.trigger": return handleBackgroundTrigger(call.requestId, request);
         case "background.cancel": return handleBackgroundCancel(call.requestId, request);
         case "background.cancel-by-key": return handleBackgroundCancelByKey(call.requestId, request);
+        case "background.settings.reset": return resetSettings(call.requestId, request.taskId);
         case "background.settings.update": return handleBackgroundSettingsUpdate(call.requestId, request);
       }
     },
   });
-  return { block, resume, restartTasks, snapshots: getTaskSnapshots, completions: () => [...taskRuntimes.values()].flatMap(runtime => runtime.completion ? [runtime.completion] : []), route, taskRuntimes, register, managedIntervalFor, cancelSmartSyncIdleTimer, isWocQueueIdle, canArmSmartSync, armSmartSyncIdleTimer, onWocQueueChanged, armSmartSyncIfIdle, triggerSmartSync, triggerImmediateSync, scheduleRuntime, assertTaskFresh, resolveKeyScope, handleBackgroundRunNow, handleBackgroundTrigger, handleBackgroundCancelByKey, cancelTaskRuntimesByKey, handleBackgroundCancel, handleBackgroundSettingsUpdate, executeTask, resetDebounce: () => { smartSyncDebounceMs = WOC_IDLE_SYNC_DEBOUNCE_MS; }, setDebounce: (ms: number) => { smartSyncDebounceMs = Math.max(0, Math.floor(ms)); }, smartState: () => ({ pending: smartSyncIdleTimer !== undefined, debounceMs: smartSyncDebounceMs }) };
+  return { applyIntervals, block, resume, restartTasks, snapshots: getTaskSnapshots, completions: () => [...taskRuntimes.values()].flatMap(runtime => runtime.completion ? [runtime.completion] : []), route, taskRuntimes, register, managedIntervalFor, cancelSmartSyncIdleTimer, isWocQueueIdle, canArmSmartSync, armSmartSyncIdleTimer, onWocQueueChanged, armSmartSyncIfIdle, triggerSmartSync, triggerImmediateSync, scheduleRuntime, assertTaskFresh, resolveKeyScope, handleBackgroundRunNow, handleBackgroundTrigger, handleBackgroundCancelByKey, cancelTaskRuntimesByKey, handleBackgroundCancel, handleBackgroundSettingsUpdate, executeTask, resetDebounce: () => { smartSyncDebounceMs = WOC_IDLE_SYNC_DEBOUNCE_MS; }, setDebounce: (ms: number) => { smartSyncDebounceMs = Math.max(0, Math.floor(ms)); }, smartState: () => ({ pending: smartSyncIdleTimer !== undefined, debounceMs: smartSyncDebounceMs }) };
 }

@@ -7,16 +7,16 @@
     ".": "./src/index.ts",
     "./coordinator": "./src/coordinator.ts",
     "./styles.css": "./src/styles.css",
-    "./assembly": "./src/connectWorkerContract.ts",
-    "./worker": "./src/worker.ts"
+    "./assembly": "./src/connectWorkerContract.ts"
   },
   "types": "./src/index.ts",
   "dependencies": {
     "keymaster-connect": "0.6.0",
     "@bsv/sdk": "^1.6.12",
+    "@keymaster/plugin-sat-subscription": "workspace:*",
     "@keymaster/contracts": "*",
     "@keymaster/runtime": "*",
-    "webloom-framework": "0.6.3",
+    "webloom-framework": "0.7.1",
     "@keymaster/ui": "*",
     "lucide-react": "^0.468.0",
     "@noble/curves": "^2.2.0",

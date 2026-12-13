@@ -171,6 +171,51 @@ function inspectImport(file, node, specifier, resolved) {
   }
 }
 
+// 可信输入只允许引用已有端口。工厂调用、返回值和装配顺序由生成文件控制。
+function checkAssembly(file, source) {
+  const worker = source.statements.find(statement => ts.isImportDeclaration(statement)
+    && statement.moduleSpecifier.text === "../../generated/worker.js");
+  const imports = worker?.importClause?.namedBindings;
+  const factory = imports && ts.isNamedImports(imports)
+    && imports.elements.find(item => (item.propertyName ?? item.name).text === "createPlugins")?.name.text;
+  function reference(node) {
+    return ts.isIdentifier(node)
+      || (ts.isPropertyAccessExpression(node) && reference(node.expression))
+      || (ts.isElementAccessExpression(node) && ts.isNumericLiteral(node.argumentExpression) && reference(node.expression));
+  }
+  function checkInputs(node) {
+    if (!node || !ts.isObjectLiteralExpression(node)) {
+      recordViolation(file, node ?? source, "Worker assembly requires a literal map of host ports");
+      return;
+    }
+    for (const port of node.properties) {
+      if (ts.isShorthandPropertyAssignment(port) && !port.objectAssignmentInitializer) continue;
+      if (ts.isPropertyAssignment(port) && !ts.isComputedPropertyName(port.name)) {
+        if (ts.isObjectLiteralExpression(port.initializer)) { checkInputs(port.initializer); continue; }
+        if (reference(port.initializer)) continue;
+      }
+      recordViolation(file, port, "Worker factory inputs may only reference ports. Put callbacks in the owning plugin");
+    }
+  }
+  let calls = 0;
+  function inspect(node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      if (node.expression.text === factory) {
+        calls++;
+        if (node.arguments.length !== 1) recordViolation(file, node, "Expected one generated Worker input map");
+        checkInputs(node.arguments[0]);
+      }
+      if (node.expression.text === "assemblePlugin" || (node.expression.text === "definePlugin"
+        && !(ts.isVariableDeclaration(node.parent) && node.parent.name.getText() === "coordinatorTransportPlugin"))) {
+        recordViolation(file, node, "Business units must be registered by generated/worker.ts");
+      }
+    }
+    ts.forEachChild(node, inspect);
+  }
+  inspect(source);
+  if (calls !== 1) recordViolation(file, source, "Expected exactly one call to generated Worker factories");
+}
+
 function walk(file) {
   if (!file || visited.has(file)) return;
   visited.add(file);
@@ -181,6 +226,7 @@ function walk(file) {
   }
   const sourceText = readFileSync(file, "utf8");
   const sourceFile = ts.createSourceFile(file, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  if (file === resolve(root, "src/assembly/coordinatorWorker.ts")) checkAssembly(file, sourceFile);
   if (file === entry) for (const statement of sourceFile.statements) {
     if (ts.isFunctionDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) recordViolation(file, statement, "Worker entry must contain only environment/Host assembly, not implementation declarations");
   }

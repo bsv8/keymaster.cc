@@ -1,0 +1,2396 @@
+[
+  {
+    "id": "page",
+    "unitId": "page.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "breadcrumb.registry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "business.registry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "notice.registry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "page.ui.registry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "page.ui.renderer",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "methods": [
+          "read",
+          "save",
+          "reset"
+        ],
+        "sourceRuntime": "window-main",
+        "optional": true,
+        "reason": "首帧使用默认主题，Storage 就绪后恢复外观",
+        "capability": {
+          "kind": "local",
+          "id": "storage.appearance",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "Page 内部插件依赖图与实例恢复",
+        "capability": {
+          "kind": "local",
+          "id": "runtime.diagnostics",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "布局语言",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "page.home",
+        "description": "首页布局修订号"
+      },
+      {
+        "id": "page.navigation",
+        "description": "导航业务域"
+      },
+      {
+        "id": "page.breadcrumbs",
+        "description": "当前路径面包屑"
+      },
+      {
+        "id": "page.notices",
+        "description": "页面通知"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "page.shell",
+        "description": "frame unlocked-shell",
+        "kind": "frame",
+        "slot": "unlocked-shell"
+      },
+      {
+        "id": "page.onboarding",
+        "description": "frame onboarding",
+        "kind": "frame",
+        "slot": "onboarding"
+      },
+      {
+        "id": "home.overview",
+        "description": "page /",
+        "kind": "page",
+        "path": "/"
+      },
+      {
+        "id": "settings.appearance.page",
+        "description": "page /settings/appearance",
+        "kind": "page",
+        "path": "/settings/appearance",
+        "settingsPlacement": "embedded"
+      },
+      {
+        "id": "settings.system-status.page",
+        "description": "page /settings/system-status",
+        "kind": "page",
+        "path": "/settings/system-status",
+        "settingsPlacement": "embedded"
+      },
+      {
+        "id": "settings.bsv-chain",
+        "description": "page /settings/bsv-chain",
+        "kind": "page",
+        "path": "/settings/bsv-chain",
+        "settingsPlacement": "embedded"
+      },
+      {
+        "id": "settings.plugins.page",
+        "description": "page /settings/plugins",
+        "kind": "page",
+        "path": "/settings/plugins"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "scan",
+    "unitId": "scan.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "uri.action.registry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "uri.action.resolver",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "scan.ui",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [
+      {
+        "id": "scan.home",
+        "description": "home main",
+        "kind": "home",
+        "slot": "main"
+      },
+      {
+        "id": "scan.frame",
+        "description": "frame uri-action",
+        "kind": "frame",
+        "slot": "uri-action"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "storage",
+    "unitId": "storage.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "storage.appearance",
+        "version": "1",
+        "methods": {
+          "read": {
+            "allow": [
+              "page"
+            ]
+          },
+          "save": {
+            "allow": [
+              "page"
+            ]
+          },
+          "reset": {
+            "allow": [
+              "page"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "local",
+        "id": "storage.runtime-controller",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明本插件的受限 Coordinator 连接",
+        "capability": {
+          "kind": "local",
+          "id": "storage.coordinator-client-binding",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "迁移恢复守卫渲染受限钱包恢复入口",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.renderer",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "为 /settings/storage 提供面包屑",
+        "capability": {
+          "kind": "local",
+          "id": "breadcrumb.registry",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "storage.status",
+        "description": "存储运行状态和用量"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "storage.guard",
+        "description": "frame storage-guard",
+        "kind": "frame",
+        "slot": "storage-guard"
+      },
+      {
+        "id": "storage.browse",
+        "description": "page /settings/storage",
+        "kind": "page",
+        "path": "/settings/storage"
+      },
+      {
+        "id": "storage.persistence",
+        "description": "header above-header",
+        "kind": "header",
+        "slot": "above-header"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "storage",
+    "unitId": "storage.coordinator-worker",
+    "provides": [
+      {
+        "kind": "rpc",
+        "id": "coordinator.owner-storage",
+        "version": "1.0.0"
+      },
+      {
+        "kind": "local",
+        "id": "storage.file-clients",
+        "version": "1"
+      }
+    ],
+    "dependencies": [],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "vault",
+    "unitId": "vault.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "vault.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "vault.wallet-state",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "vault.local-secret",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "vault.autolock-service",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明本插件的受限 Coordinator 连接",
+        "capability": {
+          "kind": "local",
+          "id": "vault.coordinator-client-binding",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "Page onboarding 布局",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.renderer",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "vault key resource",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "vault routes",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "Vault 私有 UI 资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "Vault UI 文案",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "vault settings navigation",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "vault breadcrumbs",
+        "capability": {
+          "kind": "local",
+          "id": "breadcrumb.registry",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "vault.autoLockSettings",
+        "description": "自动锁定设置"
+      },
+      {
+        "id": "vault.key-state",
+        "description": "钱包密钥状态"
+      },
+      {
+        "id": "vault.wallet-guard",
+        "description": "钱包恢复和诊断状态"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "vault.wallet-guard",
+        "description": "frame wallet-guard",
+        "kind": "frame",
+        "slot": "wallet-guard"
+      },
+      {
+        "id": "vault.lock-button",
+        "description": "header topbar",
+        "kind": "header",
+        "slot": "topbar"
+      },
+      {
+        "id": "vault.screen-guard",
+        "description": "frame screen-guard",
+        "kind": "frame",
+        "slot": "screen-guard"
+      },
+      {
+        "id": "vault.wallet-entry",
+        "description": "frame wallet-entry",
+        "kind": "frame",
+        "slot": "wallet-entry"
+      },
+      {
+        "id": "vault.unlock",
+        "description": "page /vault/unlock",
+        "kind": "page",
+        "path": "/vault/unlock"
+      },
+      {
+        "id": "vault.create",
+        "description": "page /vault/create",
+        "kind": "page",
+        "path": "/vault/create"
+      },
+      {
+        "id": "vault.current-key",
+        "description": "page /settings/current-key",
+        "kind": "page",
+        "path": "/settings/current-key"
+      },
+      {
+        "id": "vault.auto-lock",
+        "description": "page /settings/auto-lock",
+        "kind": "page",
+        "path": "/settings/auto-lock"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "vault",
+    "unitId": "vault.coordinator-worker",
+    "provides": [
+      {
+        "kind": "rpc",
+        "id": "coordinator.crypto",
+        "version": "1.0.0"
+      },
+      {
+        "kind": "local",
+        "id": "vault.wallet-state",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "vault.worker-crypto",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "vault.worker-wallet-control",
+        "version": "1"
+      }
+    ],
+    "dependencies": [],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "msfile",
+    "unitId": "msfile.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "msfile.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "msfile.coordinator-control",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "msfile.bucket.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "msfile.content",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明存储客户端及用途授权",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明本插件的受限 Coordinator 连接",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.coordinator-client-binding",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册本地文件设置页面包屑",
+        "capability": {
+          "kind": "local",
+          "id": "breadcrumb.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册首页文件获取投影和本地文件设置入口",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "active key 变化时取消首页文件任务",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "UI 读取所属实例资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册 MSFile resources",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "注册 MSFile Seed URI 内部文件 UI",
+        "capability": {
+          "kind": "local",
+          "id": "uri.action.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册 MSFile 文件入口",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "msfile.ui.vault-status",
+        "description": "钱包状态"
+      },
+      {
+        "id": "msfile.media.session",
+        "description": "媒体播放会话"
+      },
+      {
+        "id": "msfile.status",
+        "description": "文件服务状态和设置"
+      },
+      {
+        "id": "msfile.home.lifecycle",
+        "description": "钱包生命周期"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "msfile.home.file",
+        "description": "page /msfile/files",
+        "kind": "page",
+        "path": "/msfile/files"
+      },
+      {
+        "id": "msfile.bucket.storage",
+        "description": "page /msfile/storage",
+        "kind": "page",
+        "path": "/msfile/storage"
+      },
+      {
+        "id": "msfile.settings",
+        "description": "page /settings/msfile",
+        "kind": "page",
+        "path": "/settings/msfile"
+      },
+      {
+        "id": "msfile.bucket-storage",
+        "description": "home main",
+        "kind": "home",
+        "slot": "main"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "msfile",
+    "unitId": "msfile.coordinator-worker",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "msfile.bitfs-settings",
+        "version": "1",
+        "methods": {
+          "getBuyerSettings": {
+            "allow": [
+              "bitfs"
+            ]
+          },
+          "sellerReady": {
+            "allow": [
+              "bitfs"
+            ]
+          },
+          "startSeller": {
+            "allow": [
+              "bitfs"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "local",
+        "id": "msfile.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "msfile.connect-files",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "文件设置、协议证据与 App 管理设置的受限句柄",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "文件服务所属钱包身份",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "bitfs",
+    "unitId": "bitfs.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "bitfs.window-service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "bitfs.management",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "window-main",
+        "reason": "买方与 Worker 通信",
+        "capability": {
+          "kind": "local",
+          "id": "bitfs.coordinator-client-binding",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "采购暂存和协议证据",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "读取本地文件及提交验收内容",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.content",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "预览已入库内容",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.service",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "采购出资",
+        "capability": {
+          "kind": "local",
+          "id": "p2pkh.protocol-spend",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "交易页面翻译",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "跟踪钱包作用域",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "设置页导航",
+        "capability": {
+          "kind": "local",
+          "id": "breadcrumb.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "交易入口",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "交易页面",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "交易页面读取本实例资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "登记交易和会话资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "bitfs.ui.vault-status",
+        "description": "钱包状态"
+      },
+      {
+        "id": "bitfs.media.session",
+        "description": "媒体播放会话"
+      },
+      {
+        "id": "bitfs.status",
+        "description": "文件服务状态和设置"
+      },
+      {
+        "id": "bitfs.lifecycle",
+        "description": "钱包生命周期"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "bitfs.buy",
+        "description": "page /bitfs/buy",
+        "kind": "page",
+        "path": "/bitfs/buy"
+      },
+      {
+        "id": "bitfs.demands",
+        "description": "page /bitfs/demands",
+        "kind": "page",
+        "path": "/bitfs/demands"
+      },
+      {
+        "id": "bitfs.purchases",
+        "description": "page /bitfs/purchases",
+        "kind": "page",
+        "path": "/bitfs/purchases"
+      },
+      {
+        "id": "bitfs.purchase.detail",
+        "description": "page /bitfs/purchases/:sessionId",
+        "kind": "page",
+        "path": "/bitfs/purchases/:sessionId"
+      },
+      {
+        "id": "bitfs.settings",
+        "description": "page /settings/bitfs",
+        "kind": "page",
+        "path": "/settings/bitfs"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "bitfs",
+    "unitId": "bitfs.coordinator-worker",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "bitfs.connect-service",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "methods": [
+          "presign",
+          "releasePrepared",
+          "releasePreparedSubmission",
+          "planFunding",
+          "releaseFundingPlan",
+          "submitWalletExact",
+          "observeBusinessReceipt"
+        ],
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "按需使用当前钱包的资金计划、预签、派发和回执",
+        "capability": {
+          "kind": "local",
+          "id": "p2pkh.bitfs-funding",
+          "version": "1"
+        }
+      },
+      {
+        "methods": [
+          "getBuyerSettings",
+          "sellerReady",
+          "startSeller"
+        ],
+        "sourceRuntime": "shared-worker",
+        "reason": "读取买方偏好，按当前身份启动和观察卖方",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.bitfs-settings",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "交易暂存与协议证据",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "交易身份",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "观察正式文件入库",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.connect-files",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "文件需求发现与信令",
+        "capability": {
+          "kind": "local",
+          "id": "sat-subscription.service",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "读取当前钱包网络同步的区块高度",
+        "capability": {
+          "kind": "local",
+          "id": "chain-height.reader",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "查询链上交易",
+        "capability": {
+          "kind": "local",
+          "id": "woc.service",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "派发已签名交易",
+        "capability": {
+          "kind": "local",
+          "id": "woc.worker-broadcast",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "sat-subscription",
+    "unitId": "sat-subscription.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "sat-subscription.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "channel.runtime",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "sat.coordinator-control",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明本插件的受限 Coordinator 连接",
+        "capability": {
+          "kind": "local",
+          "id": "sat-subscription.coordinator-client-binding",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "UI 仅消费本实例的网关资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "广播网关业务读取统一经过 Resource Store",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册 SatSubscription 广播网关",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "sat-subscription.settings",
+        "description": "订阅设置"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "sat-subscription.reconnect",
+        "description": "header topbar",
+        "kind": "header",
+        "slot": "topbar"
+      },
+      {
+        "id": "sat-subscription.system-status",
+        "description": "settings-block /settings/system-status",
+        "kind": "settings-block",
+        "path": "/settings/system-status"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "sat-subscription",
+    "unitId": "sat-subscription.coordinator-worker",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "sat-subscription.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "sat-subscription.connect-channel",
+        "version": "1",
+        "methods": {
+          "publish": {
+            "allow": [
+              "protocol"
+            ]
+          },
+          "subscriptionSet": {
+            "allow": [
+              "protocol"
+            ]
+          },
+          "release": {
+            "allow": [
+              "protocol"
+            ]
+          },
+          "subscribe": {
+            "allow": [
+              "protocol"
+            ]
+          }
+        }
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "供应商状态的受限文件客户端",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "供应商会话所属身份",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "protocol",
+    "unitId": "protocol.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "protocol.ai-tools",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "reason": "注册 Connect 与应用连接中心",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "钱包内的跨源应用工作区",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.renderer",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "应用连接管理入口",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "Connect 自有资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "连接需要 owner key 状态",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册 connect 资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "可选 MSFile 方法",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.service",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "connect.applications",
+        "description": "应用连接列表"
+      },
+      {
+        "id": "connect.msfile-approvals",
+        "description": "文件审批列表"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "connect.launcher",
+        "description": "page /apps",
+        "kind": "page",
+        "path": "/apps"
+      },
+      {
+        "id": "connect.detail",
+        "description": "page /app/:appId",
+        "kind": "page",
+        "path": "/app/:appId"
+      },
+      {
+        "id": "connect.home",
+        "description": "home main",
+        "kind": "home",
+        "slot": "main"
+      },
+      {
+        "id": "connect.application-display",
+        "description": "page /settings/application-display",
+        "kind": "page",
+        "path": "/settings/application-display"
+      },
+      {
+        "id": "connect.domain-services",
+        "description": "page /settings/domain",
+        "kind": "page",
+        "path": "/settings/domain"
+      },
+      {
+        "id": "connect.mask-status",
+        "description": "frame screen-mask-status",
+        "kind": "frame",
+        "slot": "screen-mask-status"
+      },
+      {
+        "id": "connect.application-controls",
+        "description": "header topbar",
+        "kind": "header",
+        "slot": "topbar"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "protocol",
+    "unitId": "protocol.coordinator-worker",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "connect.app-source-batch",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "Connect 唯一业务仓储",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "Worker 钱包身份与运行世代",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "通过已绑定的 Worker 转账能力执行付款",
+        "capability": {
+          "kind": "local",
+          "id": "p2pkh.worker-transfer",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "Vault 独占的受控密码学句柄",
+        "capability": {
+          "kind": "local",
+          "id": "vault.worker-crypto",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "订阅当前 WOC 实例的同步高度并响应链高度查询",
+        "capability": {
+          "kind": "local",
+          "id": "chain-height.reader",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "Connect chain queries",
+        "capability": {
+          "kind": "local",
+          "id": "woc.service",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "Connect chain broadcasts",
+        "capability": {
+          "kind": "local",
+          "id": "woc.worker-broadcast",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "MSFile 来源读取",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.service",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "文件导入与已存文件读取",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.connect-files",
+          "version": "1"
+        }
+      },
+      {
+        "methods": [
+          "publish",
+          "subscriptionSet",
+          "release",
+          "subscribe"
+        ],
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "解锁后使用 Connect 会话收发公开频道消息",
+        "capability": {
+          "kind": "local",
+          "id": "sat-subscription.connect-channel",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "文件采购和 StreamSeed 交易",
+        "capability": {
+          "kind": "local",
+          "id": "bitfs.connect-service",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "background",
+    "unitId": "background.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "background.registry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "background.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "background.coordinator-control",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明本插件的受限 Coordinator 连接",
+        "capability": {
+          "kind": "local",
+          "id": "background.coordinator-client-binding",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "按当前钱包网络查询同步间隔缺省值",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "读取本实例资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "只读公共费率投影",
+        "capability": {
+          "kind": "local",
+          "id": "chain-fee.reader",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "只读链高度投影",
+        "capability": {
+          "kind": "local",
+          "id": "chain-height.reader",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "注册智能调度设置入口",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "注册智能调度设置面包屑",
+        "capability": {
+          "kind": "local",
+          "id": "breadcrumb.registry",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "注册智能调度设置路由",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "background.scheduleSettings",
+        "description": "后台同步设置"
+      },
+      {
+        "id": "background.taskSnapshots",
+        "description": "后台任务快照"
+      },
+      {
+        "id": "background.chain-fees",
+        "description": "链费率"
+      },
+      {
+        "id": "background.chain-height",
+        "description": "当前区块高度"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "background.smart-scheduling",
+        "description": "page /settings/smart-scheduling",
+        "kind": "page",
+        "path": "/settings/smart-scheduling"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "woc",
+    "unitId": "woc.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "chain-fee.reader",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "chain-fee.policy-writer",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "woc.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "woc.coordinator-control",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "chain-height.reader",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "reason": "链查询绑定当前钱包权威身份和运行代际",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明本插件的受限 Coordinator 连接",
+        "capability": {
+          "kind": "local",
+          "id": "woc.coordinator-client-binding",
+          "version": "1"
+        }
+      },
+      {
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "注册 WOC actor handlers（target=woc）",
+        "capability": {
+          "kind": "local",
+          "id": "runtime.messageBus",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "注册链高度资源（跨标签同步）",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "chain.height",
+        "description": "当前区块高度"
+      },
+      {
+        "id": "woc.ui.config",
+        "description": "查询服务配置"
+      },
+      {
+        "id": "woc.ui.queue",
+        "description": "请求队列"
+      }
+    ],
+    "events": [],
+    "views": [
+      {
+        "id": "woc.settings",
+        "description": "settings-block /settings/bsv-chain",
+        "kind": "settings-block",
+        "path": "/settings/bsv-chain"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "woc",
+    "unitId": "woc.coordinator-worker",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "chain-height.reader",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "woc.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "woc.worker-broadcast",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "链高度任务绑定当前钱包网络身份",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "p2pkh",
+    "unitId": "p2pkh.window",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "protected-outpoint.registry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "p2pkh.service",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "balance.broadcast",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "p2pkh.address-codec",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "p2pkh.protocol-spend",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "p2pkh.submission-observer",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "tx.broadcast",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "p2pkh.coordinator-control",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明存储客户端及用途授权",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "声明本插件的受限 Coordinator 连接",
+        "capability": {
+          "kind": "local",
+          "id": "p2pkh.coordinator-client-binding",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "window-main",
+        "reason": "本单元的 setup 或 UI 使用",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "注册收款 URI 内部转账入口",
+        "capability": {
+          "kind": "local",
+          "id": "uri.action.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "需要 vault 提供私钥与 key 管理",
+        "capability": {
+          "kind": "local",
+          "id": "vault.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "active key 与 key-scoped storage",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "读取历史与详情；广播只能走中心服务",
+        "capability": {
+          "kind": "local",
+          "id": "woc.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "接入资产业务导航",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册 P2PKH 面包屑",
+        "capability": {
+          "kind": "local",
+          "id": "breadcrumb.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "贡献本实例内部设置 UI",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "UI 读取所属实例资源",
+        "capability": {
+          "kind": "local",
+          "id": "resource.owned-access",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册 P2PKH resources",
+        "capability": {
+          "kind": "local",
+          "id": "resource.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "消费全局有效手续费率",
+        "capability": {
+          "kind": "local",
+          "id": "chain-fee.reader",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "设置页更新当前钱包网络的手续费策略",
+        "capability": {
+          "kind": "local",
+          "id": "chain-fee.policy-writer",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "订阅 key lifecycle events",
+        "capability": {
+          "kind": "local",
+          "id": "runtime.messageBus",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [
+      {
+        "id": "p2pkh.balance",
+        "description": "全局余额"
+      },
+      {
+        "id": "p2pkh.chain-fee",
+        "description": "链费率"
+      },
+      {
+        "id": "p2pkh.readiness",
+        "description": "钱包就绪状态"
+      },
+      {
+        "id": "p2pkh.sync-status",
+        "description": "同步状态"
+      },
+      {
+        "id": "p2pkh.wallet",
+        "description": "钱包资产和交易"
+      },
+      {
+        "id": "p2pkh.transactions",
+        "description": "钱包交易记录"
+      },
+      {
+        "id": "p2pkh.funds",
+        "description": "可用资金"
+      },
+      {
+        "id": "p2pkh.wallet-context",
+        "description": "当前钱包身份和地址"
+      },
+      {
+        "id": "p2pkh.identity-key",
+        "description": "钱包生命周期"
+      }
+    ],
+    "events": [
+      {
+        "id": "p2pkh.address.derived",
+        "description": "资源地址派生完成"
+      },
+      {
+        "id": "p2pkh.rehydrate.error",
+        "description": "恢复钱包状态失败"
+      },
+      {
+        "id": "p2pkh.balance.changed",
+        "description": "全局余额快照变化"
+      }
+    ],
+    "views": [
+      {
+        "id": "p2pkh.transaction",
+        "description": "page /p2pkh/tx/:txid",
+        "kind": "page",
+        "path": "/p2pkh/tx/:txid"
+      },
+      {
+        "id": "p2pkh.identity",
+        "description": "home main",
+        "kind": "home",
+        "slot": "main"
+      },
+      {
+        "id": "p2pkh.settings",
+        "description": "settings-block /settings/bsv-chain",
+        "kind": "settings-block",
+        "path": "/settings/bsv-chain"
+      },
+      {
+        "id": "p2pkh.balance",
+        "description": "home aside",
+        "kind": "home",
+        "slot": "aside"
+      },
+      {
+        "id": "p2pkh.transactions",
+        "description": "page /p2pkh/transactions",
+        "kind": "page",
+        "path": "/p2pkh/transactions"
+      },
+      {
+        "id": "p2pkh.local-transactions",
+        "description": "page /p2pkh/local-transactions",
+        "kind": "page",
+        "path": "/p2pkh/local-transactions"
+      },
+      {
+        "id": "transfer.page",
+        "description": "page /transfer",
+        "kind": "page",
+        "path": "/transfer"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "p2pkh",
+    "unitId": "p2pkh.coordinator-worker",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "p2pkh.worker-transfer",
+        "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "p2pkh.bitfs-funding",
+        "version": "1",
+        "methods": {
+          "presign": {
+            "allow": [
+              "bitfs"
+            ]
+          },
+          "releasePrepared": {
+            "allow": [
+              "bitfs"
+            ]
+          },
+          "releasePreparedSubmission": {
+            "allow": [
+              "bitfs"
+            ]
+          },
+          "planFunding": {
+            "allow": [
+              "bitfs"
+            ]
+          },
+          "releaseFundingPlan": {
+            "allow": [
+              "bitfs"
+            ]
+          },
+          "submitWalletExact": {
+            "allow": [
+              "bitfs"
+            ]
+          },
+          "observeBusinessReceipt": {
+            "allow": [
+              "bitfs"
+            ]
+          }
+        }
+      }
+    ],
+    "dependencies": [
+      {
+        "reason": "使用本 Worker 单元声明的 Storage purpose",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "同步链上交易与 UTXO",
+        "capability": {
+          "kind": "local",
+          "id": "woc.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "当前 Worker 身份的受控签名视图",
+        "capability": {
+          "kind": "local",
+          "id": "vault.worker-crypto",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "Worker 广播 Provider；查询能力不含派发方法",
+        "capability": {
+          "kind": "local",
+          "id": "woc.worker-broadcast",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "读取本 Worker 当前 Vault 身份",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "apps",
+    "unitId": "apps.window",
+    "provides": [],
+    "dependencies": [
+      {
+        "reason": "Market settings translations",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册 Market 设置页",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "设置区入口",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [
+      {
+        "id": "market.settings",
+        "description": "page /settings/market",
+        "kind": "page",
+        "path": "/settings/market"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "apps",
+    "unitId": "apps.coordinator-worker",
+    "provides": [],
+    "dependencies": [
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "按当前解锁身份读取市场目录缺省值",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "Market 自有存储",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "optional": true,
+        "reason": "提交已验证发布与来源失效；缺席时只记录同步失败，不阻止 Market 加载",
+        "capability": {
+          "kind": "local",
+          "id": "connect.app-source-batch",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
+    "id": "ai",
+    "unitId": "ai.window",
+    "provides": [],
+    "dependencies": [
+      {
+        "reason": "AI 本地加密数据",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "按钱包身份封装密钥与会话",
+        "capability": {
+          "kind": "local",
+          "id": "vault.local-secret",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "绑定当前身份及运行世代",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "设置、会话和首启配置",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "AI 结果工作区",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.renderer",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "AI 设置入口",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "AI 设置导航",
+        "capability": {
+          "kind": "local",
+          "id": "breadcrumb.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "AI 页面语言上下文",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "钱包只读工具",
+        "capability": {
+          "kind": "local",
+          "id": "p2pkh.service",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "MSFile 来源查询",
+        "capability": {
+          "kind": "local",
+          "id": "msfile.service",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "BitFS 设置与报价查询",
+        "capability": {
+          "kind": "local",
+          "id": "bitfs.window-service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "有效 Connect App 的动态工具",
+        "capability": {
+          "kind": "local",
+          "id": "protocol.ai-tools",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [
+      {
+        "id": "ai-session-actions",
+        "description": "frame ai-session-actions",
+        "kind": "frame",
+        "slot": "ai-session-actions"
+      },
+      {
+        "id": "ai-session-list",
+        "description": "frame ai-session-list",
+        "kind": "frame",
+        "slot": "ai-session-list"
+      },
+      {
+        "id": "ai-conversations",
+        "description": "frame ai-conversations",
+        "kind": "frame",
+        "slot": "ai-conversations"
+      },
+      {
+        "id": "ai.settings",
+        "description": "page /settings/ai",
+        "kind": "page",
+        "path": "/settings/ai",
+        "settingsPlacement": "embedded"
+      },
+      {
+        "id": "ai.onboarding",
+        "description": "frame ai-onboarding",
+        "kind": "frame",
+        "slot": "ai-onboarding"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  }
+]

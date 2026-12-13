@@ -1,1 +1,1 @@
-export { aiPlugin, aiSetup } from "./manifest.js";
+export { default as windowContract } from "./public/window.js";

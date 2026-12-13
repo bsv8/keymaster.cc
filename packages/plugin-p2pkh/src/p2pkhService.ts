@@ -52,7 +52,7 @@ import {
 import { createP2pkhStateRepository, disposeP2pkhStateRepository, openP2pkhStateRepository, type P2pkhStateRepositoryBundle, type P2pkhStateRepositoryHandle } from "./storage/p2pkhStateRepository.js";
 import { createP2pkhTransferService } from "./p2pkhTransferService.js";
 
-import { P2PKH_MSG } from "./p2pkhMessages.js";
+import { events } from "./public/events.js";
 import { p2pkhAddressCodec } from "./p2pkhAddressCodec.js";
 import { parseP2pkhTransaction, p2pkhAddressToScriptHex } from "./p2pkhTransactionParser.js";
 
@@ -193,7 +193,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
     };
     const published = cloneGlobalBalanceSnapshot(balanceSnapshot);
     traceDev("keymaster.utxo", "balance.changed", () => ({ network: published.bsvNetwork, balance: published.balance }));
-    publish(P2PKH_MSG.BALANCE_CHANGED, published);
+    publish(events.balanceChanged.id, published);
     for (const listener of [...balanceListeners]) {
       try {
         listener(cloneGlobalBalanceSnapshot(published));
@@ -522,7 +522,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
       generation: 0
     };
     await stateRepository.putAddress(resource);
-    publish(P2PKH_MSG.ADDRESS_DERIVED, {
+    publish(events.addressDerived.id, {
       publicKeyHex: key.publicKeyHex,
       network,
       address,
@@ -553,7 +553,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
       await refreshBalanceSnapshot();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      publish(P2PKH_MSG.REHYDRATE_ERROR, {
+      publish(events.rehydrateError.id, {
         error: msg
       });
     }
@@ -572,7 +572,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
     }
     if (rehydrateError) {
       const msg = rehydrateError instanceof Error ? rehydrateError.message : String(rehydrateError);
-      publish(P2PKH_MSG.REHYDRATE_ERROR, {
+      publish(events.rehydrateError.id, {
         error: msg
       });
       return;
@@ -583,7 +583,6 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
     void refreshBalanceSnapshot();
   }
 
-  trackSubscribe(P2PKH_MSG.TRANSFER_BROADCAST, () => undefined);
 
   const dataChangedListeners = new Set<() => void>();
   const coordinatorUnsubs: Array<() => void> = [];

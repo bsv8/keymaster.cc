@@ -29,8 +29,6 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
   let bridge: (() => WindowP2pExecutorBridge | undefined) | undefined;
   function bindBridge(value: () => WindowP2pExecutorBridge | undefined) { bridge = value; return () => { if (bridge === value) bridge = undefined; }; }
   function executor(...args: Parameters<WindowP2pExecutorBridge["request"]>) { const current = bridge?.(); if (!current) throw new Error("MSFile Worker bridge is unavailable"); return current.request(...args); }
-  let chainAccess: (() => import("@keymaster/contracts").WocWorkerChainPort | undefined) | undefined;
-  function bindChain(access: () => import("@keymaster/contracts").WocWorkerChainPort | undefined) { chainAccess = access; return () => { if (chainAccess === access) chainAccess = undefined; }; }
   let service: MsFileServiceImpl | undefined;
   let stores: MsFileWorkerStores | undefined;
   let starting: Promise<MsFileServiceImpl> | undefined;
@@ -95,5 +93,12 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
     starting = pending;
     try { return await pending; } finally { if (starting === pending) starting = undefined; }
   }
-  return { disposeInstance, bindBridge, executor, bindChain, chain: () => chainAccess?.(), ensure, revoke, dispose, service: () => service, stores: () => stores };
+  async function startSeller(instance: MsFileServiceImpl, owner: string, signal: AbortSignal) {
+    const settings = await instance.loadSellerSettings();
+    signal.throwIfAborted();
+    const status = await ports.configureSeller(instance, owner, settings);
+    signal.throwIfAborted();
+    instance.setSellerRuntimeStatus(status);
+  }
+  return { disposeInstance, bindBridge, executor, startSeller, ensure, revoke, dispose, service: () => service, stores: () => stores };
 }

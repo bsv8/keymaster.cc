@@ -1,12 +1,10 @@
+import { createPlugins as createWorkerPlugins } from "../../generated/worker.js";
 import { isBitfsControl } from "@keymaster/contracts";
 import { serviceBaseUrl, serviceOverride } from "@keymaster/contracts";
-import { createConnectWorkerPlugin } from "@keymaster/plugin-connect/worker";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS } from "@keymaster/plugin-connect/assembly";
 import { MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS } from "@keymaster/plugin-market/assembly";
-import { createMarketWorkerPlugin } from "@keymaster/plugin-market/worker";
 import { connectPrivateCapabilities } from "./connectPrivateCapabilities.js";
 import { marketPrivateCapabilities } from "./marketPrivateCapabilities.js";
-import { createConnectChannelRuntime } from "@keymaster/plugin-connect/worker";
 import { createRuntimeExit, RuntimeRestartRequiredError } from "../coordinator/runtimeExit.js";
 import { traceDev } from "@keymaster/contracts";
 import { requireWocNetwork } from "@keymaster/contracts";
@@ -26,10 +24,9 @@ import { createChannelWorkerRuntime } from "@keymaster/plugin-sat-subscription/w
 import { createWindowP2pWorkerRuntime, type WindowP2pWorkerPorts, type WindowP2pExecutorRequest } from "@keymaster/window-network/worker";
 import { SAT_SUBSCRIPTION_RESOURCE_LIMITS } from "@keymaster/contracts";
 import { createVaultWorkerRuntime } from "@keymaster/plugin-vault/worker";
-import { createStorageWorkerPlugin } from "@keymaster/platform-storage/worker";
-import { createSatSubscriptionWorkerPlugin, createSatWorkerLifecycle, type SatWorkerRuntimeState } from "@keymaster/plugin-sat-subscription/worker";
-import { createMsfileControl, isMsfileMutationControl as isFileWrite, createBitfsWorkerPlugin, createMsfileWorkerPlugin, createMsFileWorkerLifecycle, productArbitrationServices } from "@keymaster/plugin-msfile/worker";
-import { createP2pkhWorkerRuntime, createP2pkhWorkerOperations } from "@keymaster/plugin-p2pkh/worker";
+import { createSatWorkerLifecycle, type SatWorkerRuntimeState } from "@keymaster/plugin-sat-subscription/worker";
+import { createMsfileControl, isMsfileMutationControl as isFileWrite, createMsFileWorkerLifecycle, productArbitrationServices } from "@keymaster/plugin-msfile/worker";
+import { createBitfsFunding, createP2pkhWorkerRuntime, createP2pkhWorkerOperations } from "@keymaster/plugin-p2pkh/worker";
 import { createWocWorkerRuntime } from "@keymaster/plugin-woc/worker";
 
 import { type NetworkIdentity } from "@keymaster/contracts";
@@ -45,13 +42,13 @@ import { type WocWorkerBroadcastService, type WocWorkerChainPort } from "@keymas
 import { isUnknownChannelPublishFailure } from "@keymaster/plugin-sat-subscription/coordinator";
 
 import { createWorkerP2pkhSettings } from "@keymaster/plugin-p2pkh/coordinator";
-import { createBitfsWorkerRuntime } from "@keymaster/plugin-msfile/coordinator";
+import { createBitfsBindings, createBitfsWorkerRuntime } from "@keymaster/plugin-msfile/coordinator";
 import { createWorkerFundingRuntime } from "@keymaster/plugin-msfile/coordinator";
 
 
 import { BUILTIN_PLUGIN_DEFINITIONS } from "@keymaster/contracts";
 import { createWalletStateSource } from "@keymaster/plugin-vault/coordinator";
-import { STORAGE_PRIVATE_BROWSE_CAPABILITY, type StorageBrowsePrivateCommand } from "@keymaster/platform-storage/assembly";
+import { PRIVATE_APPEARANCE, createAppearanceHandler, STORAGE_PRIVATE_BROWSE_CAPABILITY, type StorageBrowsePrivateCommand } from "@keymaster/platform-storage/assembly";
 import { storagePrivateCapabilities } from "../assembly/storagePrivateCapabilities.js";
 // src/keymasterSessionCoordinator.worker.ts
 // Keymaster Session Coordinator SharedWorker
@@ -303,6 +300,18 @@ const wocWorkerRuntime = createWocWorkerRuntime({
   network: () => requireSettingsNetwork(),
   queueChanged: snapshot => onWocQueueChanged(snapshot),
   feePolicies: () => coordinatorMeta.chainFeePolicies,
+  feePolicy: {
+    network: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork,
+    sessionEpoch: () => coordinatorState.sessionEpoch,
+    overrides: () => coordinatorSettingsOverrides.chainFeePolicies ?? {},
+    async commit(policies) {
+      await updateCoordinatorOverrides(next => {
+        if (Object.keys(policies).length) next.chainFeePolicies = policies;
+        else delete next.chainFeePolicies;
+      });
+      recomputeCoordinatorEffective();
+    },
+  },
   publishFees: chainFees => { publishTopicEvent("chain.fees", { type: "chain.fees.changed", sessionEpoch: coordinatorState.sessionEpoch, chainFees }); },
   publishHeight: chainHeight => { publishTopicEvent("chain.height", { type: "chain.height.changed", sessionEpoch: coordinatorState.sessionEpoch, chainHeight }); },
 });
@@ -1013,11 +1022,17 @@ const windowNetworkRoute = defineWorkerRequestRoute<WindowP2pExecutorRequest>({
 });
 
 /* ---------- MSFile runtime state（施工单 KMMF-005/006） ---------- */
-let bitfsStores: { settings: BorrowedModuleFileStore; journal: BorrowedModuleFileStore } | undefined;
+const bitfsBindings = createBitfsBindings({
+  network: bitfsNetwork,
+  dev: import.meta.env?.DEV === true,
+  allowLoopback: import.meta.env?.VITE_BITFS_ALLOW_LOOPBACK_WS,
+  maxFeeSatoshis: import.meta.env?.VITE_BITFS_MAX_FEE_SATOSHIS,
+  fixtureHeight: () => testDomainUnitReadiness ? wocWorkerRuntime.snapshot() : undefined,
+});
+const readCoordinatorBitfsBlockHeight = bitfsBindings.blockHeight;
 function bitfsStore(purpose: "settings" | "journal"): BorrowedModuleFileStore {
   if (testDomainUnitReadiness) return createWorkerModuleFileStore("bitfs", purpose === "journal" ? "journal" : "");
-  if (!bitfsStores) throw new Error("BitFS storage is unavailable");
-  return bitfsStores[purpose];
+  return bitfsBindings.store(purpose);
 }
 
 let testMsfileRuntimeOverride: MsFileServiceImpl | undefined;
@@ -1065,13 +1080,13 @@ const msfileWorkerLifecycle = createMsFileWorkerLifecycle({
 const msfileFundingRuntime = createWorkerFundingRuntime({
   session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch }),
   journalStore: () => bitfsStore("journal"),
-  protocol: () => p2pkhWorkerRuntime.transfer.ensureProtocol(),
-  submitWalletExact: input => p2pkhWorkerRuntime.transfer.submitWalletExact(input),
-  observeBusinessReceipt: input => p2pkhWorkerRuntime.transfer.observeBusinessReceipt(input),
+  funding: () => testDomainUnitReadiness
+    ? createBitfsFunding(p2pkhWorkerRuntime.transfer, () => assertCoordinatorUnitConstructible("p2pkh.coordinator-worker"))
+    : bitfsBindings.funding(),
   ensureResources: ensureWorkerP2pkhResources,
   walletIdentity: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity(),
   effectiveFeeRate: () => currentWalletFeeRate(),
-  maxFeeSatoshis: bitfsFundingMaxFeeSatoshis,
+  maxFeeSatoshis: bitfsBindings.maxFeeSatoshis,
   deriveAddress: deriveP2pkhAddress,
   addressScript: p2pkhAddressToScriptHex,
   parseTransaction: parseP2pkhTransaction,
@@ -1084,7 +1099,7 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
   files: purpose => purpose === "content"
     ? createWorkerModuleFileStore("msfile", "")
     : bitfsStore(purpose === "journal" ? "journal" : "settings"),
-  woc: () => testDomainUnitReadiness ? p2pkhWocService : msfileWorkerLifecycle.chain(),
+  woc: () => testDomainUnitReadiness ? p2pkhWocService : bitfsBindings.chain(),
   walletIdentity: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity(),
   effectiveFeeRate: () => currentWalletFeeRate(),
   crypto: (owner) => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner),
@@ -1143,7 +1158,7 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
     }
     return result;
   },
-  allowLoopback: bitfsAllowsLoopbackWebsocket,
+  allowLoopback: bitfsBindings.allowLoopback,
   isUnavailable: isCoordinatorUnitUnavailableError,
   publishPrivate: async (input) => {
     const current = await ensureSatRuntime();
@@ -1154,7 +1169,7 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
   parseTransaction: parseP2pkhTransaction,
   deriveAddress: deriveP2pkhAddress,
   addressScript: p2pkhAddressToScriptHex,
-  maxFeeSatoshis: bitfsFundingMaxFeeSatoshis,
+  maxFeeSatoshis: bitfsBindings.maxFeeSatoshis,
   diagnosticsEnabled: () => devServicesEnabled,
   bytesToHex,
   hexToBytes: cryptoHexToBytes,
@@ -1188,26 +1203,6 @@ function bitfsNetwork(): BitfsNetwork {
   return vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork;
 }
 
-async function readCoordinatorBitfsBlockHeight(network: BitfsNetwork): Promise<number> {
-  const snapshot = wocWorkerRuntime.snapshot();
-  if (!snapshot.available || snapshot.network !== network || !Number.isSafeInteger(snapshot.height) || snapshot.height < 0) {
-    throw new Error(`BitFS ${network} 链高度尚未由统一同步任务提供`);
-  }
-  return snapshot.height;
-}
-
-function bitfsAllowsLoopbackWebsocket(): boolean {
-  return import.meta.env.DEV === true || (bitfsNetwork() === "test" && import.meta.env.VITE_BITFS_ALLOW_LOOPBACK_WS === "true");
-}
-
-function bitfsFundingMaxFeeSatoshis(): number {
-  const raw = import.meta.env.VITE_BITFS_MAX_FEE_SATOSHIS;
-  if (raw === undefined || raw === "") return 10_000;
-  if (!/^[1-9][0-9]{0,6}$/u.test(raw)) throw new Error("BitFS 手续费上限配置无效");
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error("BitFS 手续费上限配置无效");
-  return value;
-}
 const satWorkerLifecycle = createSatWorkerLifecycle({
   assertAvailable: () => assertCoordinatorUnitConstructible("sat-subscription.coordinator-worker"),
   session: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.sessionEpoch }),
@@ -2175,6 +2170,10 @@ const vaultAutoLock = createWorkerAutoLock({
   persistTimeout: async autoLockTimeoutMs => {
     await updateCoordinatorOverrides(next => { next.autoLockTimeoutMs = autoLockTimeoutMs; });
   },
+  async clearTimeoutOverride() {
+    await updateCoordinatorOverrides(next => { delete next.autoLockTimeoutMs; });
+    recomputeCoordinatorEffective();
+  },
   publishSettings: () => publishSessionState("autolock-settings"),
   lock: async () => maskWalletScreen(),
 });
@@ -2261,8 +2260,11 @@ const backgroundWorkerRuntime = createWorkerBackgroundRuntime({
     if (auditOperation) await withCoordinatorFinalIoLease("write", signal, run, { auditOperation });
     else await run(signal);
   },
-  persistSettings: async scheduleSettings => {
-    await updateCoordinatorOverrides(next => { next.taskIntervals = { ...scheduleSettings.taskIntervals }; });
+  persistSettings: async (scheduleSettings, reset) => {
+    await updateCoordinatorOverrides(next => {
+      if (!reset || Object.keys(scheduleSettings.taskIntervals).length) next.taskIntervals = { ...scheduleSettings.taskIntervals };
+      else delete next.taskIntervals;
+    });
   },
   commitSettings: () => {
     recomputeCoordinatorEffective();
@@ -2597,14 +2599,13 @@ function disconnectedClientResponse(requestId: string): CoordinatorResponse {
 // Channel runtime / owner inbox
 // ============================================================
 
-const connectChannelListeners = new Set<(event: import("@keymaster/contracts").CoordinatorChannelStateEvent) => void>();
 const channelWorkerRuntime = createChannelWorkerRuntime({
   session: () => ({ vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   runtime: { current: () => satWorkerLifecycle.current(), ensure: () => ensureSatRuntime() },
   io: { run: (operation, signal, execute, options) => withCoordinatorFinalIoLease(operation, signal, execute, { ...options, auditOperation: options.auditOperation }) },
   admission: { disconnected: peerId => revokedCoordinatorPeerIds.has(peerId), response: disconnectedClientResponse },
   products: { available: isCoordinatorProductRegistered, blocked: coordinatorProductBlockedResponse },
-  events: event => { publishTopicEvent("channel.events", event as never); for (const listener of connectChannelListeners) listener(event as unknown as import("@keymaster/contracts").CoordinatorChannelStateEvent); },
+  events: event => publishTopicEvent("channel.events", event as never),
   connectSession: getAuthoritativeConnectSession,
   crypto: { signer: vaultWorkerKeys.channelSigner, open: vaultWorkerKeys.openChannelPrivate },
   related: {
@@ -3008,75 +3009,7 @@ async function refreshP2pkhUtxoSnapshots(signal?: AbortSignal, storage = current
 
 function cancelP2pkhSyncForProviderChange() { return backgroundWorkerRuntime.restartTasks(["p2pkh.transactions-sync", "p2pkh.utxo-snapshot"], "provider-change"); }
 
-async function handleChainFeePolicyUpdate(requestId: string, request: Extract<CoordinatorClientRequest, { kind: "chain.fee-policy.update" }>): Promise<CoordinatorResponse> {
-  // 手续费策略由手续费运行时拥有：经覆盖式设置事务持久化用户明确选择的策略，成功后只发布 chain.fees。
-  // 不检查 P2PKH 产品可用性，不重启历史/UTXO 同步，不发布 background 快照。
-  // 存储位置：CENTRAL_STORAGE_DECLARATIONS.coordinatorSettingsOverrides（字段 chainFeePolicies），只写用户覆盖，不回写生效对象。
-  const network = vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork;
-  const policy = parseChainFeePolicy(request.policy);
-  await updateCoordinatorOverrides(next => {
-    next.chainFeePolicies = { ...next.chainFeePolicies, [network]: policy };
-  });
-  recomputeCoordinatorEffective();
-  wocWorkerRuntime.fees.changed();
-  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
-}
-const chainFeePolicyRoute = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "chain.fee-policy.update" }>>({
-  kinds: ["chain.fee-policy.update"],
-  policy: () => ({ scheduling: "serial", validateEpoch: true }),
-  async execute(request, call) {
-    return handleChainFeePolicyUpdate(call.requestId, request);
-  },
-});
-
-async function handleAutolockSettingsReset(requestId: string): Promise<CoordinatorResponse> {
-  await updateCoordinatorOverrides(next => { delete next.autoLockTimeoutMs; });
-  recomputeCoordinatorEffective();
-  vaultAutoLock.reset();
-  publishSessionState("autolock-settings");
-  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
-}
-
-async function handleBackgroundSettingsReset(requestId: string, request: Extract<CoordinatorClientRequest, { kind: "background.settings.reset" }>): Promise<CoordinatorResponse> {
-  const current = { ...(coordinatorSettingsOverrides.taskIntervals ?? {}) };
-  if (request.taskId !== undefined) {
-    const { BACKGROUND_MANAGED_SYNC_TASK_IDS: managed } = await import("@keymaster/contracts");
-    if (!(managed as readonly string[]).includes(request.taskId)) {
-      return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "validation-error", message: `Unknown sync task ${request.taskId}` } };
-    }
-    delete current[request.taskId];
-  } else {
-    for (const key of Object.keys(current)) delete current[key];
-  }
-  await updateCoordinatorOverrides(next => {
-    if (Object.keys(current).length) next.taskIntervals = current;
-    else delete next.taskIntervals;
-  });
-  recomputeCoordinatorEffective();
-  const { backgroundSyncDefaultIntervalMs: defaultFor } = await import("@keymaster/contracts");
-  const resetNetwork = requireSettingsNetwork();
-  for (const runtime of backgroundWorkerRuntime.taskRuntimes.values()) {
-    if (runtime.syncPolicy !== "managed") continue;
-    runtime.intervalMs = current[runtime.id] ?? defaultFor(resetNetwork, runtime.id);
-    backgroundWorkerRuntime.scheduleRuntime(runtime);
-  }
-  publishTopicEvent("background.snapshot", { type: "background.snapshot.changed", sessionEpoch: coordinatorState.sessionEpoch, snapshots: backgroundWorkerRuntime.snapshots() });
-  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
-}
-
-async function handleChainFeePolicyReset(requestId: string, request: Extract<CoordinatorClientRequest, { kind: "chain.fee-policy.reset" }>): Promise<CoordinatorResponse> {
-  if (request.network !== undefined && request.network !== "main" && request.network !== "test") {
-    return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "validation-error", message: "Invalid network" } };
-  }
-  await updateCoordinatorOverrides(next => {
-    if (request.network && next.chainFeePolicies) delete next.chainFeePolicies[request.network];
-    if (!request.network || !Object.keys(next.chainFeePolicies ?? {}).length) delete next.chainFeePolicies;
-  });
-  recomputeCoordinatorEffective();
-  wocWorkerRuntime.fees.changed();
-  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
-}
-
+// 总恢复保留一次 CAS，成功后再通知各负责模块更新运行态。
 async function handleSettingsResetAll(requestId: string): Promise<CoordinatorResponse> {
   await updateCoordinatorOverrides(next => {
     delete next.autoLockTimeoutMs;
@@ -3085,30 +3018,17 @@ async function handleSettingsResetAll(requestId: string): Promise<CoordinatorRes
   });
   recomputeCoordinatorEffective();
   vaultAutoLock.reset();
-  const { backgroundSyncDefaultIntervalMs: defaultForAll } = await import("@keymaster/contracts");
-  const resetAllNetwork = requireSettingsNetwork();
-  for (const runtime of backgroundWorkerRuntime.taskRuntimes.values()) {
-    if (runtime.syncPolicy !== "managed") continue;
-    runtime.intervalMs = defaultForAll(resetAllNetwork, runtime.id);
-    backgroundWorkerRuntime.scheduleRuntime(runtime);
-  }
+  backgroundWorkerRuntime.applyIntervals({});
   wocWorkerRuntime.fees.changed();
   publishSessionState("autolock-settings");
   publishTopicEvent("background.snapshot", { type: "background.snapshot.changed", sessionEpoch: coordinatorState.sessionEpoch, snapshots: backgroundWorkerRuntime.snapshots() });
   return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
 }
 
-const settingsResetRoute = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "autolock.settings.reset" | "background.settings.reset" | "chain.fee-policy.reset" | "settings.resetAll" }>>({
-  kinds: ["autolock.settings.reset", "background.settings.reset", "chain.fee-policy.reset", "settings.resetAll"],
+const settingsResetRoute = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "settings.resetAll" }>>({
+  kinds: ["settings.resetAll"],
   policy: () => ({ scheduling: "serial", validateEpoch: true }),
-  async execute(request, call) {
-    switch (request.kind) {
-      case "autolock.settings.reset": return handleAutolockSettingsReset(call.requestId);
-      case "background.settings.reset": return handleBackgroundSettingsReset(call.requestId, request);
-      case "chain.fee-policy.reset": return handleChainFeePolicyReset(call.requestId, request);
-      case "settings.resetAll": return handleSettingsResetAll(call.requestId);
-    }
-  },
+  execute: (_request, call) => handleSettingsResetAll(call.requestId),
 });
 async function handleP2pkhProviderConfigGet(requestId: string, request: Extract<CoordinatorClientRequest, { kind: "p2pkh.provider-config.get" }>): Promise<CoordinatorResponse> {
   if (!isCoordinatorProductRegistered("woc")) return coordinatorProductBlockedResponse(requestId, "woc");
@@ -3244,7 +3164,7 @@ function publishTopicEvent(topic: CoordinatorTopic, event: any): CoordinatorTopi
 // ============================================================
 
 const { owner: handleCoordinatorOwnerStorageRpc } = createStorageRpcHandlers({
-  authorize: call => requireCoordinatorSessionPeer(call).peer.peerId,
+  authorize: authorizeSession,
   unavailable: storageUnavailableError,
   owner: storageWorkerRequests.executeOwnerStorageData,
 });
@@ -3652,7 +3572,16 @@ function configureCoordinatorPeer(peer: PeerController): void {
 }
 
 /** Worker transport plugin：所有跨 realm 命令只从这里进入领域代码。 */
+// 外观在锁定页也可用。业务文件由 Storage 在已绑定身份根内打开。
+const appearance = createAppearanceHandler(
+  () => storageWorkerRoot.ready && !storageWorkerRoot.failed ? storageWorkerRoot.root : undefined,
+  (kind, signal, execute) => withCoordinatorFinalIoLease(kind, signal, execute, {
+    allowLocalLock: true, auditOperation: "storage.appearance",
+  }),
+);
+
 const coordinatorTransportPlugin = definePlugin({
+  privateProvides: [PRIVATE_APPEARANCE] as const,
   id: "keymaster.coordinator.transport",
   name: "Keymaster Coordinator transport",
   runtime: "shared-worker",
@@ -3665,6 +3594,10 @@ const coordinatorTransportPlugin = definePlugin({
   setup(context) {
     coordinatorWalletControl = context.capability(VAULT_WORKER_WALLET_CONTROL_CAPABILITY).bind(context.consumer, context.scope);
     context.scope.onRevoke(() => { coordinatorWalletControl = undefined; });
+    context.handlePrivate(PRIVATE_APPEARANCE, (request, call) => {
+      requireCoordinatorSessionPeer(call);
+      return appearance(request, call.signal);
+    });
     context.handle(COORDINATOR_RPC_CAPABILITY, (request, call) => handleCoordinatorRpc(request, call));
     context.handle(COORDINATOR_TOPIC_STREAM_CAPABILITY, (request, call) => coordinatorTopicStream(request, call));
   },
@@ -3692,7 +3625,7 @@ function withCoordinatorWorkerLifecycle(plugin: ReturnType<typeof definePlugin>)
   };
 }
 const coordinatorRequestRoutes = new Map<string, import("@keymaster/contracts").WorkerRequestRoute>();
-for (const route of [vaultWorkerOperations.route, vaultAutoLock.route, storageWorkerRequests.route, msfileWorkerRequests.route, windowNetworkRoute, channelWorkerRuntime.route, p2pkhWorkerOperations.route, p2pkhWorkerSettings.route, chainFeePolicyRoute, settingsResetRoute, backgroundWorkerRuntime.route,
+for (const route of [vaultWorkerOperations.route, vaultAutoLock.route, storageWorkerRequests.route, msfileWorkerRequests.route, windowNetworkRoute, channelWorkerRuntime.route, p2pkhWorkerOperations.route, p2pkhWorkerSettings.route, wocWorkerRuntime.feePolicyRoute, settingsResetRoute, backgroundWorkerRuntime.route,
 defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "lock" }>>({
   kinds: ["lock"], policy: () => ({ scheduling: "parallel", cleanupOnly: true, validateEpoch: false }), execute: (request, call) => handleLock(call.requestId, request, call.peerId),
 }),
@@ -3701,105 +3634,58 @@ defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "lock" }>>({
   coordinatorRequestRoutes.set(kind, route);
 }
 
-const connectWorkerChannel = createConnectChannelRuntime({
-  async channelOperation(operation: import("@keymaster/contracts").CoordinatorChannelOperation) {
-    const response = await channelWorkerRuntime.executeChannelRequest({kind:"channel.operation",clientId:"protocol.worker",requestId:crypto.randomUUID(),expectedSessionEpoch:coordinatorState.sessionEpoch,operation}, "protocol.worker");
-    return response.ack.status === "ok" ? {status:"ok",value:response.operationResult,sessionEpoch:response.sessionEpoch} : response.ack;
-  },
-  subscribeTopic(_topic: "channel.events", handler: (event: import("@keymaster/contracts").CoordinatorChannelStateEvent) => void) {connectChannelListeners.add(handler);return()=>{connectChannelListeners.delete(handler)};},
-});
-const coordinatorRuntimePlugins = [
-  createMarketWorkerPlugin(() => vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork),
-  createConnectWorkerPlugin({
-    authorize: call => requireCoordinatorSessionPeer(call).peer.peerId,
-    walletOrigin: () => globalThis.location.origin,
-    runChainBroadcast: (signal, submit) => withCoordinatorFinalIoLease("write", signal, submit, { auditOperation: "connect.chain.broadcast" }),
-    channel: connectWorkerChannel,
-    chainHeight: wocWorkerRuntime.chainHeight,
-    lock: async () => { await closeWalletRuntime("connect-logout"); return {status:"ok",sessionEpoch:coordinatorState.sessionEpoch}; },
-  }),
-  vaultWorkerRuntime.plugin,
-  createStorageWorkerPlugin({
+function authorizeSession(call: HandlerCallContext) {
+  return requireCoordinatorSessionPeer(call).peer.peerId;
+}
+
+function runChainBroadcast<T>(signal: AbortSignal | undefined, submit: (signal: AbortSignal) => Promise<T>) {
+  return withCoordinatorFinalIoLease("write", signal, submit, { auditOperation: "connect.chain.broadcast" });
+}
+
+function runFileControl(operation: "read" | "write", signal: AbortSignal, execute: (signal: AbortSignal) => Promise<CoordinatorResponse>) {
+  return withCoordinatorFinalIoLease(operation, signal, execute, {
+    allowLocalLock: true, allowLocalOwnerTransition: true,
+    auditOperation: "msfile.control", durableLease: operation === "write",
+  });
+}
+
+// 只传已有宿主端口。单元的创建、契约核验与顺序由 WebLoom 生成。
+const coordinatorRuntimePlugins = createWorkerPlugins({
+  apps: undefined,
+  protocol: { authorize: authorizeSession, runChainBroadcast, closeWallet: closeWalletRuntime },
+  vault: vaultWorkerRuntime,
+  storage: {
     files: workerStorageClientCapabilities[0].value,
     owner: handleCoordinatorOwnerStorageRpc,
-    authorize: call => requireCoordinatorSessionPeer(call).peer.peerId,
+    authorize: authorizeSession,
     browse: processRequest,
-    revokeBrowse: () => storageWorkerRequests.storageBrowseCoordinator.revokeAll(),
-  }),
-  createSatSubscriptionWorkerPlugin({
-    bridge: { get available() { return satNetwork.windowP2pExecutorLease?.transportReady === true; }, request: satNetwork.requestWindowP2pExecutorOperation },
+    browseSessions: storageWorkerRequests.storageBrowseCoordinator,
+  },
+  "sat-subscription": {
+    network: satNetwork,
     bindBridge: satWorkerLifecycle.bindBridge,
-    async start(instanceId, storage, assertActive) {
-      const runtime = await ensureSatRuntime(instanceId, storage, assertActive);
-      let cleanup: Promise<void> | undefined;
-      const revoke = () => {
-        if (!cleanup && satWorkerLifecycle.current() === runtime) {
-          cleanup = releaseSatRuntime("unit-revoked");
-          satNetwork.clearWindowP2pExecutorLeaseLocked();
-          void cleanup.catch(() => undefined);
-        }
-      };
-      return {
-        admin: runtime.admin, revoke,
-        async dispose() { revoke(); await cleanup; },
-      };
-    },
-  }),
-  createMsfileWorkerPlugin({
+    channel: channelWorkerRuntime.connect,
+    current: satWorkerLifecycle.current,
+    start: ensureSatRuntime,
+    release: releaseSatRuntime,
+  },
+  msfile: {
     bridge: msfileBridge,
-    bindBridge: msfileWorkerLifecycle.bindBridge,
-    async start(instanceId, stores, assertActive) {
-      const service = await ensureMsfileRuntime(instanceId, stores, assertActive);
-      const revoke = () => {
-        if (msfileWorkerLifecycle.service() !== service) return;
-        releaseMsfileRuntime("unit-revoked");
-        clearMsfileNetworks();
-      };
-      return { service, revoke, async dispose() { await msfileWorkerLifecycle.disposeInstance(service); } };
-    },
-  }),
-  createBitfsWorkerPlugin({
+    lifecycle: msfileWorkerLifecycle,
+    start: ensureMsfileRuntime,
+    release: releaseMsfileRuntime,
+    clearNetworks: clearMsfileNetworks,
+  },
+  bitfs: {
     bridge: bitfsBridge,
-    bindChain: msfileWorkerLifecycle.bindChain,
-    bindStores(settings, journal) {
-      const binding = { settings, journal };
-      bitfsStores = binding;
-      return () => { if (bitfsStores === binding) bitfsStores = undefined; };
-    },
-    async getBuyerSettings() { return (await ensureMsfileRuntime()).getBitfsBuyerSettings(); },
-    contentStored: msfileBitfsRuntime.refreshSellerIndex,
-    sellerReady() {
-      const state = msfileWorkerLifecycle.service()?.describeState().sellerRuntimeStatus;
-      return state === "ready" || state === "selling";
-    },
-    async start(owner, signal) {
-      const service = await ensureMsfileRuntime();
-      const settings = await service.loadSellerSettings();
-      signal.throwIfAborted();
-      const status = await configureMsfileSellerRuntime(service, owner, settings);
-      signal.throwIfAborted();
-      service.setSellerRuntimeStatus(status);
-    },
-    stop() {
-      stopMsfileSellerRuntime();
-      msfileBitfsRuntime.revoke();
-      clearBitfsNetworks();
-    },
-    async control(control, identity, scopeSignal) {
-      const operation = isMsfileMutationControl(control) ? "write" : "read";
-      const result = await withCoordinatorFinalIoLease(operation, scopeSignal,
-        signal => executeMsfileControl({
-          kind: "msfile.control", clientId: identity.instanceId,
-          requestId: crypto.randomUUID(), expectedSessionEpoch: identity.sessionEpoch, control
-        }, signal),
-        { allowLocalLock: true, allowLocalOwnerTransition: true, auditOperation: "msfile.control", durableLease: operation === "write" });
-      if (result.ack.status !== "ok") throw msfileWorkerRequests.msfileError("msfile_unavailable", "MSFile BitFS control failed: " + result.ack.status);
-      return result.operationResult;
-    },
-  }),
-  wocWorkerRuntime.plugin,
-  p2pkhWorkerRuntime.plugin,
-].map(withCoordinatorWorkerLifecycle);
+    bind: bitfsBindings.bind,
+    runtime: msfileBitfsRuntime,
+    clearNetworks: clearBitfsNetworks,
+    runControl: runFileControl,
+  },
+  woc: wocWorkerRuntime,
+  p2pkh: p2pkhWorkerRuntime,
+}).map(withCoordinatorWorkerLifecycle);
 
 // Unit tests import this module in a normal Node realm. The installer above is
 // a no-op when native WebCrypto exists and never enables a fallback unless the
@@ -3812,6 +3698,7 @@ export function coordinatorHostOptions() {
     expose: [
       COORDINATOR_RPC_CAPABILITY,
       COORDINATOR_TOPIC_STREAM_CAPABILITY,
+      PRIVATE_APPEARANCE,
     ],
     peerExposureAllowlist: [
       CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS,

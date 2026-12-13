@@ -1,10 +1,10 @@
 import { commandApprovalText, commandStatusText, operationText } from "./applicationText.js";
 import { useConnectApps } from "./AppContext.js";
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePluginI18n, useResourceView } from "@keymaster/runtime";
 import { applicationCommandTerminal, type ApplicationConnection, type ApplicationConnectionsSnapshot, type ProtocolCommandRecord, type MsFilePendingApprovalView } from "@keymaster/contracts";
-import { useConnectResources, useConnectWalletState } from "./ConnectResourceContext.js";
+import { useConnectResources, useConnectScreenMask } from "./ConnectResourceContext.js";
 import { AppIcon } from "@keymaster/ui";
 import { Inbox } from "lucide-react";
 import { ApplicationRequestDetails, CommandCard } from "./ConnectCommandFeed.js";
@@ -37,8 +37,7 @@ function Command({ connection, command }: { connection: ApplicationConnection; c
 export function ApplicationConnectionControls() {
   const { t: translate, language } = usePluginI18n();
   const { host, snapshot } = useApplications();
-  const wallet = useConnectWalletState();
-  const masked = useSyncExternalStore(listener => wallet.subscribe(listener), () => wallet.snapshot().screenMasked === true);
+  const { masked, isMasked } = useConnectScreenMask();
   // 完整钱包壳层装配后才接纳 App 主动拉起钱包的真实 opener。
   useEffect(() => { host.acceptOpener(window.opener); }, [host]);
   const msfile = useResourceView<{ approvals: MsFilePendingApprovalView[] }>(useConnectResources(), "connect.msfile-approvals", []);
@@ -59,7 +58,7 @@ export function ApplicationConnectionControls() {
   const pendingKey = attention.map(value => value.id).join("|");
   function review() {
     setSeen(true);
-    if (!wallet.snapshot().screenMasked) setOpen(true);
+    if (!isMasked()) setOpen(true);
   }
   useEffect(() => {
     const newPending = attention.filter(value => !notified.current.has(value.id));

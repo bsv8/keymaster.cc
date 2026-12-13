@@ -1,0 +1,7 @@
+{
+  "id": "background",
+  "window": {
+    "contract": "public/window.ts",
+    "setup": "internal/window.ts"
+  }
+}

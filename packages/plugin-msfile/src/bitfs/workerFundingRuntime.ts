@@ -1,3 +1,4 @@
+import type { BitfsFunding } from "@keymaster/plugin-p2pkh/public/funding";
 import type { BorrowedModuleFileStore, ProtocolSpendService, ProtocolSpendInput, WocService } from "@keymaster/contracts";
 import { createBitfsFundingLedger, recoverBitfsFundingSplits, type BitfsFundingLedger, type BitfsFundingTransactionView } from "./funding.js";
 import { createBitfsTransactionJournal, type BitfsTransactionJournal, type BitfsChainPort } from "./broadcast.js";
@@ -8,9 +9,7 @@ type FundingPlan = import("@keymaster/contracts").ProtocolFundingPlanRequest & {
 export interface WorkerFundingDependencies {
   session(): { vaultStatus: string; activePublicKeyHex?: string; sessionEpoch: string };
   journalStore(): BorrowedModuleFileStore;
-  protocol(): Promise<{ readonly identity: Readonly<import("@keymaster/contracts").NetworkIdentity>; spend: ProtocolSpendService; planFunding(input: import("@keymaster/contracts").ProtocolFundingPlanRequest): Promise<import("@keymaster/contracts").ProtocolFundingPlan>; releaseFundingPlan(input: {allocationId: string; submissionId: string}): Promise<boolean> }>;
-  submitWalletExact(input: { ownerPublicKeyHex: string; network: "main" | "test"; txid: string; rawTxHex: string }): Promise<{ outcome: "accepted" | "already-known" }>;
-  observeBusinessReceipt(input: { ownerPublicKeyHex: string; network: "main" | "test"; rawTxHex: string }): Promise<void>;
+  funding(): BitfsFunding;
   ensureResources(owner: string, bsvNetwork: "main" | "test"): Promise<FundingResource[]>;
   walletIdentity(): Readonly<import("@keymaster/contracts").NetworkIdentity>;
   effectiveFeeRate(): number;
@@ -36,33 +35,28 @@ export function createWorkerFundingRuntime(deps: WorkerFundingDependencies) {
   function protocolSpend(): ProtocolSpendService {
     return {
       async prepare() { throw new Error("BitFS funding requires explicit presign"); },
-      async presign(input) {
-        const service = await deps.protocol();
-        return service.spend.presign({ ...input, deferDispatch: true });
-      },
+      async presign(input) { return deps.funding().presign(input); },
       async submit() { throw new Error("BitFS funding dispatch requires verified Kind 3 and durable business evidence"); },
-      async releasePrepared(preview) { await (await deps.protocol()).spend.releasePrepared!(preview); },
-      async releasePreparedSubmission(input) { await (await deps.protocol()).spend.releasePreparedSubmission!(input); },
+      async releasePrepared(preview) { await deps.funding().releasePrepared(preview); },
+      async releasePreparedSubmission(input) {
+        const owner = deps.walletIdentity();
+        await releasePreparedSubmission({ ...input, ownerPublicKeyHex: owner.publicKeyHex, network: owner.bsvNetwork });
+      },
     };
   }
   async function releasePreparedSubmission(input: { ownerPublicKeyHex: string; network: "main" | "test"; txid: string; submissionId: string }) {
-    const service = await deps.protocol();
     const currentSession = deps.session();
-    if (currentSession.vaultStatus !== "unlocked" || currentSession.activePublicKeyHex?.toLowerCase() !== input.ownerPublicKeyHex.toLowerCase()
-      || service.identity.publicKeyHex.toLowerCase() !== input.ownerPublicKeyHex.toLowerCase() || service.identity.bsvNetwork !== input.network) throw new Error("BitFS submission ownership changed");
-    await service.spend.releasePreparedSubmission!({ txid: input.txid, submissionId: input.submissionId });
+    if (currentSession.vaultStatus !== "unlocked" || currentSession.activePublicKeyHex?.toLowerCase() !== input.ownerPublicKeyHex.toLowerCase()) {
+      throw new Error("BitFS submission ownership changed");
+    }
+    await deps.funding().releasePreparedSubmission(input);
   }
   async function planFunding(input: FundingPlan) {
-    const service = await deps.protocol();
-    if (service.identity.publicKeyHex.toLowerCase() !== input.ownerPublicKeyHex.toLowerCase() || service.identity.bsvNetwork !== input.network) throw new Error("BitFS funding ownership changed");
-    const { ownerPublicKeyHex: _owner, network: _network, ...plan } = input;
-    return service.planFunding(plan);
+    return deps.funding().planFunding(input);
   }
 
   async function releaseFundingPlan(input: { ownerPublicKeyHex: string; network: "main" | "test"; allocationId: string; submissionId: string }) {
-    const service = await deps.protocol();
-    if (service.identity.publicKeyHex.toLowerCase() !== input.ownerPublicKeyHex.toLowerCase() || service.identity.bsvNetwork !== input.network) throw new Error("BitFS funding cancellation ownership changed");
-    return service.releaseFundingPlan({allocationId: input.allocationId, submissionId: input.submissionId});
+    return deps.funding().releaseFundingPlan(input);
   }
 
   /** Wallet-input transactions dispatch only through the manager. Pool-only
@@ -78,12 +72,12 @@ export function createWorkerFundingRuntime(deps: WorkerFundingDependencies) {
         deps.parseTransaction(input.rawTxHex, input.txid);
         // Trusted business context is retained by the outbox for retries/recovery.
         // Wallet dispatch still requires the current manager allocation.
-        if (input.submissionPath === "wallet") return deps.submitWalletExact({ ownerPublicKeyHex: owner, network, ...input });
+        if (input.submissionPath === "wallet") return deps.funding().submitWalletExact({ ownerPublicKeyHex: owner, network, ...input });
         const result = await businessChain.broadcast(input);
         check();
         // Pool business is already authorized. Feed the verified receipt back
         // to manager so returned wallet outputs are usable without WoC polling.
-        await deps.observeBusinessReceipt({ ownerPublicKeyHex: owner, network, rawTxHex: input.rawTxHex });
+        await deps.funding().observeBusinessReceipt({ ownerPublicKeyHex: owner, network, rawTxHex: input.rawTxHex });
         return result;
       },
       async lookupTransaction(txid) {
@@ -94,7 +88,7 @@ export function createWorkerFundingRuntime(deps: WorkerFundingDependencies) {
           const raw = await transactions.getTransaction(txid);
           if (!raw) throw new Error("Observed BitFS transaction has no retained exact bytes");
           deps.parseTransaction(hex(raw), txid);
-          await deps.observeBusinessReceipt({ ownerPublicKeyHex: owner, network, rawTxHex: hex(raw) });
+          await deps.funding().observeBusinessReceipt({ ownerPublicKeyHex: owner, network, rawTxHex: hex(raw) });
           check();
         }
         return result;

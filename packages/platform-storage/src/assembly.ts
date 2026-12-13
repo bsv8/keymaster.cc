@@ -7,3 +7,4 @@ export { StorageBrowseCoordinator } from "./coordinator/storageBrowseCoordinator
 export { createScopedStorageClients } from "./coordinator/scopedStorageClients.js";
 
 export { createVaultBootstrapStorage } from "./coordinator/vaultBootstrapStorage.js";
+export { PRIVATE_APPEARANCE, createAppearanceHandler } from "./internal/appearance.js";

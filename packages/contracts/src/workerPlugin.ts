@@ -1,24 +1,4 @@
-import { definePlugin, type Capability, type PluginSetup } from "webloom-framework";
-import { BUILTIN_PLUGIN_DEFINITIONS } from "./generated/pluginDefinitions.js";
 import type { BackgroundTaskDefinition } from "./background.js";
-
-/** Worker 实现复用静态目录；声明缺失或 capability 不一致立即失败。 */
-export function defineBuiltinWorkerPlugin(productId: string, capabilities: readonly Capability[], setup: PluginSetup) {
-  const product = BUILTIN_PLUGIN_DEFINITIONS.find(product => product.id === productId);
-  const units = product?.units.filter(unit => unit.runtime === "shared-worker") ?? [];
-  const unit = units.length === 1 ? units[0] : undefined;
-  if (!product || !unit) throw new Error(`Missing Worker declaration: ${productId}`);
-  const resolve = (descriptor: { kind: string; id: string; version: string }) => {
-    const capability = capabilities.find(candidate => candidate.kind === descriptor.kind && candidate.id === descriptor.id && candidate.version === descriptor.version);
-    if (!capability) throw new Error(`Missing Worker capability: ${productId}/${descriptor.id}`);
-    return capability;
-  };
-  return definePlugin({
-    id: product.id, name: product.name, unitId: unit.id, runtime: "shared-worker",
-    provides: unit.provides.map(resolve), privateProvides: unit.privateProvides.map(resolve),
-    dependencies: unit.dependencies, permissions: unit.permissions, setup,
-  });
-}
 
 /** 任务定义归插件；调度器返回可取消且可等待的注册句柄。 */
 export interface WorkerTaskRegistration {

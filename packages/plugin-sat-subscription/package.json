@@ -10,6 +10,7 @@
     "./state": "./src/satState.ts",
     "./repository": "./src/satRepository.ts",
     "./styles.css": "./src/styles.css",
+    "./public/api": "./src/public/api.ts",
     "./worker": "./src/worker.ts"
   },
   "types": "./src/index.ts",
@@ -17,7 +18,7 @@
     "@keymaster/contracts": "*",
     "@keymaster/runtime": "*",
     "@keymaster/window-network": "workspace:*",
-    "webloom-framework": "0.6.3",
+    "webloom-framework": "0.7.1",
     "@keymaster/ui": "*",
     "@libp2p/interface": "3.4.0",
     "@multiformats/multiaddr": "13.0.3",

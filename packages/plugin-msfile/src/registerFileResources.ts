@@ -5,25 +5,15 @@ import {
 import { registerMsFileMediaResource } from "./msfileMediaResource.js";
 import { msfileErrorMessage } from "./msfileErrors.js";
 
-export function registerFileResources(ctx: PluginContext, service: MsFileFileService, domain: "msfile" | "bitfs") {
+export function registerFileResources(ctx: PluginContext, service: MsFileFileService, ports: typeof import("./msfile/public/resources.js").resourcePorts) {
   const resources_ = ctx.capability(RESOURCE_REGISTRY_CAPABILITY);
   const walletStateForUi = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
-  resources_.register({ id: `${domain}.ui.vault-status`, scope: "global", key: () => [`${domain}.ui.vault-status`],
+  resources_.register({ id: ports.vaultStatus.id, scope: "global", key: () => [ports.vaultStatus.id],
     load: async () => walletStateForUi.snapshot().status, subscribe: (_args, _context, invalidate) => walletStateForUi.subscribe(invalidate), invalidation: "immediate" });
-  registerMsFileMediaResource(resources_, service, `${domain}.media.session`);
-  const resourceId = `${domain}.status`;
+  registerMsFileMediaResource(resources_, service, ports.media.id);
+  const resourceId = ports.status.id;
   resources_.register<
-    {
-      status: import("@keymaster/contracts").MsFileServiceStatus;
-      globalSettings: import("@keymaster/contracts").MsFileGlobalPriceSettings | null;
-      supplierGeneration: number;
-      mediaBlockReadConcurrency: number;
-      globalSeedReadConcurrency: number;
-      globalBlockReadConcurrency: number;
-      globalStatConcurrency: number;
-      approvals: import("@keymaster/contracts").MsFilePendingApprovalView[];
-      error?: { code: string; message: string };
-    },
+    import("./msfile/public/fileStatus.js").FileStatus,
     readonly string[]
   >({
     id: resourceId,
@@ -72,7 +62,7 @@ export function registerFileResources(ctx: PluginContext, service: MsFileFileSer
 
   // active-key 资源只携带生命周期标识，不携带文件、Seed 或 Block 字节。
   // Resource Store 会在 active key 切换时销毁旧记录并取消其加载。
-  const lifecycleResourceId = domain === "msfile" ? "msfile.home.lifecycle" : "bitfs.lifecycle";
+  const lifecycleResourceId = ports.lifecycle.id;
   resources_.register<
     import("@keymaster/contracts").VaultLifecycleSnapshot,
     readonly string[]

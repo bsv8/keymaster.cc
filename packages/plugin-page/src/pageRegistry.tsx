@@ -61,6 +61,11 @@ export function createPageRegistry(resolveText: (label: I18nText) => string = la
           }
           entries.set(entry.id, { entry: contribution, consumer, ownerInstanceId: consumer.instanceId, component: MountedContribution }); changed();
         },
+        renderOwned(id: string, location: PageUiLocation) {
+          active(); scope.assertActive();
+          const owned = entries.get(id);
+          return owned?.consumer === consumer && consumer.status === "active" ? render(owned, location) : null;
+        },
         unregister(id: string) {
           // 框架的条件清理与 scope 所属实例双重校验，旧清理不能移除同名新条目。
           const owned = entries.get(id);
@@ -135,6 +140,7 @@ export function createPageRegistry(resolveText: (label: I18nText) => string = la
       }
       if (!source) { frame?.remove(); throw new Error("Application window unavailable or blocked"); }
       const peer = source;
+      const popup = frame ? null : peer;
       let closed = false;
       let closePoll: ReturnType<typeof setInterval> | undefined;
       const view: ApplicationView = {
@@ -145,7 +151,7 @@ export function createPageRegistry(resolveText: (label: I18nText) => string = la
           if (view.closed) throw new Error("Application has closed");
           if (new URL(url).origin !== input.origin) throw new Error("Application origin changed");
           if (frame) frame.src = url;
-          else peer.location.replace(url);
+          else if (popup) popup.location.replace(url);
         },
         focus() {
           active(); if (view.closed) throw new Error("Application has closed");

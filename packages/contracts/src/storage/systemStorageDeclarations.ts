@@ -8,6 +8,9 @@ import type { PluginStorageDeclaration } from "./access.js";
  * 复制这些坐标再拼物理路径。
  */
 export const CENTRAL_STORAGE_DECLARATIONS = Object.freeze({
+  pageFiles: Object.freeze({
+    moduleId: "page", purposeId: "", authority: "built-in-module", model: "files", schemaVersion: 1,
+  } satisfies PluginStorageDeclaration),
   protocolFiles: Object.freeze({ moduleId: "protocol", purposeId: "", authority: "built-in-module", model: "files", schemaVersion: 1 } satisfies PluginStorageDeclaration),
   aiState: Object.freeze({
     moduleId: "ai", purposeId: "", authority: "built-in-module", model: "files", schemaVersion: 1,
@@ -114,6 +117,7 @@ export const CENTRAL_STORAGE_DECLARATIONS = Object.freeze({
 
 /** manifest pluginId 到中央声明的绑定目录。 */
 export const SYSTEM_STORAGE_DECLARATIONS: Readonly<Record<string, readonly PluginStorageDeclaration[]>> = Object.freeze({
+  page: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.pageFiles]),
   ai: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.aiState]),
   apps: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.marketFiles]),
   vault: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.vaultPayments]),

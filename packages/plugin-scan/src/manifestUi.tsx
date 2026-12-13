@@ -1,3 +1,4 @@
+import { views } from "./public/views.js";
 import { createElement } from "react";
 import { ScanLine } from "lucide-react";
 import { createUriRouter } from "./uriRouter.js";
@@ -27,6 +28,6 @@ export const scanSetup: PluginSetup = ctx => {
    );
  }
  const pages = ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view;
- pages.register({ id: "scan.home", kind: "home", slot: "main", order: -1000, label: "Scan", space: { id: "home.quickActions", label: { key: "home.space.quickActions", fallback: "Quick actions" }, order: 300 }, render: () => createElement(HomeButton) });
- pages.register({ id: "scan.frame", kind: "frame", slot: "uri-action", label: "URI action", render: () => createElement(ScanContextProvider, { value: { router, resolver }, children: createElement(ScanFrame) }) });
+ pages.register({ ...views.scanHome, order: -1000, label: "Scan", space: { id: "home.quickActions", label: { key: "home.space.quickActions", fallback: "Quick actions" }, order: 300 }, render: () => createElement(HomeButton) });
+ pages.register({ ...views.scanFrame, label: "URI action", render: () => createElement(ScanContextProvider, { value: { router, resolver }, children: createElement(ScanFrame) }) });
 };

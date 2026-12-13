@@ -1,6 +1,6 @@
 import type { I18nText } from "@keymaster/contracts";
 import { aiErrorText } from "./displayError.js";
-import { usePluginI18n } from "@keymaster/runtime";
+import { AppLink, usePluginI18n } from "@keymaster/runtime";
 import { Children, isValidElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
@@ -33,7 +33,7 @@ function CopyButton({ value, label, onError }: { value: string; label?: string; 
 function Markdown({ text, runtime }: { text: string; runtime: AiRuntime }) {
   const { t } = usePluginI18n();
   return <div className="ai-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={{
-    a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{children}</a> : <span>{children}</span>,
+    a: ({ href, children }) => href ? <AppLink to={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{children}</AppLink> : <span>{children}</span>,
     // Model output must not silently load third-party images/tracking URLs.
     img: ({ alt }) => <span className="ai-image-description">[{t("ai.chat.image")}{alt ? `：${alt}` : ""}]</span>,
     table: ({ children }) => <div className="ai-table-wrap"><table>{children}</table></div>,

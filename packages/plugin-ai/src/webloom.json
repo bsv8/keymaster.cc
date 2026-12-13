@@ -1,0 +1,7 @@
+{
+  "id": "ai",
+  "window": {
+    "contract": "public/window.ts",
+    "setup": "internal/window.tsx"
+  }
+}

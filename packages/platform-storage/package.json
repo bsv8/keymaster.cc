@@ -9,6 +9,7 @@
     "./coordinator/authority": "./src/coordinator/authority.ts",
     "./styles.css": "./src/styles.css",
     "./assembly": "./src/assembly.ts",
+    "./public/appearance": "./src/public/appearance.ts",
     "./worker": "./src/worker.ts"
   },
   "types": "./src/index.ts",
@@ -20,7 +21,7 @@
     "@noble/hashes": "^2.0.1",
     "@noble/secp256k1": "^2.2.0",
     "lucide-react": "^0.468.0",
-    "webloom-framework": "0.6.3"
+    "webloom-framework": "0.7.1"
   },
   "scripts": {}
 }

@@ -1,44 +1,6 @@
-import { aiPlugin, aiSetup } from "@keymaster/plugin-ai";
-import { scanPlugin, scanSetup } from "@keymaster/plugin-scan";
-// Web Window 运行单元实现注册。
-//
-// manifest 只保留可序列化的静态描述；可执行 setup 由当前执行环境显式注册。
-// 这样 Window 不会因为清单漏绑而静默得到空 Host，也不会把 Worker 实现误当成本地实现。
+import type { PluginManifest, PluginSetup } from "@keymaster/contracts";
+import { createPlugins } from "../generated/window.js";
 
-import type {
-  PluginManifest,
-  PluginSetup,
-  RuntimeUnitImplementationRegistry,
-} from "@keymaster/contracts";
-import { pagePlugin, pageSetup } from "@keymaster/plugin-page";
-import { marketPlugin, marketSetup } from "@keymaster/plugin-market";
-import { backgroundPlugin, backgroundSetup } from "@keymaster/plugin-background";
-import { bitfsPlugin, bitfsSetup, msfilePlugin, msfileSetup } from "@keymaster/plugin-msfile";
-import { satSubscriptionPlugin, satSubscriptionSetup } from "@keymaster/plugin-sat-subscription";
-import { p2pkhPlugin, p2pkhSetup } from "@keymaster/plugin-p2pkh";
-import { connectPlugin, connectSetup } from "@keymaster/plugin-connect";
-import {
-  storagePlatformPlugin,
-  storagePlatformSetup,
-} from "@keymaster/platform-storage";
-import { vaultPlugin, vaultSetup } from "@keymaster/plugin-vault";
-import { wocPlugin, wocSetup } from "@keymaster/plugin-woc";
-
-
-/** Release choices and Window implementations share one assembly entry per product. */
-export const WEB_PLUGIN_IMPLEMENTATIONS: readonly { manifest: PluginManifest; setup: PluginSetup }[] = [
-  { manifest: pagePlugin, setup: pageSetup },
-  { manifest: scanPlugin, setup: scanSetup },
-  { manifest: storagePlatformPlugin, setup: storagePlatformSetup },
-  { manifest: vaultPlugin, setup: vaultSetup },
-  { manifest: msfilePlugin, setup: msfileSetup },
-  { manifest: bitfsPlugin, setup: bitfsSetup },
-  { manifest: satSubscriptionPlugin, setup: satSubscriptionSetup },
-  { manifest: connectPlugin, setup: connectSetup },
-  { manifest: backgroundPlugin, setup: backgroundSetup },
-  { manifest: wocPlugin, setup: wocSetup },
-  { manifest: p2pkhPlugin, setup: p2pkhSetup },
-  { manifest: marketPlugin, setup: marketSetup },
-  { manifest: aiPlugin, setup: aiSetup },
-] as const;
-export const WEB_PLUGIN_CATALOG_SOURCE: readonly PluginManifest[] = WEB_PLUGIN_IMPLEMENTATIONS.map(entry => entry.manifest);
+/** 发行清单和 Window 实现共用生成器固定的插件集合。 */
+export const WEB_PLUGIN_IMPLEMENTATIONS: readonly { manifest: PluginManifest; setup: PluginSetup }[] = createPlugins();
+export const WEB_PLUGIN_CATALOG_SOURCE = WEB_PLUGIN_IMPLEMENTATIONS.map(entry => entry.manifest);

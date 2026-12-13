@@ -4,6 +4,8 @@
     ".": "./src/index.ts",
     "./coordinator": "./src/coordinator.ts",
     "./styles.css": "./src/styles.css",
+    "./public/api": "./src/public/p2pkhContracts.ts",
+    "./public/funding": "./src/public/funding.ts",
     "./worker": "./src/worker.ts"
   },
   "private": true,
@@ -15,7 +17,7 @@
     "@noble/secp256k1": "^2.1.0",
     "@keymaster/contracts": "*",
     "@keymaster/runtime": "*",
-    "webloom-framework": "0.6.3",
+    "webloom-framework": "0.7.1",
     "@keymaster/ui": "*",
     "@bsv/sdk": "^2.1.7",
     "qrcode.react": "^4.2.0",
