@@ -395,11 +395,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "kind": "local",
             "id": "view.vault.general",
             "version": "1"
-          },
-          {
-            "kind": "local",
-            "id": "view.vault.auto-lock",
-            "version": "1"
           }
         ],
         "privateProvides": [],
@@ -1666,6 +1661,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "view.background.smart-scheduling",
+            "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.background.sync-management",
             "version": "1"
           }
         ],

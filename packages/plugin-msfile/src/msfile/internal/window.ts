@@ -318,7 +318,7 @@ const resources: I18nPluginResources = {
       "msfile.settings.menu": "Local files",
       "msfile.settings.page.title": "Local files",
       "msfile.settings.page.description": "Configure file sources, reading limits, and Connect App access.",
-      "msfile.settings.crumb.settings": "Settings",
+      "msfile.settings.crumb.settings": "Advanced settings",
       "msfile.settings.section.spend": "Spending controls",
       "msfile.settings.section.spend.desc": "Set the maximum amount Keymaster may pay for a Seed or Block.",
       "msfile.settings.section.performance": "Reading performance",
@@ -999,7 +999,7 @@ const resources: I18nPluginResources = {
       "msfile.settings.menu": "本地文件",
       "msfile.settings.page.title": "本地文件",
       "msfile.settings.page.description": "配置本地文件的价格限制、供应商和 Connect App 授权。",
-      "msfile.settings.crumb.settings": "设置",
+      "msfile.settings.crumb.settings": "高级设置",
       "msfile.settings.section.spend": "支付与限额",
       "msfile.settings.section.spend.desc": "设置 Keymaster 为单个 Seed 或 Block 最多支付的金额。",
       "msfile.settings.section.performance": "读取性能",
@@ -1520,7 +1520,7 @@ const msfilePluginDefinition = {
       },
     });
 
-    business.registerFeature(MSFILE_PLUGIN_ID, "settings", {
+    business.registerFeature(MSFILE_PLUGIN_ID, "advanced", {
       id: "settings.msfile",
       label: { key: "msfile.settings.menu", fallback: "Local files" },
       order: 30,
@@ -1528,7 +1528,7 @@ const msfilePluginDefinition = {
       entry: {
         path: "/settings/msfile",
         routeId: settingsRouteId,
-        visibleWhen: ({ unlocked }) => unlocked
+        visibleWhen: ({ unlocked, advanced }) => unlocked && advanced
       }
     });
     const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
@@ -1537,7 +1537,7 @@ const msfilePluginDefinition = {
       order: 30,
       match: (path) => path === "/settings/msfile",
       resolve: () => [
-        { label: { key: "msfile.settings.crumb.settings", fallback: "Settings" } },
+        { label: { key: "msfile.settings.crumb.settings", fallback: "Advanced settings" } },
         { label: { key: "msfile.settings.page.title", fallback: "Local files" } }
       ]
     });

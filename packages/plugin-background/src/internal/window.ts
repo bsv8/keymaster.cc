@@ -26,7 +26,7 @@ import { createBackgroundServiceCoordinator } from "../backgroundServiceCoordina
 
 
 import type { CoordinatorClientLike } from "../backgroundServiceCoordinator.js";
-import { BackgroundSettingsPage } from "../BackgroundSettingsPage.js";
+import { BackgroundSettingsPage, BackgroundSyncManagement } from "../BackgroundSettingsPage.js";
 
 const backgroundResources: I18nPluginResources = {
   namespace: "background",
@@ -48,8 +48,8 @@ const backgroundResources: I18nPluginResources = {
       "background.tray.state.blocked": "Waiting for condition",
       "background.tray.state.idle": "Waiting to sync",
       "background.settings.title": "Smart scheduling",
-      "background.settings.crumb.settings": "Settings",
-      "background.settings.description": "Smart scheduling refreshes the BSV balance snapshot immediately after unlock and then every time the WoC queue stays idle for 30 seconds,. The sync management below controls the other background tasks.",
+      "background.settings.crumb.settings": "Advanced settings",
+      "background.settings.description": "Smart scheduling refreshes the BSV balance snapshot immediately after unlock and then every time the WoC queue stays idle for 30 seconds. Per-task sync intervals are configured under Sync management on the General settings page.",
       "background.settings.syncManagement": "Sync management",
       "background.settings.syncManagementDesc": "Each task can have its own sync interval; \"Custom\" accepts any whole-second interval between 10 seconds and 24 hours. \"Off\" disables automatic sync for that task; the task module's \"Sync once now\" still works.",
       "background.settings.smartTitle": "BSV balance snapshot (smart)",
@@ -111,8 +111,8 @@ const backgroundResources: I18nPluginResources = {
       "background.tray.state.blocked": "等待条件",
       "background.tray.state.idle": "等待同步",
       "background.settings.title": "智能调度",
-      "background.settings.crumb.settings": "设置",
-      "background.settings.description": "智能调度在解锁后立即刷新一次 BSV 余额快照，之后只要 WoC 队列空闲满 30 秒就自动刷新，用户操作时自动让路。下面的「同步管理」控制其余后台任务。",
+      "background.settings.crumb.settings": "高级设置",
+      "background.settings.description": "智能调度在解锁后立即刷新一次 BSV 余额快照，之后只要 WoC 队列空闲满 30 秒就自动刷新，用户操作时自动让路。其余后台任务的同步间隔在通用页的「同步管理」中设置。",
       "background.settings.syncManagement": "同步管理",
       "background.settings.syncManagementDesc": "每个任务可以单独设置同步间隔；「自定义」可输入 10 秒～24 小时之间的任意整秒间隔。选择「关闭」后该任务不再自动同步，任务模块的「立即同步一次」仍然可用。",
       "background.settings.smartTitle": "BSV 余额快照（智能）",
@@ -254,9 +254,12 @@ const backgroundPluginDefinition = {
     const Settings = bindBackgroundUi(ctx, BackgroundSettingsPage);
     pages.register({ ...views.backgroundSmartScheduling, order: 10,
       label: { key: "background.settings.title", fallback: "Smart scheduling" }, render: () => createElement(Settings) });
+    const SyncManagement = bindBackgroundUi(ctx, BackgroundSyncManagement);
+    pages.register({ ...views.backgroundSyncManagement, order: 10,
+      label: { key: "background.settings.syncManagement", fallback: "Sync management" }, render: () => createElement(SyncManagement) });
 
     const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
-    business.registerFeature("background", "settings", {
+    business.registerFeature("background", "advanced", {
       id: "settings.smart-scheduling",
       label: { key: "background.settings.title", fallback: "Smart scheduling" },
       description: { key: "background.settings.description", fallback: "Smart scheduling and per-task sync intervals." },
@@ -265,7 +268,7 @@ const backgroundPluginDefinition = {
       entry: {
         path: "/settings/smart-scheduling",
         routeId: "background.smart-scheduling",
-        visibleWhen: ({ unlocked }) => unlocked
+        visibleWhen: ({ unlocked, advanced }) => unlocked && advanced
       }
     });
     const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
@@ -274,7 +277,7 @@ const backgroundPluginDefinition = {
       order: 14,
       match: (path) => path === "/settings/smart-scheduling",
       resolve: () => [
-        { label: { key: "background.settings.crumb.settings", fallback: "Settings" } },
+        { label: { key: "background.settings.crumb.settings", fallback: "Advanced settings" } },
         { label: { key: "background.settings.title", fallback: "Smart scheduling" } }
       ]
     });

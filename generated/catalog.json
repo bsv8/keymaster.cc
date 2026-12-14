@@ -517,13 +517,8 @@
         "id": "vault.general",
         "description": "page /settings/general",
         "kind": "page",
-        "path": "/settings/general"
-      },
-      {
-        "id": "vault.auto-lock",
-        "description": "page /settings/auto-lock",
-        "kind": "page",
-        "path": "/settings/auto-lock"
+        "path": "/settings/general",
+        "settingsPlacement": "embedded"
       }
     ],
     "runtime": "window-main",
@@ -1714,6 +1709,12 @@
         "description": "page /settings/smart-scheduling",
         "kind": "page",
         "path": "/settings/smart-scheduling"
+      },
+      {
+        "id": "background.sync-management",
+        "description": "settings-block /settings/general",
+        "kind": "settings-block",
+        "path": "/settings/general"
       }
     ],
     "runtime": "window-main",

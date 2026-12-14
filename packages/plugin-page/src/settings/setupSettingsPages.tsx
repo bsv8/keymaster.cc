@@ -20,12 +20,6 @@ const settingsBusiness: import("@keymaster/contracts").PluginBusinessContributio
       order: 10,
       icon: "Palette",
       entry: { path: "/settings/appearance", routeId: "settings.appearance.page" }
-    }, {
-      id: "settings.system-status",
-      label: { key: "settings.systemStatus.title", fallback: "Broadcast gateway" },
-      order: 50,
-      icon: "Activity",
-      entry: { path: "/settings/system-status", routeId: "settings.system-status.page" }
     }]
   }, {
     id: "advanced",
@@ -37,6 +31,12 @@ const settingsBusiness: import("@keymaster/contracts").PluginBusinessContributio
       order: 40,
       icon: "Puzzle",
       entry: { path: "/settings/plugins", routeId: "settings.plugins.page", visibleWhen: ({ advanced }) => advanced }
+    }, {
+      id: "settings.system-status",
+      label: { key: "settings.systemStatus.title", fallback: "Broadcast gateway" },
+      order: 50,
+      icon: "Activity",
+      entry: { path: "/settings/system-status", routeId: "settings.system-status.page", visibleWhen: ({ advanced }) => advanced }
     }]
   }]
 };
@@ -62,13 +62,13 @@ export function setupSettingsPages(ctx: PluginContext) {
   ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view.register({ ...views.settingsBsvChain,
     label: { key: "bsvChain.menu", fallback: "BSV Chain" }, render: () => createElement(ChainSettings),
   });
-  ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("page", "settings", {
+  ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("page", "advanced", {
     id: "settings.bsv-chain", label: { key: "bsvChain.menu", fallback: "BSV Chain" }, order: 20, icon: "Network",
-    entry: { path: "/settings/bsv-chain", routeId: "settings.bsv-chain", visibleWhen: ({ unlocked }) => unlocked },
+    entry: { path: "/settings/bsv-chain", routeId: "settings.bsv-chain", visibleWhen: ({ unlocked, advanced }) => unlocked && advanced },
   });
   ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY).register({
     id: "settings.bsv-chain.crumbs", order: 190, match: path => path === "/settings/bsv-chain",
-    resolve: () => [{ label: { key: "bsvChain.crumb.settings", fallback: "Settings" } }, { label: { key: "bsvChain.page.title", fallback: "BSV Chain" } }],
+    resolve: () => [{ label: { key: "bsvChain.crumb.settings", fallback: "Advanced settings" } }, { label: { key: "bsvChain.page.title", fallback: "BSV Chain" } }],
   });
     const diagnostics = ctx.capability(RUNTIME_DIAGNOSTICS_CAPABILITY).bind(ctx.consumer, ctx.scope);
     ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view.register({

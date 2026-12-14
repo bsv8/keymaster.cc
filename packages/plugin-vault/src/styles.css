@@ -90,78 +90,6 @@
   gap: 20px;
 }
 
-.autolock-summary {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 16px;
-  padding: 20px;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) + 2px);
-  background: var(--surface);
-}
-
-.autolock-summary__icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--primary) 10%, var(--surface));
-  color: var(--primary);
-}
-
-.autolock-summary__content {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.autolock-summary__content > span {
-  color: var(--text-dim);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.autolock-summary__content > strong {
-  font-size: 22px;
-  line-height: 1.25;
-}
-
-.autolock-summary__content > p {
-  margin: 0;
-  color: var(--text-dim);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.autolock-summary__badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 26px;
-  padding: 3px 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.autolock-summary__badge.is-on {
-  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-  background: color-mix(in srgb, var(--primary) 8%, var(--surface));
-  color: var(--primary);
-}
-
-.autolock-summary__badge.is-off {
-  background: var(--surface-2);
-  color: var(--text-dim);
-}
-
 .autolock-duration {
   display: flex;
   flex-direction: column;
@@ -283,15 +211,6 @@
 @media (max-width: 640px) {
   .autolock-duration { padding: 14px; }
 
-  .autolock-summary {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .autolock-summary__badge {
-    grid-column: 1 / -1;
-    justify-self: start;
-  }
-
   .autolock-duration__options {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -320,7 +239,7 @@
   background: var(--surface);
 }
 .current-key-page .vault-key-actions h2 { margin: 0 0 14px; font-size: 16px; }
-.current-key-page .vault-key-actions__row { display: flex; flex-wrap: wrap; gap: 8px; }
+.current-key-export-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .vault-advanced-settings__description { margin: 0 0 14px; color: var(--text-dim); font-size: 13px; line-height: 1.6; }
 

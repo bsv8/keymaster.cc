@@ -1,5 +1,7 @@
 import type { InternalVaultService } from "./internalVaultService.js";
 import { useInternalVault } from "./VaultInternalContext.js";
+import { useVaultPageRenderer } from "./VaultResourceContext.js";
+import { AutoLockSettingsSection } from "./AutoLockSettingsSection.js";
 // packages/plugin-vault/src/CurrentKeySettingsPage.tsx
 // 唯一钱包 Key 的管理页。
 //
@@ -30,6 +32,7 @@ export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { re
   const [restoring, setRestoring] = useState(false);
   const [restored, setRestored] = useState(false);
   const vault = useInternalVault();
+  const pageRenderer = useVaultPageRenderer();
   const { t } = usePluginI18n();
   const [snapshot, setSnapshot] = useState<VaultLifecycleSnapshot>(() => vault.walletSnapshot());
   const [label, setLabel] = useState<string | null>(null);
@@ -151,9 +154,18 @@ export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { re
                 "该文件只含钱包 Key，不含联系人、消息、设置等本地业务数据，不能当作完整钱包备份。"
             })}
           </div>
-          <Button onClick={() => setExporting(true)}>
-            {t("vault.currentKey.export.action", { defaultValue: "导出 KeyHold" })}
-          </Button>
+          {error ? <p className="vault-page__error" role="alert">{error}</p> : null}
+          <div className="current-key-export-card__actions">
+            <Button onClick={() => setExporting(true)}>
+              {t("vault.currentKey.export.action", { defaultValue: "导出 KeyHold" })}
+            </Button>
+            <Button variant="ghost" onClick={() => setChangingPassword(true)}>
+              {t("vault.settings.action.changePassword", { defaultValue: "修改密码" })}
+            </Button>
+            <Button variant="danger" onClick={() => setResetting(true)}>
+              {t("vault.settings.action.resetWallet", { defaultValue: "重置钱包" })}
+            </Button>
+          </div>
         </div>
       </section>}
 
@@ -168,22 +180,13 @@ export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { re
         }}>{t("vault.settings.restore.action", { defaultValue: "恢复全部初始设置" })}</Button>
         {restored && <p role="status">{t("vault.settings.restore.done", { defaultValue: "钱包设置已恢复" })}</p>}
       </section>}
-      <section className="vault-key-actions" aria-label={t("vault.settings.actions.title", { defaultValue: "Key 操作" })}>
-        <h2>{t("vault.settings.actions.title", { defaultValue: "Key 操作" })}</h2>
-        {error ? <p className="vault-page__error" role="alert">{error}</p> : null}
-        <div className="vault-key-actions__row">
-          {<Button variant="ghost" onClick={() => setChangingPassword(true)}>
-            {t("vault.settings.action.changePassword", { defaultValue: "修改密码" })}
-          </Button>}
-          <Button variant="danger" onClick={() => setResetting(true)}>
-            {t("vault.settings.action.resetWallet", { defaultValue: "重置钱包" })}
-          </Button>
-        </div>
-      </section>
+      {pageRenderer?.renderSettings("/settings/general")}
+
+      <AutoLockSettingsSection />
 
       <section className="vault-key-actions vault-advanced-settings" aria-labelledby="vault-advanced-settings-title">
         <h2 id="vault-advanced-settings-title">{t("vault.settings.advanced.title", { defaultValue: "高级设置" })}</h2>
-        <p className="vault-advanced-settings__description">{t("vault.settings.advanced.description", { defaultValue: "在侧栏显示存储与插件设置。" })}</p>
+        <p className="vault-advanced-settings__description">{t("vault.settings.advanced.description", { defaultValue: "在侧栏显示高级设置分组及其入口。" })}</p>
         {advancedError ? <p className="vault-page__error" role="alert">{advancedError}</p> : null}
         <label className="vault-advanced-settings__switch">
           <input type="checkbox" role="switch" checked={advancedVisible} disabled={restoring || savingAdvanced} onChange={event => void toggleAdvanced(event.currentTarget.checked)} />

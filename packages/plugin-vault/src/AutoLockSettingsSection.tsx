@@ -1,7 +1,7 @@
 import { useVaultResources } from "./VaultResourceContext.js";
 import { useEffect, useRef, useState } from "react";
 import { Check, Clock3, Infinity as InfinityIcon, SlidersHorizontal, Timer } from "lucide-react";
-import { Button, Modal, PageHeader } from "@keymaster/ui";
+import { Button, Modal } from "@keymaster/ui";
 import { useOptionalPluginCapability } from "webloom-framework/react";
 import { usePluginI18n, useOptionalResourceSelector, useWalletState } from "@keymaster/runtime";
 import {
@@ -63,21 +63,6 @@ function customInputError(raw: string, t: I18nT): string | null {
   return null;
 }
 
-export function AutoLockSettingsPage() {
-  const { t } = usePluginI18n();
-  return (
-    <div className="autolock-settings-page">
-      <PageHeader
-        title={t("vault.autolock.page.title", { defaultValue: "自动锁屏" })}
-        description={t("vault.autolock.page.description", {
-          defaultValue: "无操作一段时间后自动锁屏，修改立即生效。"
-        })}
-      />
-      <AutoLockSettingsSection />
-    </div>
-  );
-}
-
 export function AutoLockSettingsSection() {
   const { t: translate } = usePluginI18n();
   const service = useOptionalPluginCapability(AUTOLOCK_SERVICE_CAPABILITY);
@@ -108,10 +93,6 @@ function AvailableAutoLockSettingsSection({ service, network }: { service: AutoL
   const effectiveTimeoutMs = settings.timeoutMs;
   const isNever = effectiveTimeoutMs === AUTO_LOCK_NEVER_TIMEOUT_MS;
   const isCustomValue = isCustomTimeout(effectiveTimeoutMs);
-  const effectiveMinutes = Math.round(effectiveTimeoutMs / 60000);
-  const wholeHours = !isNever && effectiveMinutes >= 60 && effectiveMinutes % 60 === 0
-    ? effectiveMinutes / 60
-    : undefined;
 
   const [pending, setPending] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -197,34 +178,8 @@ function AvailableAutoLockSettingsSection({ service, network }: { service: AutoL
     if (await applyTimeoutMs(timeoutMs)) closeCustom();
   }
 
-  const currentDescription = isNever
-    ? t("vault.autolock.current.never", { defaultValue: "当前：永不自动锁定（一直不锁）。" })
-    : wholeHours !== undefined
-      ? t("vault.autolock.current.timeoutHours", {
-          defaultValue: "当前：无操作 {{hours}} 小时后自动锁定。",
-          hours: wholeHours,
-        })
-      : t("vault.autolock.current.timeout", {
-          defaultValue: "当前：无操作 {{minutes}} 分钟后自动锁定。",
-          minutes: effectiveMinutes,
-        });
-
   return (
     <div className="autolock-settings">
-      <section className="autolock-summary" aria-labelledby="autolock-summary-title">
-        <div className="autolock-summary__icon" aria-hidden="true"><Timer size={22} /></div>
-        <div className="autolock-summary__content">
-          <span id="autolock-summary-title">{t("vault.autolock.summary.title", { defaultValue: "当前策略" })}</span>
-          <strong>{durationLabel(effectiveTimeoutMs)}</strong>
-          <p role="status">{currentDescription}</p>
-        </div>
-        <span className={`autolock-summary__badge ${isNever ? "is-off" : "is-on"}`}>
-          {isNever
-            ? t("vault.autolock.summary.disabled", { defaultValue: "已关闭" })
-            : t("vault.autolock.summary.enabled", { defaultValue: "已启用" })}
-        </span>
-      </section>
-
       <section className="autolock-duration" aria-labelledby="autolock-duration-title">
         <div className="autolock-duration__header">
           <h2 id="autolock-duration-title">{t("vault.autolock.presets.title", { defaultValue: "无操作后锁定" })}</h2>

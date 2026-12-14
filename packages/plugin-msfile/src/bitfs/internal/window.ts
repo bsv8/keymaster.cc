@@ -109,13 +109,13 @@ const bitfs = {
       ...views.bitfsSettings, label: "BitFS",
       render: () => createElement(MsFileResourceProvider, { reader, mediaResourceId: "bitfs.media.session", children: createElement(BitfsSettings) }),
     });
-    business.registerFeature("bitfs", "settings", {
+    business.registerFeature("bitfs", "advanced", {
       id: "settings.bitfs", label: "BitFS", order: 31, icon: "Receipt",
-      entry: { path: "/settings/bitfs", routeId: "bitfs.settings", visibleWhen: ({ unlocked }) => unlocked },
+      entry: { path: "/settings/bitfs", routeId: "bitfs.settings", visibleWhen: ({ unlocked, advanced }) => unlocked && advanced },
     });
     ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY).register({
       id: "bitfs.settings.crumbs", order: 31, match: path => path === "/settings/bitfs",
-      resolve: () => [{ label: { key: "msfile.settings.crumb.settings", fallback: "Settings" } }, { label: "BitFS" }],
+      resolve: () => [{ label: { key: "msfile.settings.crumb.settings", fallback: "Advanced settings" } }, { label: "BitFS" }],
     });
   },
 } satisfies PluginManifest & { setup: PluginSetup };

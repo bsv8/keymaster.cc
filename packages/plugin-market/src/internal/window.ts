@@ -108,8 +108,8 @@ const definition = {
     ctx.extension.registerSettingsReset?.(() => market.resetMarkets());
     const pages = ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view;
     pages.register({ ...views.marketSettings, label: { key: "market.source.title", fallback: "Market sources" }, render: () => createElement(MarketSettingsPage, { market }) });
-    ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("apps", "settings", {
-      id: "settings.market", label: { key: "market.source.title", fallback: "Market sources" }, order: 40, icon: "Store", entry: { path: "/settings/market", routeId: "market.settings" },
+    ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("apps", "advanced", {
+      id: "settings.market", label: { key: "market.source.title", fallback: "Market sources" }, order: 40, icon: "Store", entry: { path: "/settings/market", routeId: "market.settings", visibleWhen: ({ advanced }) => advanced },
     });
     return () => market.dispose();
   },

@@ -2,7 +2,7 @@ import type { ChainFeeSnapshot } from "@keymaster/contracts";
 import { useBackgroundResources } from "./BackgroundResourceContext.js";
 import { BackgroundTasksPanel } from "./BackgroundTasksPanel.js";
 // packages/plugin-background/src/BackgroundSettingsPage.tsx
-// 智能调度设置页：余额快照的智能刷新说明 + 各后台任务的同步管理。
+// 智能调度设置页：余额快照的智能刷新说明；各后台任务的同步管理块嵌入通用页。
 //
 // 设计缘由（2026-09-20）：
 //   - BSV 余额来自内存 UTXO 快照，由 WoC 空闲 30 秒的智能调度驱动，
@@ -140,11 +140,43 @@ function BackgroundSettingsContent() {
   if (!backgroundService) {
     return <div className="background-settings" role="status">{translate("background.settings.switching")}</div>;
   }
-  return <AvailableBackgroundSettingsPage backgroundService={backgroundService} />;
+  return <AvailableBackgroundSettingsPage />;
+}
+
+function AvailableBackgroundSettingsPage() {
+  const { t: translate } = usePluginI18n();
+  return (
+    <div className="background-settings">
+      <BackgroundTasksPanel />
+      <section className="background-settings__section">
+        <h4 className="background-settings__section-title">
+          {translate("background.settings.smartTitle", { defaultValue: "BSV 余额快照（智能）" })}
+        </h4>
+        <p className="background-settings__hint">
+          {translate("background.settings.smartDesc", { defaultValue: "余额来自内存 UTXO 快照：解锁后立即刷新，之后每次 WoC 队列空闲满 30 秒自动刷新，间隔不可配置。" })}
+        </p>
+      </section>
+      <ChainHeightReadout />
+      <ChainFeeReadout />
+    </div>
+  );
+}
+
+/**
+ * 同步管理块：经 settings-block 嵌入通用页（/settings/general），位于高级设置开关上方。
+ * 与智能调度页同属本插件 UI 绑定，资源与服务上下文不变。
+ */
+export function BackgroundSyncManagement() {
+  const { t: translate } = usePluginI18n();
+  const backgroundService = useOptionalPluginCapability(BACKGROUND_SERVICE_CAPABILITY);
+  if (!backgroundService) {
+    return <div className="background-settings" role="status">{translate("background.settings.switching")}</div>;
+  }
+  return <AvailableBackgroundSyncManagement backgroundService={backgroundService} />;
 }
 
 /** capability 存在时才挂载 resource hook，避免资源定义已撤销时调用 ensure。 */
-function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundService: import("@keymaster/contracts").BackgroundService }) {
+function AvailableBackgroundSyncManagement({ backgroundService }: { backgroundService: import("@keymaster/contracts").BackgroundService }) {
   const resources = useBackgroundResources();
   const { t } = usePluginI18n();
   const walletState = useWalletState();
@@ -292,17 +324,7 @@ function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundServ
   }
 
   return (
-    <div className="background-settings">
-      <BackgroundTasksPanel />
-      <section className="background-settings__section">
-        <h4 className="background-settings__section-title">
-          {t("background.settings.smartTitle", { defaultValue: "BSV 余额快照（智能）" })}
-        </h4>
-        <p className="background-settings__hint">
-          {t("background.settings.smartDesc", { defaultValue: "余额来自内存 UTXO 快照：解锁后立即刷新，之后每次 WoC 队列空闲满 30 秒自动刷新，间隔不可配置。" })}
-        </p>
-      </section>
-
+    <>
       <section className="background-settings__section">
         <h4 className="background-settings__section-title">
           {t("background.settings.syncManagement", { defaultValue: "同步管理" })}
@@ -356,8 +378,6 @@ function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundServ
           })}
         </ul>
       </section>
-      <ChainHeightReadout />
-      <ChainFeeReadout />
       {/* 弹窗打开时页面级错误不可见（被遮罩挡住），错误改由弹窗内的 alert 呈现。 */}
       {saveError && customTaskId === null ? <p className="background-settings__error" role="alert">{saveError}</p> : null}
       <CustomIntervalEditor
@@ -374,7 +394,7 @@ function AvailableBackgroundSettingsPage({ backgroundService }: { backgroundServ
         onSubmit={() => void applyCustomInterval()}
         onCancel={closeCustomEditor}
       />
-    </div>
+    </>
   );
 }
 

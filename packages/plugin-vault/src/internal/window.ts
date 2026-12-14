@@ -51,7 +51,6 @@ import { AUTOLOCK_SERVICE_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, BUSINESS_R
 import { VaultCreatePage } from "../VaultCreatePage.js";
 import { CurrentKeySettingsPage } from "../CurrentKeySettingsPage.js";
 import { VaultUnlockPage } from "../VaultUnlockPage.js";
-import { AutoLockSettingsPage } from "../AutoLockSettingsSection.js";
 import { createVaultServiceCoordinator } from "../vaultServiceCoordinator.js";
 import { createWalletStateAccess } from "../walletStateAccess.js";
 import { createAutoLockServiceCoordinator } from "../autoLockServiceCoordinator.js";
@@ -257,10 +256,8 @@ const vaultResources: I18nPluginResources = {
       "vault.route.unlock": "Unlock wallet",
       "vault.route.create": "New wallet",
       "vault.route.currentKey": "General",
-      "vault.route.autoLock": "Auto lock",
       "vault.crumb.settings": "Settings",
       "vault.crumb.currentKey": "General",
-      "vault.crumb.autoLock": "Auto lock",
       "vault.command.lock": "Lock wallet",
       "vault.unlock.title": "Unlock wallet",
       "vault.unlock.description": "Enter the wallet key password to unlock. Only one key is kept in this browser.",
@@ -284,14 +281,13 @@ const vaultResources: I18nPluginResources = {
       "vault.currentKey.export.notBackup": "This file contains the wallet key only \u2014 not messages, settings or other local data. It is not a full wallet backup.",
       "vault.currentKey.export.action": "Export KeyHold",
       "vault.settings.empty.label": "Unnamed",
-      "vault.settings.actions.title": "Key actions",
       "vault.settings.restore.title": "Wallet settings",
       "vault.settings.restore.action": "Reset all settings",
       "vault.settings.restore.confirm": "Reset wallet, appearance and language settings? Custom services and AI provider credentials will be cleared. Wallet keys, transactions, files and conversations will be kept.",
       "vault.settings.restore.done": "Settings reset",
       "vault.settings.action.rename": "Rename",
       "vault.settings.advanced.title": "Advanced settings",
-      "vault.settings.advanced.description": "Show storage and plugin settings in the sidebar.",
+      "vault.settings.advanced.description": "Show the advanced settings group and its entries in the sidebar.",
       "vault.settings.advanced.toggle": "Show advanced settings",
       "vault.settings.advanced.err.failed": "Failed to save advanced settings",
       "vault.settings.action.changePassword": "Change password",
@@ -323,14 +319,6 @@ const vaultResources: I18nPluginResources = {
       "vault.resetWallet.scope": "On-chain transactions and exported KeyHold backups are unaffected. MSFile files are kept; you can create or import a wallet afterwards.",
       "vault.resetWallet.confirmPrompt": "Type “{{name}}” to confirm:",
       "vault.resetWallet.err.failed": "Reset failed",
-      "vault.autolock.page.title": "Auto lock",
-      "vault.autolock.page.description": "Lock the wallet automatically after inactivity. Changes take effect immediately.",
-      "vault.autolock.summary.title": "Current policy",
-      "vault.autolock.summary.enabled": "Enabled",
-      "vault.autolock.summary.disabled": "Off",
-      "vault.autolock.current.never": "Current: never auto-lock (stay unlocked).",
-      "vault.autolock.current.timeout": "Current: auto-lock after {{minutes}} minutes of inactivity.",
-      "vault.autolock.current.timeoutHours": "Current: auto-lock after {{hours}} hours of inactivity.",
       "vault.autolock.presets.label": "Lock duration",
       "vault.autolock.presets.title": "Lock after inactivity",
       "vault.autolock.presets.description": "Choose how long the wallet may stay unlocked. Changes take effect immediately.",
@@ -542,10 +530,8 @@ const vaultResources: I18nPluginResources = {
       "vault.route.unlock": "解锁钱包",
       "vault.route.create": "创建钱包",
       "vault.route.currentKey": "通用",
-      "vault.route.autoLock": "自动锁屏",
       "vault.crumb.settings": "设置",
       "vault.crumb.currentKey": "通用",
-      "vault.crumb.autoLock": "自动锁屏",
       "vault.command.lock": "锁定钱包",
       "vault.unlock.title": "解锁钱包",
       "vault.unlock.description": "输入钱包 Key 密码解锁。本浏览器只保存这一把 Key。",
@@ -569,14 +555,13 @@ const vaultResources: I18nPluginResources = {
       "vault.currentKey.export.notBackup": "该文件只含钱包 Key，不含联系人、消息、设置等本地业务数据，不能当作完整钱包备份。",
       "vault.currentKey.export.action": "导出 KeyHold",
       "vault.settings.empty.label": "未命名",
-      "vault.settings.actions.title": "Key 操作",
       "vault.settings.restore.title": "钱包设置",
       "vault.settings.restore.action": "恢复全部初始设置",
       "vault.settings.restore.confirm": "确认恢复钱包、外观和语言的初始设置？自定义服务和 AI 供应商凭据将清除。钱包密钥、交易、文件和会话保留。",
       "vault.settings.restore.done": "已恢复全部初始设置",
       "vault.settings.action.rename": "重命名",
       "vault.settings.advanced.title": "高级设置",
-      "vault.settings.advanced.description": "在侧栏显示存储与插件设置。",
+      "vault.settings.advanced.description": "在侧栏显示高级设置分组及其入口。",
       "vault.settings.advanced.toggle": "显示高级设置",
       "vault.settings.advanced.err.failed": "高级设置保存失败",
       "vault.settings.action.changePassword": "修改密码",
@@ -608,14 +593,6 @@ const vaultResources: I18nPluginResources = {
       "vault.resetWallet.scope": "不影响链上交易与已导出的 KeyHold 备份；MSFile 文件保留，之后可新建或导入钱包。",
       "vault.resetWallet.confirmPrompt": "输入“{{name}}”以确认：",
       "vault.resetWallet.err.failed": "重置失败",
-      "vault.autolock.page.title": "自动锁屏",
-      "vault.autolock.page.description": "无操作一段时间后自动锁屏，修改立即生效。",
-      "vault.autolock.summary.title": "当前策略",
-      "vault.autolock.summary.enabled": "已启用",
-      "vault.autolock.summary.disabled": "已关闭",
-      "vault.autolock.current.never": "当前：永不自动锁定（一直不锁）。",
-      "vault.autolock.current.timeout": "当前：无操作 {{minutes}} 分钟后自动锁定。",
-      "vault.autolock.current.timeoutHours": "当前：无操作 {{hours}} 小时后自动锁定。",
       "vault.autolock.presets.label": "锁定时长",
       "vault.autolock.presets.title": "无操作后锁定",
       "vault.autolock.presets.description": "选择钱包保持解锁的时长，设置会立即生效。",
@@ -752,12 +729,10 @@ const vaultPluginDefinition = {
           setVisible: (visible: boolean) => ctx.capability(PAGE_ADVANCED_SETTINGS).setVisible(visible),
         },
       }), service, importers);
-      const AutoLock = bindVaultUi(ctx, AutoLockSettingsPage, service, importers);
       for (const [view, label, Component] of [
         [views.vaultUnlock, { key: "vault.route.unlock", fallback: "Unlock wallet" }, Unlock],
         [views.vaultCreate, { key: "vault.route.create", fallback: "New wallet" }, Create],
         [views.vaultGeneral, { key: "vault.route.currentKey", fallback: "General" }, CurrentKey],
-        [views.vaultAutoLock, { key: "vault.route.autoLock", fallback: "Auto lock" }, AutoLock],
       ] as const) pages.register({ ...view, label, render: () => createElement(Component) });
 
       const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
@@ -769,14 +744,6 @@ const vaultPluginDefinition = {
         icon: "ShieldCheck",
         entry: { path: "/settings/general", routeId: "vault.general" }
       });
-      business.registerFeature("vault", "settings", {
-        id: "settings.auto-lock",
-        label: { key: "vault.route.autoLock", fallback: "Auto lock" },
-        description: { key: "vault.autolock.page.description", fallback: "Lock the wallet automatically after inactivity." },
-        order: 13,
-        icon: "LockKeyhole",
-        entry: { path: "/settings/auto-lock", routeId: "vault.auto-lock" }
-      });
 
       // 面包屑第一段固定为不可点击的「设置」分类节点。
       const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
@@ -787,15 +754,6 @@ const vaultPluginDefinition = {
         resolve: () => [
           { label: { key: "vault.crumb.settings", fallback: "Settings" } },
           { label: { key: "vault.crumb.currentKey", fallback: "General" } }
-        ]
-      });
-      breadcrumbs.register({
-        id: "breadcrumb.vault.auto-lock",
-        order: 1,
-        match: (path) => path === "/settings/auto-lock",
-        resolve: () => [
-          { label: { key: "vault.crumb.settings", fallback: "Settings" } },
-          { label: { key: "vault.crumb.autoLock", fallback: "Auto lock" } }
         ]
       });
       // Page 退出时销毁整套注册表。

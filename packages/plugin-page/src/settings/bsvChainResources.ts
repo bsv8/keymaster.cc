@@ -4,7 +4,7 @@ export const bsvChainResources: I18nPluginResources = {
   resources: {
     en: {
       "bsvChain.menu": "BSV Chain",
-      "bsvChain.crumb.settings": "Settings",
+      "bsvChain.crumb.settings": "Advanced settings",
       "bsvChain.page.title": "BSV Chain",
       "bsvChain.page.description": "Configure P2PKH network scope, fee rates, and the WOC connection.",
       "bsvChain.p2pkh": "P2PKH",
@@ -12,7 +12,7 @@ export const bsvChainResources: I18nPluginResources = {
     },
     "zh-CN": {
       "bsvChain.menu": "BSV 链",
-      "bsvChain.crumb.settings": "设置",
+      "bsvChain.crumb.settings": "高级设置",
       "bsvChain.page.title": "BSV 链",
       "bsvChain.page.description": "配置 P2PKH 网络范围、矿工费率与 WOC 连接。",
       "bsvChain.p2pkh": "P2PKH",

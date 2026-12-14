@@ -916,15 +916,15 @@ const connectPluginDefinition = {
       ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("protocol", "home", { id: "home.connect-apps", label: { key: "connect.market.label", fallback: "Market" }, order: 50, icon: "LayoutGrid", entry: { path: "/apps", routeId: "connect.launcher" } });
       const DisplaySettings = bindConnectUi(ctx, ApplicationDisplaySettings, apps);
       pages.register({ ...views.connectApplicationDisplay, label: { key: "connect.applicationDisplay.title", fallback: "Application settings" }, render: () => createElement(DisplaySettings) });
-      ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("protocol", "settings", {
-        id: "settings.application-display", label: { key: "connect.applicationDisplay.title", fallback: "Application settings" }, order: 30, icon: "PanelsTopLeft", entry: { path: "/settings/application-display", routeId: "connect.application-display" },
+      ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("protocol", "advanced", {
+        id: "settings.application-display", label: { key: "connect.applicationDisplay.title", fallback: "Application settings" }, order: 30, icon: "PanelsTopLeft", entry: { path: "/settings/application-display", routeId: "connect.application-display", visibleWhen: ({ advanced }) => advanced },
       });
       pages.register({
         ...views.connectDomainServices, label: { key: "connect.domain.title", fallback: "Domain services" },
         render: () => createElement(DomainServicesPage, { services: apps.domainSettings }),
       });
-      ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("protocol", "settings", {
-        id: "settings.domain", label: { key: "connect.domain.title", fallback: "Domain services" }, order: 42, icon: "Globe", entry: { path: "/settings/domain", routeId: "connect.domain-services" },
+      ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("protocol", "advanced", {
+        id: "settings.domain", label: { key: "connect.domain.title", fallback: "Domain services" }, order: 42, icon: "Globe", entry: { path: "/settings/domain", routeId: "connect.domain-services", visibleWhen: ({ advanced }) => advanced },
       });
       const MaskStatus = bindConnectUi(ctx, ApplicationMaskStatus, apps);
       pages.register({ ...views.connectMaskStatus, label: "待审批数量", render: () => createElement(MaskStatus) });

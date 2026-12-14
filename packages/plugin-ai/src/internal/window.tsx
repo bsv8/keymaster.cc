@@ -427,8 +427,8 @@ const aiSetup: PluginSetup = async ctx => {
   ui.register({ ...views.aiSettings, label: "AI", render: () => createElement(Settings) });
   const Gate = owned(ctx, AiGate, { runtime, children: undefined as import("react").ReactNode });
   ui.register({ ...views.aiOnboarding, label: "AI", render: location => createElement(Gate, { children: location.children }) });
-  ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("ai", "settings", { id: "ai.settings", label: "AI", order: 25, icon: "Sparkles", entry: { path: "/settings/ai", routeId: "ai.settings" } });
-  ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY).register({ id: "ai.settings", order: 100, match: path => path === "/settings/ai", resolve: () => [{ label: "设置" }, { label: "AI" }] });
+  ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("ai", "advanced", { id: "ai.settings", label: "AI", order: 25, icon: "Sparkles", entry: { path: "/settings/ai", routeId: "ai.settings", visibleWhen: ({ advanced }) => advanced } });
+  ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY).register({ id: "ai.settings", order: 100, match: path => path === "/settings/ai", resolve: () => [{ label: "高级设置" }, { label: "AI" }] });
   return () => { unsubscribe(); runtime.dispose(); };
 };
 async function fetchJson(url: URL, signal: AbortSignal) {
