@@ -1220,25 +1220,22 @@ textarea.msfile-settings__control {
   gap: 6px;
 }
 
-.msfile-bucket__preview {
-  background: var(--surface, #ffffff);
-  border: 1px solid var(--border, #e5e7eb);
-  border-radius: calc(var(--radius, 8px) + 2px);
-  box-shadow: 0 1px 1px color-mix(in srgb, var(--text, #111827) 4%, transparent);
+.ui-modal[data-testid="msfile-bucket-preview"] .ui-modal__panel {
+  box-sizing: border-box;
+  min-width: 0;
+  width: min(92vw, 1280px);
+  max-width: none;
+  max-height: 92dvh;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
 }
 
-.msfile-bucket__preview-head {
-  align-items: center;
-  display: flex;
-  justify-content: space-between;
+.ui-modal[data-testid="msfile-bucket-preview"] .ui-modal__body {
+  overflow: auto;
 }
 
-.msfile-bucket__preview-head h4 {
-  margin: 0;
+.ui-modal[data-testid="msfile-bucket-preview"] .ui-modal__panel:has(audio) {
+  max-width: 560px;
 }
 
 .msfile-bucket__text-preview {
@@ -1247,7 +1244,6 @@ textarea.msfile-settings__control {
   font-size: 13px;
   line-height: 1.55;
   margin: 0;
-  max-height: 320px;
   overflow: auto;
   padding: 10px;
   white-space: pre-wrap;
@@ -1258,13 +1254,16 @@ textarea.msfile-settings__control {
   border: 1px solid var(--border, #e5e7eb);
   border-radius: var(--radius, 8px);
   display: block;
-  min-height: 320px;
+  height: calc(92dvh - 72px);
+  box-sizing: border-box;
   width: 100%;
 }
 
 .msfile-bucket__image-preview,
-.msfile-bucket__media-preview {
-  max-height: 420px;
+.ui-modal[data-testid="msfile-bucket-preview"] video {
+  align-self: center;
+  object-fit: contain;
+  max-height: calc(92dvh - 72px);
   max-width: 100%;
 }
 
@@ -1334,35 +1333,6 @@ textarea.msfile-settings__control {
 }
 
 /* 已取消/已退款保持默认中性色，不抢注意力。 */
-
-.msfile-bucket__actions {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-/* 首页 MSFile 空间里的折叠入口。 */
-.msfile-bucket--collapsed {
-  gap: 8px;
-  background: var(--surface, #ffffff);
-  border: 1px solid var(--border, #e5e7eb);
-  border-radius: calc(var(--radius, 8px) + 2px);
-  padding: 20px;
-}
-
-.msfile-bucket--collapsed h3 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.msfile-bucket--collapsed .msfile-bucket__hint {
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.msfile-bucket--collapsed .msfile-bucket__actions { margin-top: 6px; }
 
 @media (max-width: 620px) {
   .msfile-bucket__tasks {

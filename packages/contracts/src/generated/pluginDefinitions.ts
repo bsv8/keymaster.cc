@@ -670,11 +670,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "kind": "local",
             "id": "view.msfile.settings",
             "version": "1"
-          },
-          {
-            "kind": "local",
-            "id": "view.msfile.bucket-storage",
-            "version": "1"
           }
         ],
         "privateProvides": [],

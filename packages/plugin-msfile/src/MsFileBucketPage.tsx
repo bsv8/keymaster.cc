@@ -1,17 +1,20 @@
-import { sameWalletSession } from "@keymaster/contracts";
+import { MSFILE_LOCAL_SOURCE_ID, sameWalletSession } from "@keymaster/contracts";
+import { disposeMsFileMediaSessionNow } from "./msfileMediaResource.js";
+import { MsFileMediaPlayer } from "./MsFileMediaPlayer.js";
+import type { FileStatus } from "./msfile/public/fileStatus.js";
 import { useMsFileResources } from "./MsFileResourceContext.js";
 // packages/plugin-msfile/src/MsFileBucketPage.tsx
-// 桶存储文件页面：列出当前文件区 `files/` 下由 MasterSeed 生成的种子、文件块
-// 和元数据，支持单文件上传、下载、预览、校验与删除。
+// 桶存储文件页面：只管理系统文件区的种子、文件块和元数据，
+// 支持单文件上传、下载、预览、校验与删除。不提供文件区切换。
 //
 // 边界：
-//   - 组件只调用 `MSFILE_BUCKET_SERVICE_CAPABILITY`，不接触 Coordinator、
+//   - 组件通过桶服务和本地媒体资源读取，不接触 Coordinator、
 //     Provider、物理路径或浏览器持久化；
 //   - 上传/读取都使用可取消的 AbortController；锁、切 Key、卸载会终止
 //     在途任务并释放 Blob URL；
-//   - 预览复用首页的 MIME 白名单、签名检查与 32 MiB / 256 MiB 上限。
+//   - 白名单音视频按 Range 读取，其他预览和下载保留整文件大小限制。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MsFileSeedEntry, MsFileSeedStoreProgress } from "./storage/msfileSeedStore.js";
 import { isMsFileSeedStoreError } from "./storage/msfileSeedStore.js";
 import {
@@ -20,7 +23,7 @@ import {
   type MsFileBucketService,
 } from "./msfileBucketService.js";
 import { useOptionalPluginCapability } from "webloom-framework/react";
-import { AppLink, usePluginI18n, useResourceViewSelector } from "@keymaster/runtime";
+import { usePluginI18n, useResourceViewSelector } from "@keymaster/runtime";
 import { Button, DataTable, EmptyState, Modal } from "@keymaster/ui";
 import {
   createMsFileIsolatedHtmlBlobUrl,
@@ -28,6 +31,7 @@ import {
   decideMsFileHomePreview,
   firstMsFileBytes,
   hasMsFilePreviewSignature,
+  isMsFileHomePreviewMime,
   type MsFileHomePreviewKind,
 } from "./filePreviewPolicy.js";
 
@@ -59,6 +63,13 @@ interface PreviewState {
   kind: MsFileHomePreviewKind;
   url?: string;
   text?: string;
+  media?: {
+    taskToken: string;
+    fileSizeBytes: bigint;
+    filename: string;
+    declaredMediaType: string;
+    settings: Pick<FileStatus, "mediaBlockReadConcurrency" | "globalSeedReadConcurrency" | "globalBlockReadConcurrency" | "globalStatConcurrency">;
+  };
 }
 
 interface BusyState {
@@ -145,38 +156,10 @@ function BucketPageUnavailable() {
   );
 }
 
-interface VolumePicker {
-  listApps(): Promise<string[]>;
-  appService(key: string): MsFileBucketService;
-}
-
-export function MsFileBucketPage({ listApps, appService }: VolumePicker) {
-  const { t } = usePluginI18n();
-  const system = useOptionalPluginCapability(MSFILE_BUCKET_SERVICE_CAPABILITY);
-  const [apps, setApps] = useState<string[]>([]);
-  const [selected, select] = useState("");
-  const [failed, setFailed] = useState(false);
-  const refresh = useCallback(() => {
-    void listApps().then(keys => { setApps(keys); setFailed(false); }).catch(error => {
-      console.error("MSFile volume discovery failed", error);
-      setFailed(true);
-    });
-  }, [listApps]);
-  useEffect(refresh, [refresh]);
-  const service = useMemo(() => selected ? appService(selected) : system, [selected, system, appService]);
+export function MsFileBucketPage() {
+  const service = useOptionalPluginCapability(MSFILE_BUCKET_SERVICE_CAPABILITY);
   if (!service) return <BucketPageUnavailable />;
-  return <>
-    <div className="msfile-bucket__field">
-      <label htmlFor="msfile-volume">{t("msfile.volume.title")}</label>
-      <select id="msfile-volume" className="msfile-bucket__control" value={selected} onChange={e => select(e.target.value)}>
-        <option value="">{t("msfile.volume.system")}</option>
-        {apps.map(key => <option key={key} value={key}>{key}</option>)}
-      </select>
-      <button type="button" onClick={refresh}>{t("msfile.volume.refresh")}</button>
-      {failed && <p role="alert">{t("msfile.volume.failed")}</p>}
-    </div>
-    <MsFileBucketPageContent key={selected} service={service} />
-  </>;
+  return <MsFileBucketPageContent service={service} />;
 }
 
 function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) {
@@ -191,6 +174,9 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
     (a, b) => sameWalletSession(a, b),
   );
 
+  const fileStatus = useResourceViewSelector<FileStatus, FileStatus | undefined>(
+    reader, "msfile.status", [], snapshot => snapshot.data,
+  );
   const [entries, setEntries] = useState<MsFileSeedEntry[]>([]);
   const [listPhase, setListPhase] = useState<ListPhase>("idle");
   const [listError, setListError] = useState<BucketError | null>(null);
@@ -416,6 +402,33 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
       return;
     }
     const decision = decideMsFileHomePreview(entry.meta.mediaType, entry.meta.fileSizeBytes);
+    if ((decision.kind === "audio" || decision.kind === "video") &&
+        isMsFileHomePreviewMime(decision.normalizedMediaType) && decision.reason !== "invalid-file-size") {
+      const fileSizeBytes = BigInt(entry.meta.fileSizeBytes);
+      if (fileSizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+        setNotice({ kind: "error", text: t("msfile.bucket.error.invalidSource", { defaultValue: "该文件无法读取或超过浏览器可处理的大小。" }) });
+        return;
+      }
+      if (!fileStatus || fileStatus.error) {
+        setNotice({ kind: "error", text: fileStatus?.error?.message ?? t("msfile.bucket.unavailable", { defaultValue: "MSFile 当前不可用，请稍后重试。" }) });
+        return;
+      }
+      const { mediaBlockReadConcurrency, globalSeedReadConcurrency, globalBlockReadConcurrency, globalStatConcurrency } = fileStatus;
+      releasePreview();
+      setNotice(null);
+      setPreview({
+        seedHashHex: entry.seedHashHex,
+        kind: decision.kind,
+        media: {
+          taskToken: crypto.randomUUID(),
+          fileSizeBytes,
+          filename: entry.meta.fileName,
+          declaredMediaType: decision.normalizedMediaType,
+          settings: { mediaBlockReadConcurrency, globalSeedReadConcurrency, globalBlockReadConcurrency, globalStatConcurrency },
+        },
+      });
+      return;
+    }
     if (!decision.canAutoPreview || !decision.kind) {
       setNotice({
         kind: "error",
@@ -460,7 +473,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
     } catch {
       setNotice({ kind: "error", text: t("msfile.bucket.notice.previewUnsupported", { defaultValue: "该文件类型不会自动预览，请下载后使用。" }) });
     }
-  }, [bucketError, releasePreview, runRead, t]);
+  }, [bucketError, fileStatus, releasePreview, runRead, t]);
 
   const handleVerify = useCallback(async (entry: MsFileSeedEntry) => {
     if (entry.seedPresent === false) {
@@ -601,9 +614,6 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
           <p>{t("msfile.bucket.description", { defaultValue: "按 MasterSeed 格式存入本桶的种子与文件块；可直接下载、预览、校验或删除。" })}</p>
         </div>
       </header>
-
-      <AppLink to="/bitfs/purchases#pending-pools">{t("msfile.pools.title")}</AppLink>
-      <AppLink to="/bitfs/purchases">{t("msfile.purchases.title", { defaultValue: "购买历史" })}</AppLink>
 
       <div className="msfile-bucket__upload">
         <label className="msfile-bucket__file-label" htmlFor="msfile-bucket-file">
@@ -753,11 +763,16 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
       </section>
 
       {preview ? (
-        <section className="msfile-bucket__preview" aria-labelledby="msfile-bucket-preview-title">
-          <header className="msfile-bucket__preview-head">
-            <h4 id="msfile-bucket-preview-title">{t("msfile.bucket.preview.title", { defaultValue: "文件预览" })}</h4>
-            <Button variant="ghost" size="sm" onClick={releasePreview}>{t("msfile.bucket.preview.close", { defaultValue: "关闭预览" })}</Button>
-          </header>
+        <Modal
+          open
+          data-testid="msfile-bucket-preview"
+          title={t("msfile.bucket.preview.title", { defaultValue: "文件预览" })}
+          closeButtonLabel={t("msfile.bucket.preview.close", { defaultValue: "关闭预览" })}
+          onClose={() => {
+            if (preview.media) disposeMsFileMediaSessionNow(preview.media.taskToken);
+            releasePreview();
+          }}
+        >
           {preview.kind === "text" ? <pre className="msfile-bucket__text-preview">{preview.text}</pre> : null}
           {preview.kind === "html" && preview.url ? (
             <iframe title={t("msfile.bucket.preview.htmlTitle", { defaultValue: "HTML 安全静态预览" })} src={preview.url} sandbox="" referrerPolicy="no-referrer" className="msfile-bucket__frame-preview" />
@@ -766,9 +781,22 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
             <iframe title={t("msfile.bucket.preview.pdfTitle", { defaultValue: "PDF 预览" })} src={preview.url} sandbox="" className="msfile-bucket__frame-preview" />
           ) : null}
           {preview.kind === "image" && preview.url ? <img className="msfile-bucket__image-preview" src={preview.url} alt="" /> : null}
-          {preview.kind === "audio" && preview.url ? <audio className="msfile-bucket__media-preview" controls src={preview.url} /> : null}
-          {preview.kind === "video" && preview.url ? <video className="msfile-bucket__media-preview" controls src={preview.url} /> : null}
-        </section>
+          {preview.media && (preview.kind === "audio" || preview.kind === "video") ? (
+            <MsFileMediaPlayer
+              compact
+              key={preview.media.taskToken}
+              taskToken={preview.media.taskToken}
+              seedHashHex={preview.seedHashHex}
+              sourceId={MSFILE_LOCAL_SOURCE_ID}
+              kind={preview.kind}
+              filename={preview.media.filename}
+              declaredMediaType={preview.media.declaredMediaType}
+              fileSizeBytes={preview.media.fileSizeBytes}
+              {...preview.media.settings}
+              t={t}
+            />
+          ) : null}
+        </Modal>
       ) : null}
 
       <Modal
@@ -824,29 +852,6 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
           />
         </div>}
       </Modal>
-    </section>
-  );
-}
-
-/**
- * 首页 MSFile 空间里的桶存储入口：默认折叠，不读取桶。
- *
- * 桶读取效率不高，首页没看之前不做任何 list；用户点击“查看存储文件”后
- * 才挂载完整页面（此时才会加载 `meta/` 列表）。完整页面入口仍然保留，
- * 用户也可以直接进入 `/msfile/storage`。
- */
-export function MsFileBucketHomeWidget(volumes: VolumePicker) {
-  const { t } = usePluginI18n();
-  const [expanded, setExpanded] = useState(false);
-  if (expanded) return <MsFileBucketPage {...volumes} />;
-  return (
-    <section className="msfile-bucket msfile-bucket--collapsed" data-msfile-bucket="collapsed">
-      <h3>{t("msfile.bucket.title", { defaultValue: "桶存储文件" })}</h3>
-      <p className="msfile-bucket__hint">{t("msfile.bucket.description", { defaultValue: "按 MasterSeed 格式存入本桶的种子与文件块。" })}</p>
-      <div className="msfile-bucket__actions">
-        <Button size="sm" onClick={() => setExpanded(true)}>{t("msfile.bucket.load", { defaultValue: "查看存储文件" })}</Button>
-        <AppLink to="/msfile/storage">{t("msfile.bucket.openPage", { defaultValue: "打开完整页面" })}</AppLink>
-      </div>
     </section>
   );
 }

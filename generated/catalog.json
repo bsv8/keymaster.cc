@@ -774,12 +774,6 @@
         "description": "page /settings/msfile",
         "kind": "page",
         "path": "/settings/msfile"
-      },
-      {
-        "id": "msfile.bucket-storage",
-        "description": "home main",
-        "kind": "home",
-        "slot": "main"
       }
     ],
     "runtime": "window-main",

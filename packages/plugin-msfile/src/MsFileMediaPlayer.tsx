@@ -1,5 +1,5 @@
 import { useMsFileResources, useMsFileMediaResourceId } from "./MsFileResourceContext.js";
-// 首页媒体播放器适配器。
+// 首页与系统文件页共用的媒体播放器。
 // 组件只负责绑定原生媒体元素和展示快照；Range、Block 完整性和
 // Service Worker 桥接都由 @keymaster/msfile-media 管理。
 
@@ -23,15 +23,16 @@ interface MsFileMediaPlayerProps {
   declaredMediaType: string;
   filename: string;
   kind: "audio" | "video";
-  canBlobDownload: boolean;
-  /** 当前首页获取任务的 token；改变即销毁旧媒体 session。 */
+  compact?: boolean;
+  canBlobDownload?: boolean;
+  /** 当前播放任务的 token；改变即销毁旧媒体 session。 */
   taskToken: string;
   /** 创建本媒体 Session 时固定的四项并发快照。 */
   mediaBlockReadConcurrency: number;
   globalSeedReadConcurrency: number;
   globalBlockReadConcurrency: number;
   globalStatConcurrency: number;
-  onDownload(): void;
+  onDownload?(): void;
   t(key: string, values?: Record<string, string | number | boolean | null | undefined>): string;
 }
 
@@ -188,24 +189,26 @@ export function MsFileMediaPlayer(props: MsFileMediaPlayerProps) {
       data-msfile-media-read-blocks={snapshot.readBlockCount}
     >
       {mediaElement}
-      <div className="msfile-home-file__media-controls" aria-live="polite">
-        <span>{phaseLabel(snapshot.phase, t)}</span>
-        <span>{t("msfile.home.media.buffered", { defaultValue: "前方已缓冲：{{seconds}} 秒", seconds: shortSeconds(snapshot.bufferedSeconds) })}</span>
-        <span>{t("msfile.home.media.window", { defaultValue: "在途 Block：{{used}} / {{limit}}（本媒体并发）", used: snapshot.inFlightBlockCount ?? snapshot.blockWindowOccupancy, limit: snapshot.blockWindowLimit })}</span>
-        <span>{t("msfile.home.media.readBlocks", { defaultValue: "已读取 Block：{{count}}", count: snapshot.readBlockCount })}</span>
-      </div>
+      {!props.compact && (
+        <div className="msfile-home-file__media-controls" aria-live="polite">
+          <span>{phaseLabel(snapshot.phase, t)}</span>
+          <span>{t("msfile.home.media.buffered", { defaultValue: "前方已缓冲：{{seconds}} 秒", seconds: shortSeconds(snapshot.bufferedSeconds) })}</span>
+          <span>{t("msfile.home.media.window", { defaultValue: "在途 Block：{{used}} / {{limit}}（本媒体并发）", used: snapshot.inFlightBlockCount ?? snapshot.blockWindowOccupancy, limit: snapshot.blockWindowLimit })}</span>
+          <span>{t("msfile.home.media.readBlocks", { defaultValue: "已读取 Block：{{count}}", count: snapshot.readBlockCount })}</span>
+        </div>
+      )}
       {failed ? (
         <p className="msfile-home-file__hint">
           {t("msfile.home.media.failed", { defaultValue: "原生 Range 播放失败，仍可单独下载。" })}
-          {snapshot.error?.code ? <code> {snapshot.error.code}</code> : null}
+          {!props.compact && snapshot.error?.code ? <code> {snapshot.error.code}</code> : null}
         </p>
       ) : null}
-      {!failed && snapshot.phase === "idle" ? (
+      {!props.compact && !failed && snapshot.phase === "idle" ? (
         <p className="msfile-home-file__hint">
           {t("msfile.home.media.notSupported", { defaultValue: "媒体由浏览器按需读取；回跳到已释放内容时可能重新读取对应文件块。" })}
         </p>
       ) : null}
-      {snapshot.debug.enabled ? (
+      {!props.compact && snapshot.debug.enabled ? (
         <details className="msfile-home-file__media-debug" open>
           <summary>{t("msfile.home.media.debug.title", { defaultValue: "媒体 Debug（默认开启）" })}</summary>
           <div className="msfile-home-file__media-debug-actions">
@@ -219,11 +222,11 @@ export function MsFileMediaPlayer(props: MsFileMediaPlayerProps) {
           <pre ref={debugRef}>{debugText(snapshot) || t("msfile.home.media.debug.empty", { defaultValue: "等待媒体动作…" })}</pre>
         </details>
       ) : null}
-      {canBlobDownload ? (
+      {onDownload && (canBlobDownload ? (
         <Button variant="secondary" onClick={onDownload}>{t("msfile.home.download", { defaultValue: "下载" })}</Button>
       ) : (
         <p className="msfile-home-file__hint">{t("msfile.home.download.tooLarge", { defaultValue: "超过浏览器安全字节范围的文件当前仅支持下载。" })}</p>
-      )}
+      ))}
     </div>
   );
 }

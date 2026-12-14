@@ -10,7 +10,7 @@ import { setupMsFileUriActions } from "../../setupUriActions.js";
 import { createMsFileVolumes } from "@keymaster/runtime/msfile-volumes";
 import { MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
-import { bindMsFileUi, MsFileResourceProvider } from "../../MsFileResourceContext.js";
+import { MsFileResourceProvider } from "../../MsFileResourceContext.js";
 import { OWNED_RESOURCE_ACCESS_CAPABILITY } from "@keymaster/contracts";
 
 // packages/plugin-msfile/src/manifest.ts
@@ -24,7 +24,7 @@ import { BREADCRUMB_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, PAGE_UI_R
 import { MsFileServiceProxy } from "../../msfileServiceProxy.js";
 import { MsFileHomeFileWidget } from "../../MsFileHomeFileWidget.js";
 import { MsFileSettings } from "../../MsFileSettings.js";
-import { MsFileBucketHomeWidget, MsFileBucketPage } from "../../MsFileBucketPage.js";
+import { MsFileBucketPage } from "../../MsFileBucketPage.js";
 import { MSFILE_BUCKET_SERVICE_CAPABILITY, createMsFileBucketService } from "../../msfileBucketService.js";
 import { disposeAllMsFileMediaSessions } from "../../msfileMediaResource.js";
 import { MSFILE_CONTENT_CAPABILITY, createMsFileContent } from "../../msfileContent.js";
@@ -470,7 +470,6 @@ const resources: I18nPluginResources = {
       "msfile.errors.msfile_not_configured": "MSFile price limits are not configured yet.",
       "msfile.errors.msfile_unavailable": "MSFile is unavailable right now.",
       "msfile.errors.default": "MSFile request failed.",
-      "msfile.home.space": "Files",
       "msfile.home.title": "Get a file by Seed",
       "msfile.home.description": "Enter a Seed Hash to query suppliers and safely preview or download the original file.",
       "msfile.home.noCandidate": "No source has this file.",
@@ -588,10 +587,6 @@ const resources: I18nPluginResources = {
       "msfile.home.errors.rejected": "The read request was not approved.",
       "msfile.home.errors.download": "The browser could not create a download file.",
       "msfile.home.errors.default": "File fetching failed. Try again.",
-      "msfile.volume.title": "File area (system or app public key)",
-      "msfile.volume.system": "System files",
-      "msfile.volume.refresh": "Refresh areas",
-      "msfile.volume.failed": "Could not list application file areas.",
       "msfile.bucket.title": "Bucket storage files",
       "msfile.bucket.description": "Seeds and file blocks produced in MasterSeed format and stored in this bucket; download, preview, verify, or delete them here.",
       "msfile.bucket.bitfs.title": "BitFS purchase tasks",
@@ -650,8 +645,6 @@ const resources: I18nPluginResources = {
       "msfile.bucket.bitfs.phase.completed": "Completed",
       "msfile.bucket.bitfs.phase.failed": "Failed",
       "msfile.bucket.bitfs.phase.connection-closed": "Connection closed",
-      "msfile.bucket.load": "View stored files",
-      "msfile.bucket.openPage": "Open full page",
       "msfile.bucket.unavailable": "MSFile is unavailable right now. Try again later.",
       "msfile.bucket.upload.label": "Choose a file to upload",
       "msfile.bucket.upload.cancel": "Cancel upload",
@@ -1150,7 +1143,6 @@ const resources: I18nPluginResources = {
       "msfile.errors.msfile_not_configured": "MSFile 价格限制尚未配置。",
       "msfile.errors.msfile_unavailable": "MSFile 当前不可用。",
       "msfile.errors.default": "MSFile 请求失败。",
-      "msfile.home.space": "文件",
       "msfile.home.title": "通过 Seed 获取文件",
       "msfile.home.description": "输入 Seed Hash，查询供应商并安全预览或下载原文件。",
       "msfile.home.noCandidate": "当前没有供应商可以提供这个文件。",
@@ -1268,10 +1260,6 @@ const resources: I18nPluginResources = {
       "msfile.home.errors.rejected": "读取请求未获批准。",
       "msfile.home.errors.download": "浏览器无法创建下载文件。",
       "msfile.home.errors.default": "文件获取失败，请重试。",
-      "msfile.volume.title": "文件区（系统或应用公钥）",
-      "msfile.volume.system": "系统文件区",
-      "msfile.volume.refresh": "刷新文件区",
-      "msfile.volume.failed": "无法列出应用文件区。",
       "msfile.bucket.title": "桶存储文件",
       "msfile.bucket.description": "按 MasterSeed 格式存入本桶的种子与文件块；可直接下载、预览、校验或删除。",
       "msfile.bucket.bitfs.title": "BitFS 购买任务",
@@ -1330,8 +1318,6 @@ const resources: I18nPluginResources = {
       "msfile.bucket.bitfs.phase.completed": "已完成",
       "msfile.bucket.bitfs.phase.failed": "失败",
       "msfile.bucket.bitfs.phase.connection-closed": "连接已断开",
-      "msfile.bucket.load": "查看存储文件",
-      "msfile.bucket.openPage": "打开完整页面",
       "msfile.bucket.unavailable": "MSFile 当前不可用，请稍后重试。",
       "msfile.bucket.upload.label": "选择文件并上传",
       "msfile.bucket.upload.cancel": "取消上传",
@@ -1457,13 +1443,6 @@ const msfilePluginDefinition = {
       },
     });
     ctx.provide(MSFILE_BUCKET_SERVICE_CAPABILITY, bucketService);
-    const picker = {
-      listApps: volumes.listApps,
-      appService(key: string) {
-        const { updateDescription, ...files } = createMsFileBucketService({ store: volumes.app(key), coordinator });
-        return files;
-      },
-    };
     registerFileResources(ctx, service, resourcePorts);
 
     // business.registry 支持在 home 域尚未加载时追加入口；home 插件加载后
@@ -1482,7 +1461,7 @@ const msfilePluginDefinition = {
     pages.view.register({
       ...views.msfileBucketStorage,
       label: { key: "msfile.bucket.title", fallback: "Bucket storage files" },
-      render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileBucketPage, picker) }),
+      render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileBucketPage) }),
     });
     const settingsRouteId = views.msfileSettings.id;
     pages.view.register({
@@ -1490,9 +1469,6 @@ const msfilePluginDefinition = {
       label: { key: "msfile.settings.menu", fallback: "Local files" },
       render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileSettings) }),
     });
-    // Bind once per plugin instance so parent renders preserve card state and tasks.
-    const BucketHomeWidget = bindMsFileUi(ctx, () => createElement(MsFileBucketHomeWidget, picker));
-    pages.view.register({ ...views.msfileBucketHome, label: "MSFile", space: { id: "msfile.files", label: { key: "msfile.home.space", fallback: "Files" }, order: 600 }, order: 20, visibleWhen: ({ unlocked }) => unlocked, render: () => createElement(BucketHomeWidget) });
     const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
     business.registerFeature(MSFILE_PLUGIN_ID, "home", {
       id: "home.msfile-file",
@@ -1506,7 +1482,7 @@ const msfilePluginDefinition = {
         visibleWhen: ({ unlocked }) => unlocked
       },
     });
-    // 桶存储文件：正式页面入口 `/msfile/storage`，首页 MSFile 空间复用同一组件。
+    // 桶存储文件：菜单入口进入正式页面 `/msfile/storage`，仅管理系统文件区。
     business.registerFeature(MSFILE_PLUGIN_ID, "home", {
       id: "home.msfile-bucket",
       label: { key: "msfile.bucket.title", fallback: "Bucket storage files" },
