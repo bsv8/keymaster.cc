@@ -2,7 +2,7 @@ import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
 import windowContract from "../public/window.js";
-import { APPEARANCE_SETTINGS } from "@keymaster/platform-storage/public/appearance";
+import { DISPLAY_SETTINGS } from "@keymaster/contracts";
 import { bindAppearance, resetAppearance } from "../theme/themeStore.js";
 import { bsvChainResources } from "../settings/bsvChainResources.js";
 import { HomePage } from "../HomePage.js";
@@ -18,7 +18,6 @@ import { AppShell } from "../shell/AppShell.js";
 import { bindPageUi } from "../PageResourceContext.js";
 import { RESOURCE_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, NOTICE_REGISTRY_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
-import { OnboardingShell } from "../shell/OnboardingShell.js";
 import { I18N_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { PAGE_UI_REGISTRY_CAPABILITY, PAGE_UI_RENDERER_CAPABILITY, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
 import { createPageRegistry } from "../pageRegistry.js";
@@ -54,20 +53,15 @@ const pageSetup: PluginSetup = ctx => {
   ctx.provide(PAGE_UI_RENDERER_CAPABILITY, page.renderer);
   const Shell = bindPageUi(ctx, AppShell, noticeControls);
   page.registry.bind(ctx.consumer, ctx.scope).view.register({ ...views.pageShell, label: "Page", render: () => createElement(Shell) });
-  const Onboarding=bindPageUi(ctx,OnboardingShell);
-  page.registry.bind(ctx.consumer, ctx.scope).view.register({ ...views.pageOnboarding, label: "Onboarding",
-    render: location => createElement(Onboarding, { width: location.width, children: location.children }) });
   const Home = bindPageUi(ctx, HomePage);
   page.registry.bind(ctx.consumer, ctx.scope).view.register({ ...views.homeOverview, label: { key: "home.route.label", fallback: "Home" }, render: () => createElement(Home) });
   business.register("page", { id: "home", label: { key: "home.domain.label", fallback: "Overview" }, order: 0,
     features: [{ id: "home.overview", label: { key: "home.menu.label", fallback: "Home" }, order: 0, icon: "Home", entry: { path: "/", routeId: "home.overview" } }] });
   business.register("page", { id: "assets", label: { key: "assets.domain.label", fallback: "Wallet" }, order: 20, features: [] });
-  const refreshAppearance = () => bindAppearance(ctx.optionalCapability(APPEARANCE_SETTINGS));
-  const unsubscribe = ctx.consumer.subscribe(refreshAppearance);
-  ctx.scope.onRevoke(() => { unsubscribe(); bindAppearance(undefined); });
-  refreshAppearance();
+  bindAppearance(ctx.capability(DISPLAY_SETTINGS));
+  ctx.scope.onRevoke(() => bindAppearance(undefined));
   ctx.extension.registerSettingsReset?.(async () => {
-    await resetAppearance();
+    resetAppearance();
     await ctx.capability(I18N_SERVICE_CAPABILITY).setAuto();
   });
   setupSettingsPages(ctx);

@@ -1,6 +1,6 @@
 import { resourcePorts } from "./resources.js";
 import { views } from "./views.js";
-import { APPEARANCE_SETTINGS } from "@keymaster/platform-storage/public/appearance";
+import { DISPLAY_SETTINGS } from "@keymaster/contracts";
 import { apiDependency, definePluginContract } from "webloom-framework";
 import {
   CENTRAL_STORAGE_DECLARATIONS,
@@ -19,7 +19,7 @@ export default definePluginContract({
   id: "page",
   unitId: "page.window",
   runtime: "window-main",
-  scopeKind: "root",
+  scopeKind: "owner-session",
   storage: CENTRAL_STORAGE_DECLARATIONS.pageFiles,
   resources: Object.values(resourcePorts),
   views: Object.values(views),
@@ -31,7 +31,7 @@ export default definePluginContract({
     PAGE_UI_RENDERER_CAPABILITY,
   ],
   dependencies: [
-    { ...apiDependency(APPEARANCE_SETTINGS, "read", "save", "reset"), sourceRuntime: "window-main", optional: true, reason: "首帧使用默认主题，Storage 就绪后恢复外观" },
+    { ...apiDependency(DISPLAY_SETTINGS, "read", "patch"), sourceRuntime: "window-main", reason: "解锁后加载和保存外观设置" },
     ...[OWNED_RESOURCE_ACCESS_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY].map(capability => ({ capability, sourceRuntime: "window-main" as const })),
     { capability: RUNTIME_DIAGNOSTICS_CAPABILITY, sourceRuntime: "window-main", reason: "Page 内部插件依赖图与实例恢复" },
     { capability: I18N_SERVICE_CAPABILITY, sourceRuntime: "window-main", reason: "布局语言" },

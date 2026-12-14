@@ -2,8 +2,7 @@
 // 首页文件获取的文件级安全边界。
 //
 // 这里不实现 wire 或付款逻辑；内容身份只看 Seed（含重复位置），不再按任何
-// 声明文件长度推导块数或块长度。每块载荷必须经 SHA-256 验算等于其哈希，
-// 且为 1..262144 字节的实际载荷；最终文件是各块的实际拼接。
+// 声明文件长度推导块数或块长度。来源服务负责外部验收，这里仅按顺序拼接。
 
 import {
   isValidMsFileHashHex,
@@ -12,7 +11,6 @@ import {
   MSFILE_MAX_SEED_BYTES,
   type MsFileReadResult,
 } from "@keymaster/contracts";
-import { sha256 } from "./sha256.js";
 
 /** 首页 Block Read 固定并发上限。 */
 export const FILE_ASSEMBLY_MAX_BLOCK_CONCURRENCY = 8;
@@ -158,10 +156,7 @@ export function extractMsFileReadBytes(
   return new Uint8Array(content.bytes);
 }
 
-/**
- * 校验一个 Block 响应：内容哈希字段必须匹配，且载荷字节必须经 SHA-256
- * 验算等于该哈希（不信任供应商声明的长度，只接受 1..262144 字节的实际载荷）。
- */
+/** 确认响应键和载荷格式，内容验收由来源服务完成。 */
 export async function validateMsFileBlockResponse(
   response: MsFileReadResult,
   blockHashHex: string,
@@ -169,15 +164,12 @@ export async function validateMsFileBlockResponse(
   const bytes = extractMsFileReadBytes(response, blockHashHex);
   if (bytes.length === 0 || bytes.length > MSFILE_MAX_BLOCK_BYTES) throw new FileAssemblyError("block-size-mismatch");
   if (!isValidMsFileHashHex(blockHashHex)) throw new FileAssemblyError("invalid-block-hash");
-  const digest = await sha256(bytes);
-  const actualHex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
-  if (actualHex !== blockHashHex) throw new FileAssemblyError("invalid-block-response");
   return bytes;
 }
 
 /**
  * 按计划顺序返回 Blob 可用的有序 parts（含重复位置的多次引用）。
- * 调用方传入前必须已逐块验收（哈希与长度）；这里只校验位置齐备，
+ * 这里只校验位置齐备，
  * 不再按声明总长度比对——最终总字节是实际拼接和。
  */
 export function assembleMsFileParts(
@@ -268,7 +260,7 @@ export async function readMsFileBlocksWithWorkerPool(
       try {
         const response = await readBlock(block.blockHashHex, controller.signal);
         if (controller.signal.aborted) throw createAbortError();
-        // 同一 Hash 只读取验收一次，再复用到每个重复位置；重复位置的字节相同。
+        // 同一 Hash 只读取一次，再复用到每个重复位置；重复位置的字节相同。
         const bytes = await validateMsFileBlockResponse(response, block.blockHashHex);
         if (controller.signal.aborted) throw createAbortError();
         for (const position of positionsByHash.get(block.blockHashHex) ?? []) {

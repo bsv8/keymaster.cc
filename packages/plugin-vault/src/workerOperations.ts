@@ -18,6 +18,7 @@ export interface VaultWorkerOperationsPorts {
   publishSession(cause: "unlock" | "lock" | "change-password" | "reset-wallet"): void;
   clearActivationCredential(): void;
   storage: {
+    persistence: VaultWorkerWalletControl["persistence"];
     cancelRequests(): void; failure(error: unknown): void; errorResponse(requestId: string, error: unknown): CoordinatorResponse; changed(): void; discardBinding(): void
   };
   binding: { complete(cause?: "initialize" | "unlock"): Promise<void> };
@@ -214,7 +215,7 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
   }
   const walletControl: VaultWorkerWalletControl = {
     coldStart: () => ports.wallet.requireWalletLifecycle().coldStart(),
-    persistence: async () => await ports.wallet.walletStore?.persistence() ?? { persisted: false },
+    persistence: ports.storage.persistence,
     async execute(control) {
       if (control.type === "initialize") return ports.wallet.initializeWallet(control.plan);
       if (control.type === "status" || control.type === "summary" || control.type === "cold-start") throw new Error("Storage projection is not a Vault command");

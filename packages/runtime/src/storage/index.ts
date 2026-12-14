@@ -11,3 +11,4 @@ export {
   type InMemoryModuleFileStore,
   type InMemoryModuleFileStoreOptions,
 } from "./inMemoryModuleFileStore.js";
+export { bindFiles } from "./boundFiles.js";

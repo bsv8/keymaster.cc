@@ -1,23 +1,21 @@
 import type { WalletColdStartSnapshot, WalletInitializePlan, WalletInitializeResult, WalletLifecycleEvent, WalletLifecycleService } from "@keymaster/contracts";
-import { StorageRuntimeError, type WalletStore } from "@keymaster/contracts/storage-internal";
+import { createVaultBootstrapStorage } from "./vaultBootstrapStorage.js";
+import { StorageRuntimeError, type VaultFileTransaction, type WalletVaultLifecycleStore } from "@keymaster/contracts/storage-internal";
 import {
   createWalletKeyRepository, type WalletKeyRepository, createWalletLifecycleService,
 } from "./coordinator.js";
 export interface VaultWalletWorkerPorts {
   session(): { walletGeneration: string; sessionEpoch: string; runGeneration: string };
   commit(patch: { walletGeneration?: string }): void;
-  createStore(): WalletStore;
-  bootstrapStorage(store: WalletStore): {
-    keys: Parameters<typeof createWalletKeyRepository>[0]; lifecycle: Parameters<typeof createWalletLifecycleService>[0]["store"];
-  };
+  files: VaultFileTransaction;
+  lifecycle: Omit<WalletVaultLifecycleStore, "initializeKey">;
   unavailable(message: string): Error;
   transitions: Pick<Parameters<typeof createWalletLifecycleService>[0], "revokeGrants" | "establishSession" | "adoptUnlockedKey">;
   binding: { installRoot(): Promise<void>; loadSettings(): Promise<void>; ensureStorage(): Promise<unknown>; ensureTasks(): Promise<void>; complete(cause: "initialize"): Promise<void>; lock(reason: string): Promise<void> };
 }
 /** 唯一 Key 仓储、钱包生命周期与冷启动事实归 Vault；公共层只编排会话提交。 */
 export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
-  let walletStore: WalletStore | undefined;
-
+  const vaultStorage = createVaultBootstrapStorage(ports.files, ports.lifecycle);
   let walletKeys: WalletKeyRepository | undefined;
 
   let walletLifecycle: ReturnType<typeof createWalletLifecycleService> | undefined;
@@ -59,13 +57,7 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
   }
 
   async function bootstrapWalletStorage(): Promise<void> {
-    if (!walletStore) {
-      walletStore = ports.createStore();
-    }
-    const vaultStorage = ports.bootstrapStorage(walletStore);
-    if (!walletKeys) {
-      walletKeys = createWalletKeyRepository(vaultStorage.keys);
-    }
+    walletKeys ??= createWalletKeyRepository(vaultStorage.keys);
     walletLifecycle = createWalletLifecycleService({
       store: vaultStorage.lifecycle,
       keys: walletKeys,
@@ -80,7 +72,7 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
       runGeneration: () => ports.session().runGeneration,
       currentSessionEpoch: () => ports.session().sessionEpoch,
     });
-    // 冷启动只读 meta 与固定 KeyHold；这里不恢复任何运行态授权。
+    // 冷启动只读固定的 KeyHold 和网络文件；这里不恢复任何运行态授权。
     storageColdStartState = await walletLifecycle.coldStart();
     if (storageColdStartState.state === "ready") {
       ports.commit({ walletGeneration: storageColdStartState.walletGeneration ?? ports.session().walletGeneration });
@@ -133,11 +125,9 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
     return result;
   }
   return {
-    get walletStore() { return walletStore; }, set walletStore(value: typeof walletStore) { walletStore = value; },
     get walletKeys() { return walletKeys; }, set walletKeys(value: typeof walletKeys) { walletKeys = value; },
     get walletLifecycle() { return walletLifecycle; }, set walletLifecycle(value: typeof walletLifecycle) { walletLifecycle = value; },
     get storageColdStartState() { return storageColdStartState; }, set storageColdStartState(value: typeof storageColdStartState) { storageColdStartState = value; },
-    bootstrapStorage: ports.bootstrapStorage,
     requireWalletLifecycle,
     publishWalletLifecycleEvent,
     bootstrapWalletStorage,

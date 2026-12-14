@@ -661,7 +661,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
           {
             signal: task.controller.signal,
             onVerified: ({ verifiedBytes }) => {
-              // verifiedBytes 是本次验收块的实际字节；累计值即已验收总和。
+              // verifiedBytes 记录本次读取的实际字节数。
               if (!isCurrent(task)) return;
               setState((previous) => {
                 if (!isCurrent(task)) return previous;
@@ -686,7 +686,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
         );
         if (!isCurrent(task)) return;
         setState((previous) => ({ ...previous, phase: "assembling" }));
-        // worker pool 已按哈希逐块验收；这里按计划装配（只校验位置齐备），
+        // worker pool 已按键读取各块；这里按计划装配（只校验位置齐备），
         // 实际总字节取拼接和，不再与声明长度比对。
         const assembled = assembleMsFileParts(plan, parts);
         if (!isCurrent(task)) return;
@@ -1205,8 +1205,8 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
           ) : null}
           {state.progress && (state.phase === "seed-reading" || state.phase === "block-reading" || state.phase === "assembling" || state.phase === "preview-ready" || state.phase === "download-ready") ? (
             <div className="msfile-home-file__progress" aria-live="polite">
-              <span>{t("msfile.home.progress.blocks", { defaultValue: "已验证 Block：{{done}} / {{total}}", done: state.progress.verifiedBlocks, total: state.progress.totalBlocks })}</span>
-              <span>{t("msfile.home.progress.bytes", { defaultValue: "已验证字节：{{done}}（卖家声明：{{total}}）", done: formatBytes(state.progress.verifiedBytes), total: formatBytes(state.progress.totalBytes) })}</span>
+              <span>{t("msfile.home.progress.blocks", { defaultValue: "已读取 Block：{{done}} / {{total}}", done: state.progress.verifiedBlocks, total: state.progress.totalBlocks })}</span>
+              <span>{t("msfile.home.progress.bytes", { defaultValue: "已读取字节：{{done}}（卖家声明：{{total}}）", done: formatBytes(state.progress.verifiedBytes), total: formatBytes(state.progress.totalBytes) })}</span>
             </div>
           ) : null}
 

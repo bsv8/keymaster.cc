@@ -36,7 +36,7 @@ export interface PageUiRegistry {
   /** 使用贡献方真实 consumer 与 Scope 创建框架注册视图，归属不接受自报字符串。 */
   bind(consumer: PluginConsumer, scope: LifecycleScope): ScopedRegistryView<PageUiRegistration>;
 }
-export type PageFrameSlot = "screen-mask-status" | "unlocked-shell" | "screen-guard" | "wallet-entry" | "wallet-recovery" | "wallet-guard" | "storage-guard" | "onboarding" | "uri-action" | "ai-conversations" | "ai-session-list" | "ai-session-actions" | "ai-onboarding";
+export type PageFrameSlot = "screen-mask-status" | "unlocked-shell" | "screen-guard" | "wallet-recovery" | "wallet-guard" | "uri-action" | "ai-conversations" | "ai-session-list" | "ai-session-actions" | "ai-onboarding";
 export type ApplicationOpenMode = "iframe" | "popup";
 export interface ApplicationView {
   readonly mode: ApplicationOpenMode;
@@ -78,3 +78,7 @@ export interface PageUiRenderer {
 }
 export const PAGE_UI_REGISTRY_CAPABILITY = defineCapability<PageUiRegistry>({ kind: "local", id: "page.ui.registry", version: "1" });
 export const PAGE_UI_RENDERER_CAPABILITY = defineCapability<PageUiRenderer>({ kind: "local", id: "page.ui.renderer", version: "1" });
+
+/** 钱包入口和恢复守卫先于解锁后的 Page 注册。各自的 UI 绑定贡献插件实例。 */
+export const VAULT_ENTRY_CAPABILITY = defineCapability<{ render(): ReactNode }>({ kind: "local", id: "vault.entry", version: "1" });
+export const STORAGE_GUARD_CAPABILITY = defineCapability<{ render(children: ReactNode): ReactNode }>({ kind: "local", id: "storage.guard", version: "1" });

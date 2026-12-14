@@ -16,7 +16,7 @@ import type {
   StorageSnapshotWriteResult,
 } from "@keymaster/contracts";
 import { buildStorageSnapshotPath, storageSemanticFingerprint, validatePluginStorageDeclaration } from "@keymaster/contracts";
-import type { WalletStore } from "../local/indexedDbWalletStore.js";
+import type { WalletStore } from "@keymaster/contracts/storage-internal";
 import { StorageRuntimeError, storageErrorCode } from "../runtime/storageError.js";
 
 export interface FixedCasSnapshotStoreOptions<T> {

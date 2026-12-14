@@ -7,7 +7,7 @@ import { installWindowP2pExecutor } from "@keymaster/window-network/window";
 import { createPublicMsFileService } from "../../publicMsFileService.js";
 import { setupMsFileUriActions } from "../../setupUriActions.js";
 
-import { STORAGE_FILE_CLIENTS_CAPABILITY } from "@keymaster/contracts";
+import { createMsFileVolumes } from "@keymaster/runtime/msfile-volumes";
 import { MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
 import { bindMsFileUi, MsFileResourceProvider } from "../../MsFileResourceContext.js";
@@ -569,8 +569,8 @@ const resources: I18nPluginResources = {
       "msfile.home.media.debug.copy": "Copy Debug log",
       "msfile.home.media.debug.copied": "Copied",
       "msfile.home.media.debug.empty": "Waiting for media actions…",
-      "msfile.home.progress.blocks": "Verified Blocks: {{done}} / {{total}}",
-      "msfile.home.progress.bytes": "Verified bytes: {{done}} (seller declared: {{total}})",
+      "msfile.home.progress.blocks": "Blocks read: {{done}} / {{total}}",
+      "msfile.home.progress.bytes": "Bytes read: {{done}} (seller declared: {{total}})",
       "msfile.home.diagnostic": "Diagnostic code",
       "msfile.home.cancelled": "File fetching was cancelled.",
       "msfile.home.retry": "Retry",
@@ -588,6 +588,10 @@ const resources: I18nPluginResources = {
       "msfile.home.errors.rejected": "The read request was not approved.",
       "msfile.home.errors.download": "The browser could not create a download file.",
       "msfile.home.errors.default": "File fetching failed. Try again.",
+      "msfile.volume.title": "File area (system or app public key)",
+      "msfile.volume.system": "System files",
+      "msfile.volume.refresh": "Refresh areas",
+      "msfile.volume.failed": "Could not list application file areas.",
       "msfile.bucket.title": "Bucket storage files",
       "msfile.bucket.description": "Seeds and file blocks produced in MasterSeed format and stored in this bucket; download, preview, verify, or delete them here.",
       "msfile.bucket.bitfs.title": "BitFS purchase tasks",
@@ -682,8 +686,8 @@ const resources: I18nPluginResources = {
       "msfile.bucket.action.copied": "Copied",
       "msfile.bucket.action.copyFailed": "Copy failed",
       "msfile.bucket.status.previewing": "Reading blocks…",
-      "msfile.bucket.status.downloading": "Reading and verifying blocks…",
-      "msfile.bucket.status.verifying": "Verifying the whole entry…",
+      "msfile.bucket.status.downloading": "Reading blocks…",
+      "msfile.bucket.status.verifying": "Checking the manifest and block list…",
       "msfile.bucket.status.deleting": "Deleting…",
       "msfile.bucket.preview.title": "File preview",
       "msfile.bucket.preview.htmlTitle": "HTML safe static preview",
@@ -1245,8 +1249,8 @@ const resources: I18nPluginResources = {
       "msfile.home.media.debug.copy": "复制 Debug 日志",
       "msfile.home.media.debug.copied": "已复制",
       "msfile.home.media.debug.empty": "等待媒体动作…",
-      "msfile.home.progress.blocks": "已验证 Block：{{done}} / {{total}}",
-      "msfile.home.progress.bytes": "已验证字节：{{done}}（卖家声明：{{total}}）",
+      "msfile.home.progress.blocks": "已读取 Block：{{done}} / {{total}}",
+      "msfile.home.progress.bytes": "已读取字节：{{done}}（卖家声明：{{total}}）",
       "msfile.home.diagnostic": "诊断代码",
       "msfile.home.cancelled": "文件获取已取消。",
       "msfile.home.retry": "重试",
@@ -1264,6 +1268,10 @@ const resources: I18nPluginResources = {
       "msfile.home.errors.rejected": "读取请求未获批准。",
       "msfile.home.errors.download": "浏览器无法创建下载文件。",
       "msfile.home.errors.default": "文件获取失败，请重试。",
+      "msfile.volume.title": "文件区（系统或应用公钥）",
+      "msfile.volume.system": "系统文件区",
+      "msfile.volume.refresh": "刷新文件区",
+      "msfile.volume.failed": "无法列出应用文件区。",
       "msfile.bucket.title": "桶存储文件",
       "msfile.bucket.description": "按 MasterSeed 格式存入本桶的种子与文件块；可直接下载、预览、校验或删除。",
       "msfile.bucket.bitfs.title": "BitFS 购买任务",
@@ -1358,8 +1366,8 @@ const resources: I18nPluginResources = {
       "msfile.bucket.action.copied": "已复制",
       "msfile.bucket.action.copyFailed": "复制失败",
       "msfile.bucket.status.previewing": "正在读取文件块…",
-      "msfile.bucket.status.downloading": "正在读取并校验文件块…",
-      "msfile.bucket.status.verifying": "正在完整校验…",
+      "msfile.bucket.status.downloading": "正在读取文件块…",
+      "msfile.bucket.status.verifying": "正在检查清单和文件块是否齐全…",
       "msfile.bucket.status.deleting": "正在删除…",
       "msfile.bucket.preview.title": "文件预览",
       "msfile.bucket.preview.htmlTitle": "HTML 安全静态预览",
@@ -1406,7 +1414,8 @@ const msfilePluginDefinition = {
     const coordinator = ctx.capability(MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY).bind(ctx.consumer, ctx.scope) as MsFileCoordinatorControl | undefined;
     if (!coordinator) throw new Error("MSFile Coordinator control is unavailable");
     ctx.provide(MSFILE_COORDINATOR_CONTROL_CAPABILITY, coordinator);
-    const contentStore = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
+    const volumes = createMsFileVolumes(ctx.scope.signal, ctx.instanceId);
+    const contentStore = volumes.system;
     const lane = new MsFileP2pLane();
     // 缺省值按钱包网络查询；代理的初始占位在首次读取时才解析网络，setup 本身不猜测。
     const walletState = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
@@ -1425,11 +1434,11 @@ const msfilePluginDefinition = {
         if (!supplier.builtin) await service.deleteSupplier(supplier.supplierPublicKeyHex);
       }
     });
-    ctx.provide(MSFILE_CONTENT_CAPABILITY, createMsFileContent(contentStore, ctx.scope.signal));
+    ctx.provide(MSFILE_CONTENT_CAPABILITY, createMsFileContent(contentStore, ctx.scope.signal, volumes.app));
     const stopNetwork = installWindowP2pExecutor(coordinator, "msfile", lane);
     ctx.onDispose(stopNetwork);
     ctx.provide(MSFILE_SERVICE_CAPABILITY, createPublicMsFileService(service, () => ctx.scope.assertActive()));
-    // 桶存储服务复用同一 owner 文件根；MasterSeed 算法来自官方 SDK。
+    // 系统文件区独立于钱包；MasterSeed 算法来自官方 SDK。
     // 自有导入完整入库后经控制面通知 Worker 侧采集队列；购买/下载路径
     // 不经过 bucketService.upload，不会通知。
     const bucketService = createMsFileBucketService({
@@ -1448,6 +1457,13 @@ const msfilePluginDefinition = {
       },
     });
     ctx.provide(MSFILE_BUCKET_SERVICE_CAPABILITY, bucketService);
+    const picker = {
+      listApps: volumes.listApps,
+      appService(key: string) {
+        const { updateDescription, ...files } = createMsFileBucketService({ store: volumes.app(key), coordinator });
+        return files;
+      },
+    };
     registerFileResources(ctx, service, resourcePorts);
 
     // business.registry 支持在 home 域尚未加载时追加入口；home 插件加载后
@@ -1466,7 +1482,7 @@ const msfilePluginDefinition = {
     pages.view.register({
       ...views.msfileBucketStorage,
       label: { key: "msfile.bucket.title", fallback: "Bucket storage files" },
-      render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileBucketPage) }),
+      render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileBucketPage, picker) }),
     });
     const settingsRouteId = views.msfileSettings.id;
     pages.view.register({
@@ -1475,7 +1491,7 @@ const msfilePluginDefinition = {
       render: () => createElement(MsFileResourceProvider, { reader, children: createElement(MsFileSettings) }),
     });
     // Bind once per plugin instance so parent renders preserve card state and tasks.
-    const BucketHomeWidget = bindMsFileUi(ctx, MsFileBucketHomeWidget);
+    const BucketHomeWidget = bindMsFileUi(ctx, () => createElement(MsFileBucketHomeWidget, picker));
     pages.view.register({ ...views.msfileBucketHome, label: "MSFile", space: { id: "msfile.files", label: { key: "msfile.home.space", fallback: "Files" }, order: 600 }, order: 20, visibleWhen: ({ unlocked }) => unlocked, render: () => createElement(BucketHomeWidget) });
     const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
     business.registerFeature(MSFILE_PLUGIN_ID, "home", {

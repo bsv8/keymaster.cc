@@ -476,7 +476,6 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     runtimeSlotBindings: { ...storagePrivateSlotBindings("default"), ...connectPrivateSlotBindings("default"), ...marketPrivateSlotBindings("default"), ...settingsPrivateSlotBindings("default") },
     capabilities: [...coordinatorClientBindings(pluginId => createPluginCoordinatorFacade(coordinatorClient, pluginId)),
       ...createScopedStorageClients(createStorageBindingAuthority(coordinatorClient as SessionCoordinatorClient & StorageBindingCoordinatorClient, {
-        getPageWallet: () => coordinatorClient.getBootstrapSnapshot(),
         getWalletGeneration: () => coordinatorClient.getBootstrapSnapshot().walletGeneration,
         getSessionEpoch: () => coordinatorClient.getBootstrapSnapshot().sessionEpoch,
         getRunGeneration: () => coordinatorClient.getBootstrapSnapshot().runGeneration,

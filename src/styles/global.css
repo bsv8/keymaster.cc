@@ -460,7 +460,7 @@ dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-beh
   .onboarding-shell__panel { padding: 20px 16px 18px; border-radius: 12px; }
 }
 
-/* Onboarding header：品牌 + 安全说明 + 主题/语言切换。
+/* Onboarding header：品牌 + 安全说明 + 语言切换。
  * 视觉独立于 unlocked 顶栏：浅底 + 暖色重点 + 大圆角。
  */
 .onboarding-header {
@@ -528,16 +528,7 @@ dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-beh
   .onboarding-header__note { font-size: 11px; }
 }
 
-/* Theme toggle 的 onboarding 变体：触发按钮在 header 中更紧凑。 */
-.theme-toggle--onboarding .theme-toggle__button {
-  padding: 6px 10px;
-  font-size: 12px;
-  background: transparent;
-  border: 1px solid var(--border);
-}
-.theme-toggle--onboarding .theme-toggle__label { max-width: 100px; }
-
-/* Language switch 在 onboarding header 中也是同样的紧凑壳层。 */
+/* 钱包入口使用紧凑的语言切换按钮。 */
 .onboarding-header__actions .language-switch__button {
   padding: 6px 10px;
   font-size: 12px;

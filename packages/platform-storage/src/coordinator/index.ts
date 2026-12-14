@@ -2,16 +2,6 @@
 //
 // 这个入口会被打进 SharedWorker，所以它不含页面 manifest 与 React 设置界面；
 // 旧实现里的 S3 客户端、桶 Provider 与 multipart 仓储已全部移除。
-export {
-  createIndexedDbWalletStore,
-  WALLET_DATABASE_NAME,
-  WALLET_OBJECT_STORE,
-  WALLET_INDEX_STORE,
-  WALLET_LIST_DEFAULT_LIMIT,
-  WALLET_LIST_MAX_LIMIT,
-  WALLET_SCHEMA_VERSION,
-} from "../local/indexedDbWalletStore.js";
-export type { WalletStore } from "../local/indexedDbWalletStore.js";
 export { createModuleFileStore } from "../storage-access/wallet/moduleFileStore.js";
 export { createFixedCasSnapshotStore } from "../snapshot/fixedCasSnapshotStore.js";
 export { createPlatformRootStore } from "../storage-access/platform-root/platformRootStore.js";
@@ -26,7 +16,6 @@ export type { StorageBrowseAuthorization, StorageBrowseRuntime, StorageBrowseSer
 export { detectBrowsePreview } from "../runtime/storageBrowsePreview.js";
 export { DIRECTORY_CONTENT_TYPE, DIRECTORY_MARKER_NAME } from "../runtime/storageBrowsePaths.js";
 
-export { createWalletStoreActivity } from "./walletStoreActivity.js";
 export { createStorageDataQueue, STORAGE_DATA_CONCURRENCY, STORAGE_DATA_MAX_QUEUE } from "./storageDataQueue.js";
 
 export { createStorageDataExecutor } from "./storageDataExecutor.js";

@@ -67,4 +67,4 @@ export interface StorageOwnerBinding {
 export type { WalletStore, WalletObject, WalletObjectMeta, WalletWriteCondition, WalletPutResult, WalletBatchOperation, WalletBatchCondition, WalletBatchInput, WalletBatchResult } from "./walletStoreInternal.js";
 export { StorageRuntimeError, storageErrorCode, type StorageDiagnostic } from "./runtimeError.js";
 
-export { WALLET_INITIALIZATION_PATH, type WalletVaultFiles, type WalletVaultKeyStore, type WalletVaultLifecycleStore } from "./walletStoreInternal.js";
+export { WALLET_INITIALIZATION_PATH, type VaultFileTransaction, type WalletVaultFiles, type WalletVaultKeyStore, type WalletVaultLifecycleStore } from "./walletStoreInternal.js";

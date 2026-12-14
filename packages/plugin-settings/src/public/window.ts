@@ -1,3 +1,4 @@
+import { DISPLAY_SETTINGS } from "@keymaster/contracts";
 import { definePluginContract } from "webloom-framework";
 
 export const views = {} as const;
@@ -10,6 +11,6 @@ export default definePluginContract({
   scopeKind: "root",
   resources: Object.values(resourcePorts),
   views: Object.values(views),
-  provides: [],
+  provides: [DISPLAY_SETTINGS],
   dependencies: [],
 });

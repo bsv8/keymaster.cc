@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./msfile-volumes": "./src/storage/msFileVolumes.ts",
+    "./wallet-engine": "./src/storage/walletEngine.ts",
     "./storage": "./src/storage/index.ts",
     "./assembly": "./src/assembly.ts"
   },

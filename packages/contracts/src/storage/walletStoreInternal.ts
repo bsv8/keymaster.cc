@@ -53,7 +53,7 @@ export interface WalletStore {
   readMeta(): Promise<WalletObject | undefined>;
   /** Upgrade only: delete retired wallet-state markers, preserving Key/business objects. */
   cleanupLegacyMarkers?(): Promise<void>;
-  /** 读取唯一 KeyHold 的原始字节。 */
+  /** 同一事务读取两个固定启动文件。 */
   readBootstrapFiles(): Promise<{ key?: WalletObject; network?: WalletObject }>;
   /** 读取一个对象;不存在返回 undefined。 */
   get(path: string, options?: { ifRevision?: number; signal?: AbortSignal }): Promise<WalletObject | undefined>;
@@ -86,9 +86,12 @@ export interface WalletStore {
 
 /** Vault 冷启动前的私有端口；不授予列举、Range、删除或连接管理能力。 */
 export interface WalletVaultFiles { key: Uint8Array; network: Uint8Array }
+export interface VaultFileTransaction {
+  readBootstrapFiles(): Promise<{ key?: WalletObject; network?: WalletObject }>;
+  commit(files: WalletVaultFiles, key: WalletWriteCondition, network: WalletWriteCondition): Promise<WalletBatchResult>;
+}
 export interface WalletVaultKeyStore {
-  readKey(): Promise<{ key?: WalletObject; network?: WalletObject }>;
-  readRecoveryKey(): Promise<WalletObject | undefined>;
+  readBootstrapFiles(): Promise<{ key?: WalletObject; network?: WalletObject }>;
   writeKey(files: WalletVaultFiles, condition: WalletWriteCondition): Promise<WalletPutResult>;
 }
 /** 初始化必须保留单事务提交；该端口只由可信 Worker 装配发放。 */

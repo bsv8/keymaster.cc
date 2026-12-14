@@ -61,7 +61,7 @@ export interface BuiltinPluginRuntimeUnitDeclaration {
  * 产品的多条记录表示多个物理运行单元，而不是多个用户产品。
  */
 export const BUILTIN_PLUGIN_RUNTIME_UNIT_CATALOG = [
-  { productId: "page", unitId: "page.window", runtime: "window-main", scopeKind: "root" },
+  { productId: "page", unitId: "page.window", runtime: "window-main", scopeKind: "owner-session" },
   { productId: "scan", unitId: "scan.window", runtime: "window-main", scopeKind: "root" },
   { productId: "storage", unitId: "storage.window", runtime: "window-main", scopeKind: "storage" },
   { productId: "storage", unitId: "storage.coordinator-worker", runtime: "shared-worker", scopeKind: "storage" },

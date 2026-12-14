@@ -1,7 +1,8 @@
+import { ScopedPluginConsumerProvider } from "@keymaster/runtime";
+import { STORAGE_GUARD_CAPABILITY } from "@keymaster/contracts";
+import { observeOptionalCapability } from "@keymaster/runtime";
 import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
-import { APPEARANCE_SETTINGS, type Appearance } from "../public/appearance.js";
-import { PRIVATE_APPEARANCE } from "./appearance.js";
 import { runtimeUnit } from "@keymaster/contracts";
 import windowContract from "../public/window.js";
 import workerContract from "../public/worker.js";
@@ -224,19 +225,6 @@ const storagePlatformPluginDefinition = {
     const coordinator = ctx.capability(STORAGE_COORDINATOR_CLIENT_BINDING_CAPABILITY).bind(ctx.consumer, ctx.scope) as StorageCoordinatorControl | undefined;
     if (!coordinator) throw new Error("Storage Coordinator control is unavailable");
     const service = new StorageRpcProxy(coordinator);
-    // Storage 实例随钱包身份重建。无身份时只通知 Page 保留标签页内的选择。
-    const { walletGeneration } = coordinator.getBootstrapSnapshot();
-    const appearance = () => ctx.privateCapability(PRIVATE_APPEARANCE);
-    ctx.provide(APPEARANCE_SETTINGS, Object.freeze({
-      read: async () => walletGeneration ? appearance().call({ walletGeneration, action: "read" }) : undefined,
-      save: async (patch: Appearance) => {
-        if (!walletGeneration) throw new Error("Wallet identity unavailable");
-        await appearance().call({ walletGeneration, action: "save", patch });
-      },
-      reset: async () => {
-        if (walletGeneration) await appearance().call({ walletGeneration, action: "reset" });
-      },
-    }));
     // 浏览代理与控制器共用同一个端口：Worker 按 clientId 归属会话，因此
     // 两者关闭顺序不需要额外协调。
     const browse = new StorageBrowseRpcProxy({
@@ -250,37 +238,6 @@ const storagePlatformPluginDefinition = {
     // 页面闭包只捕获本实例的私有服务；注册数据不携带服务对象。
     const privateContents = (Component: import("react").ComponentType) => createElement(StoragePrivateProvider, {
       service: browse, controller: service, children: createElement(Component),
-    });
-    const pages = ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope);
-    pages.view.register({ ...views.storageGuard, label: "Storage",
-      render: location => createElement(StorageUnavailableGuard, { service, children: location.children }) });
-    pages.view.register({ ...views.storageBrowse,
-      label: { key: "storage.browse.business.label", fallback: "Local storage" },
-      render: () => privateContents(StorageBrowsePage),
-    });
-    pages.view.register({ ...views.storagePersistence, order: 0,
-      label: { key: "storage.status.title", fallback: "Local storage" }, render: () => privateContents(IndexedDbPersistenceBar),
-    });
-    // 「设置」域由 Page 拥有，各产品把自己的设置页注册成它的 feature；存储浏览器
-    // 同样如此。此前本插件自建 domain，侧边栏因此多出一个与「设置」并列的一级
-    // 分组，而面包屑、本页注释与 docs/存储.md 说的都是「设置 → 存储」。
-    //
-    // 这里只改导航归属，不改权限：全钱包浏览能力仍只在本包的私有跨单元契约里
-    // 声明，普通插件与 Connect App 照样拿不到。
-    //
-    // 注意 `entry.routeId` 指向上方注册的 page id（storage.browse），与这里的
-    // feature id 是两套身份；feature id 用 settings.* 前缀与其它设置项保持一致。
-    const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
-    business.registerFeature(ctx.pluginId, "settings", {
-      id: "settings.storagebrowse",
-      label: { key: "storage.browse.business.label", fallback: "Local storage" },
-      order: 60,
-      icon: "HardDrive",
-      entry: {
-        path: "/settings/storage",
-        routeId: "storage.browse",
-        visibleWhen: ({ unlocked }) => unlocked,
-      },
     });
     ctx.scope.onRevoke(() => browse.dispose());
 
@@ -298,17 +255,56 @@ const storagePlatformPluginDefinition = {
       invalidation: "immediate",
     });
 
-    const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
-    breadcrumbs.register({
-      id: "storage.browse.crumbs",
-      order: 6,
-      match: (path) => path === "/settings/storage",
-      resolve: () => [
-        // 第一段与 /settings/plugins 保持一致：不可点击的“设置”分类节点，
-        // 因此不产生一个指向已不存在的 /settings 聚合页的链接。
-        { label: { key: "storage.browse.crumb.settings", fallback: "Settings" } },
-        { label: { key: "storage.browse.crumb.browse", fallback: "Storage" } },
-      ],
+    ctx.provide(STORAGE_GUARD_CAPABILITY, {
+      render: children => createElement(ScopedPluginConsumerProvider, {
+        consumer: ctx.consumer, children: createElement(StorageUnavailableGuard, { service, children }),
+      }),
+    });
+
+    observeOptionalCapability(ctx, PAGE_UI_REGISTRY_CAPABILITY, registry => {
+      const pages = registry.bind(ctx.consumer, ctx.scope);
+      pages.view.register({ ...views.storageBrowse,
+        label: { key: "storage.browse.business.label", fallback: "Local storage" },
+        render: () => privateContents(StorageBrowsePage),
+      });
+      pages.view.register({ ...views.storagePersistence, order: 0,
+        label: { key: "storage.status.title", fallback: "Local storage" }, render: () => privateContents(IndexedDbPersistenceBar),
+      });
+      // 「设置」域由 Page 拥有，各产品把自己的设置页注册成它的 feature；存储浏览器
+      // 同样如此。此前本插件自建 domain，侧边栏因此多出一个与「设置」并列的一级
+      // 分组，而面包屑、本页注释与 docs/存储.md 说的都是「设置 → 存储」。
+      //
+      // 这里只改导航归属，不改权限：全钱包浏览能力仍只在本包的私有跨单元契约里
+      // 声明，普通插件与 Connect App 照样拿不到。
+      //
+      // 注意 `entry.routeId` 指向上方注册的 page id（storage.browse），与这里的
+      // feature id 是两套身份；feature id 用 settings.* 前缀与其它设置项保持一致。
+      const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
+      business.registerFeature(ctx.pluginId, "settings", {
+        id: "settings.storagebrowse",
+        label: { key: "storage.browse.business.label", fallback: "Local storage" },
+        order: 60,
+        icon: "HardDrive",
+        entry: {
+          path: "/settings/storage",
+          routeId: "storage.browse",
+          visibleWhen: ({ unlocked }) => unlocked,
+        },
+      });
+      const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
+      breadcrumbs.register({
+        id: "storage.browse.crumbs",
+        order: 6,
+        match: (path) => path === "/settings/storage",
+        resolve: () => [
+          // 第一段与 /settings/plugins 保持一致：不可点击的“设置”分类节点，
+          // 因此不产生一个指向已不存在的 /settings 聚合页的链接。
+          { label: { key: "storage.browse.crumb.settings", fallback: "Settings" } },
+          { label: { key: "storage.browse.crumb.browse", fallback: "Storage" } },
+        ],
+      });
+      // Page 退出时销毁整套注册表。
+      return () => {};
     });
 
     // scoped registry 会随 Storage 插件 scope 一起被精确回收；teardown 只负责

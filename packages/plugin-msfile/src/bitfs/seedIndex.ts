@@ -7,7 +7,7 @@ import { inspectLocalMsFileSeed } from "../storage/msfileSeedStore.js";
 const META_PATTERN = /^meta\/([0-9a-f]{64})\.json$/u;
 /** 10,000 Seed 验收场景采用的分页大小，避免一次加载全部元数据字节。 */
 export const BITFS_SEED_INDEX_PAGE_SIZE = 200;
-/** 索引完整性检查并发；每项只保留摘要，不保留 Seed/Block 字节。 */
+/** 元数据读取并发；每项只保留摘要，不保留 Seed/Block 字节。 */
 export const BITFS_SEED_INDEX_VERIFY_CONCURRENCY = 4;
 
 export interface BitfsSeedIndexEntry {
@@ -40,7 +40,7 @@ export class BitfsSeedIndex {
   /** 定向失效；上传/买入完成后可随后调用 refresh。 */
   invalidate(seedHashHex: string): void { this.entries.delete(seedHashHex); }
 
-  /** 分页重建索引；迟到页或校验结果不能写入新 generation。 */
+  /** 分页重建索引；迟到页或读取结果不能写入新 generation。 */
   async build(store: BorrowedModuleFileStore, signal?: AbortSignal): Promise<number> {
     const generation = ++this.generation;
     this.entries.clear();

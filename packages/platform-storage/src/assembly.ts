@@ -5,6 +5,3 @@ export { removeRetiredPluginIntent } from "./runtime/removeRetiredPluginIntent.j
 export { StorageBrowseCoordinator } from "./coordinator/storageBrowseCoordinator.js";
 
 export { createScopedStorageClients } from "./coordinator/scopedStorageClients.js";
-
-export { createVaultBootstrapStorage } from "./coordinator/vaultBootstrapStorage.js";
-export { PRIVATE_APPEARANCE, createAppearanceHandler } from "./internal/appearance.js";

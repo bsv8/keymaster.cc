@@ -13,7 +13,7 @@ import type { MsFileServiceImpl } from "../../msfileService.js";
 
 export default function createMsfileWorkerPlugin(ports: {
   bridge: WindowP2pExecutorBridge;
-  lifecycle: Pick<ReturnType<typeof createMsFileWorkerLifecycle>, "bindBridge" | "service" | "startSeller" | "disposeInstance">;
+  lifecycle: Pick<ReturnType<typeof createMsFileWorkerLifecycle>, "bindBridge" | "volumes" | "service" | "startSeller" | "disposeInstance">;
   release(reason: string): void;
   clearNetworks(): void;
   start(instanceId: string, stores: { ownerPublicKeyHex: string; settings: BorrowedModuleFileStore; appSettings: BorrowedModuleFileStore; settingsService: () => import("@keymaster/contracts").SettingsService },
@@ -51,7 +51,7 @@ export default function createMsfileWorkerPlugin(ports: {
         startSeller: signal => ports.lifecycle.startSeller(service, ownerPublicKeyHex, AbortSignal.any([signal, context.scope.signal])),
       }),
       bindApi(MSFILE_SERVICE_CAPABILITY, createPublicMsFileService(service, () => context.scope.assertActive())),
-      bindApi(MSFILE_CONNECT_FILES_CAPABILITY, createMsFileConnectFiles(settings, context.scope.signal)),
+      bindApi(MSFILE_CONNECT_FILES_CAPABILITY, { forApp: (key: string) => createMsFileConnectFiles(ports.lifecycle.volumes().app(key), context.scope.signal) }),
     ];
   });
 }

@@ -29,16 +29,7 @@ const OPTIONS_META: ReadonlyArray<Omit<Option, "labelKey" | "hintKey">> = [
   { mode: "dark", Icon: Moon }
 ];
 
-export interface ThemeToggleProps {
-  /**
-   * 视觉变体：默认 `topbar`——沿用顶栏按钮样式（紧凑）；
-   * `onboarding` 用于首启 onboarding header，视觉略大、留白更多，
-   * 与 OnboardingHeader 的轻量壳层对齐。
-   */
-  variant?: "topbar" | "onboarding";
-}
-
-export function ThemeToggle({ variant = "topbar" }: ThemeToggleProps) {
+export function ThemeToggle() {
   const { mode, theme, setMode } = useTheme();
   const { t } = usePluginI18n();
   // 触发 languageChanged 重渲染：切语言后下拉项 label / hint 热更新。
@@ -106,7 +97,7 @@ export function ThemeToggle({ variant = "topbar" }: ThemeToggleProps) {
       : t(current.labelKey);
 
   return (
-    <div className={`theme-toggle theme-toggle--${variant}`} ref={rootRef}>
+    <div className="theme-toggle theme-toggle--topbar" ref={rootRef}>
       <button
         type="button"
         className={`theme-toggle__button ${open ? "is-open" : ""}`}

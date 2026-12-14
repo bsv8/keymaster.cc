@@ -9,7 +9,7 @@
 //     作为完整值替换。任务名含点，必须作为一个段。
 //   - 按存在性判断覆盖：合法的 false、0、空串和空列表均为有效覆盖。
 
-import { defineCapability } from "webloom-framework";
+import { defineApi, defineCapability } from "webloom-framework";
 import type { BsvNetwork } from "./networkIdentity.js";
 import { getSettingsDefaults, getDisplayDefaults } from "./settingsDefaults.js";
 import { normalizeMsFileSatoshiAmount, type MsFileBitfsBuyerSettings, type MsFileGlobalPriceSettings,
@@ -239,4 +239,21 @@ export const SETTINGS_SERVICE_CAPABILITY = defineCapability<SettingsService>({
   kind: "local",
   id: "settings.service",
   version: "1",
+});
+
+export const THEME_MODES = ["auto", "light", "dark"] as const;
+export const ACCENT_IDS = ["orange", "blue", "green", "purple"] as const;
+export type Appearance = {
+  mode?: typeof THEME_MODES[number];
+  accent?: typeof ACCENT_IDS[number];
+};
+
+
+export interface DisplaySettings {
+  read(): Promise<Appearance>;
+  patch(changes: Appearance): Promise<void>;
+}
+export const DISPLAY_SETTINGS = defineApi<DisplaySettings>({
+  id: "settings.display", version: "1",
+  methods: { read: { allow: ["page"] }, patch: { allow: ["page"] } },
 });

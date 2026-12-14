@@ -1,26 +1,13 @@
-// src/i18n/LanguageSwitch.tsx
-// 顶栏语言切换 widget。
-// 设计缘由：
-//   - shell 层 UI 增强，与 ThemeToggle 同性质，直接挂在 Topbar 而不走 topbar.registry。
-//   - 触发按钮使用 ui-button--ghost，与顶栏「锁定」按钮同高、同边框风格，
-//     保证顶栏右侧控件视觉一致。
-//   - 选项：English / 简体中文。**不提供「跟随浏览器」入口**：
-//     浏览器语言不像主题颜色会随系统变化，切换频率极低；用户一旦手动选定，
-//     就该长期生效，不再回退到跟随浏览器。
-//   - 首次启动仍按浏览器语言映射（applyInitialLanguage），作为没手动选过时的兜底。
-//   - 复用 i18n.service.setLanguage，持久化与热切换走同一入口。
-//   - 点击外部 / Esc 关闭下拉。
-
 import { useEffect, useRef, useState } from "react";
 import { Globe, Check } from "lucide-react";
-import { Button } from "@keymaster/ui";
-import { usePluginI18n } from "@keymaster/runtime";
+import { Button } from "./Button.js";
+import type { I18nService } from "@keymaster/contracts";
 import type { SupportedLanguage } from "@keymaster/contracts";
 
 const SUPPORTED: SupportedLanguage[] = ["en", "zh-CN"];
 
-export function LanguageSwitch() {
-  const { t, language, setLanguage } = usePluginI18n();
+export function LanguageSwitch({ i18n }: { i18n: Pick<I18nService, "t" | "language" | "setLanguage"> }) {
+  const { t, language, setLanguage } = i18n;
   // 触发 languageChanged 重渲染：切换后按钮 label / 当前高亮项立即更新。
   const currentLang = language();
 

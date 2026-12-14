@@ -19,7 +19,6 @@ export type FinalIoAuditOperation =
   | "storage.module.files"
   | "storage.owner.files"
   /** 只读存储浏览（设置 → 存储）的最终 I/O 边界。 */
-  | "storage.appearance"
   | "storage.browse"
   | "storage.retired-plugin-intent.cleanup"
   | "msfile.data"

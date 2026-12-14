@@ -277,7 +277,7 @@ export interface ConnectServiceDeps {
    */
   msfileService?: MsFileService;
   getMsfileService?: () => MsFileFileService | undefined;
-  getMsfileFiles?: () => MsFileConnectFiles | undefined;
+  getMsfileFiles?: () => import("@keymaster/contracts").MsFileConnectVolumes | undefined;
   getBitfsService?: () => BitfsConnectService | undefined;
   /** Keymaster 本地 catalog resolver；不得反向依赖 plugin-market。 */
   /** 延迟读取 resolver，避免 protocol -> apps capability 初始化循环。 */
@@ -3227,7 +3227,7 @@ export class ConnectServiceImpl implements ConnectService {
     const service = this.currentMsfileService();
     if (!service) throw protocolError("msfile_unavailable", "MSFile service is unavailable");
     const session = await this.requireConnectSession(rec, walletPublicKeyHex);
-    if (!session.origin) {
+    if (!session.origin || !session.authorizationId || !session.appPublicKeyHex) {
       throw protocolError("msfile_identity_required", "MSFile requires a verified app identity proof snapshot");
     }
     return {
@@ -3236,6 +3236,8 @@ export class ConnectServiceImpl implements ConnectService {
         ...session.networkIdentity,
         walletPublicKeyHex: session.ownerPublicKeyHex,
         transportOrigin: rec.origin,
+        authorizationId: session.authorizationId,
+        appPublicKeyHex: session.appPublicKeyHex,
         ownerPublicKeyHex: session.ownerPublicKeyHex,
         origin: session.origin
       }
@@ -3243,19 +3245,19 @@ export class ConnectServiceImpl implements ConnectService {
   }
 
   private async requireConnectFiles(rec: RequestRecord): Promise<MsFileConnectFiles> {
-    await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
-    const files = this.deps.getMsfileFiles?.();
+    const { context } = await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
+    const files = this.deps.getMsfileFiles?.()?.forApp(context.appPublicKeyHex);
     if (!files) throw protocolError("msfile_unavailable", "MSFile content service is unavailable");
     this.receiver.assertCurrent(rec.protocol);
     return files;
   }
 
-  private async requireBitfs(rec: RequestRecord): Promise<BitfsConnectService> {
-    await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
+  private async requireBitfs(rec: RequestRecord): Promise<BitfsConnectService & ReturnType<BitfsConnectService["forApp"]>> {
+    const { context } = await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
     const trade = this.deps.getBitfsService?.();
     if (!trade) throw protocolError("msfile_unavailable", "BitFS is unavailable");
     this.receiver.assertCurrent(rec.protocol);
-    return trade;
+    return { ...trade, ...trade.forApp(context.appPublicKeyHex) };
   }
 
   private async requireConnectContent(rec: RequestRecord): Promise<NonNullable<MsFileService["connectContent"]>> {
@@ -3331,7 +3333,7 @@ export class ConnectServiceImpl implements ConnectService {
       activeMsfileReads.delete(key);
       if (follow) {
         activeMsfileReads.add(key);
-        void this.trackMsfileDownload(status, update).catch(error => {
+        void this.trackMsfileDownload(status, update, rec.verifiedAppPublicKeyHex!).catch(error => {
           if (!this.deps.runtimeSignal?.aborted) traceDev("keymaster.connect.content", "tracking.failed", () => ({ error }));
         }).finally(() => activeMsfileReads.delete(key));
       }
@@ -3465,7 +3467,7 @@ export class ConnectServiceImpl implements ConnectService {
 
   private async observeMsfileDownload(
     status: ConnectMsFileReadRecord,
-    content: Pick<MsFileConnectFiles, "hasLocal"> & Pick<BitfsConnectService, "snapshot">,
+    content: Pick<MsFileConnectFiles, "hasLocal"> & Pick<ReturnType<BitfsConnectService["forApp"]>, "snapshot">,
     signal: AbortSignal,
     active = false,
   ): Promise<ConnectMsFileReadRecord> {
@@ -3495,12 +3497,13 @@ export class ConnectServiceImpl implements ConnectService {
   private async trackMsfileDownload(
     status: ConnectMsFileReadRecord,
     update: (status: ConnectMsFileReadRecord) => Promise<void>,
+    appPublicKeyHex: string,
   ): Promise<void> {
     const signal = this.deps.runtimeSignal;
-    const files = this.deps.getMsfileFiles?.();
+    const files = this.deps.getMsfileFiles?.()?.forApp(appPublicKeyHex);
     const trade = this.deps.getBitfsService?.();
     if (!signal || !files || !trade) return;
-    const content = { hasLocal: files.hasLocal, snapshot: trade.snapshot };
+    const content = { hasLocal: files.hasLocal, snapshot: trade.forApp(appPublicKeyHex).snapshot };
     while (!signal.aborted) {
       const next = await this.observeMsfileDownload(status, content, signal);
       signal.throwIfAborted();

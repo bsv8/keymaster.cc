@@ -8,7 +8,7 @@
 
 import { traceDev } from "@keymaster/contracts";
 import { getAppearanceDefaults } from "@keymaster/contracts";
-import { ACCENT_IDS, THEME_MODES, type Appearance, type AppearanceSettings } from "@keymaster/platform-storage/public/appearance";
+import { ACCENT_IDS, THEME_MODES, type Appearance, type DisplaySettings } from "@keymaster/contracts";
 
 export { ACCENT_IDS, THEME_MODES };
 export type ThemeMode = typeof THEME_MODES[number];
@@ -55,9 +55,7 @@ const store: Store = {
   accent: getAppearanceDefaults().accent as Store["accent"],
 };
 
-let provider: AppearanceSettings | undefined;
-let settings: AppearanceSettings | undefined;
-let pending: Appearance = {};
+let settings: DisplaySettings | undefined;
 let revision = 0;
 let modeRevision = 0;
 let accentRevision = 0;
@@ -102,29 +100,18 @@ export function applyInitialTheme(): void {
 }
 
 function persist(patch: Appearance): void {
-  if (!settings) {
-    Object.assign(pending, patch);
-    return;
-  }
-  void settings.save(patch).catch(error => traceDev("keymaster.page.appearance", "save-failed", () => ({ error })));
+  void settings?.patch(patch).catch(error => traceDev("keymaster.page.appearance", "save-failed", () => ({ error })));
 }
 
-export function bindAppearance(next: AppearanceSettings | undefined): void {
-  if (provider === next) return;
-  provider = next;
-  settings = undefined;
+export function bindAppearance(next: DisplaySettings | undefined): void {
+  settings = next;
+  if (!next) return resetAppearance();
   const binding = ++revision;
-  if (!next) return;
-  // 创建前和读取期间的修改仅存在当前标签页。身份就绪后只合并明确改过的字段。
   void next.read().then(saved => {
-    if (binding !== revision || !saved) return;
-    settings = next;
-    const edits = pending;
-    pending = {};
-    if (edits.mode || edits.accent) persist(edits);
+    if (binding !== revision) return;
     const defaults = getAppearanceDefaults();
-    store.mode = edits.mode ?? saved.mode ?? (defaults.mode as ThemeMode);
-    store.accent = edits.accent ?? saved.accent ?? (defaults.accent as AccentId);
+    if (modeRevision < binding) store.mode = saved.mode ?? defaults.mode as ThemeMode;
+    if (accentRevision < binding) store.accent = saved.accent ?? defaults.accent as AccentId;
     store.theme = computeTheme(store.mode);
     applyTheme(store.theme);
     emit();
@@ -166,24 +153,12 @@ export function setAccent(accent: AccentId): void {
   emit();
 }
 
-export async function resetAppearance(): Promise<void> {
-  if (!provider) throw new Error("Appearance storage unavailable");
-  const reset = ++revision;
-  pending = {};
-  await provider.reset();
-  if (revision !== reset) return;
-  if (!settings) {
-    const saved = await provider.read();
-    if (revision !== reset) return;
-    if (saved) {
-      settings = provider;
-      if (pending.mode || pending.accent) persist(pending);
-      pending = {};
-    }
-  }
+/** Settings 负责清除覆盖。退出 Page 或恢复设置时只重置当前显示。 */
+export function resetAppearance(): void {
+  ++revision;
   const defaults = getAppearanceDefaults();
-  if (modeRevision < reset) store.mode = defaults.mode as typeof store.mode;
-  if (accentRevision < reset) store.accent = defaults.accent as typeof store.accent;
+  store.mode = defaults.mode as typeof store.mode;
+  store.accent = defaults.accent as typeof store.accent;
   store.theme = computeTheme(store.mode);
   applyTheme(store.theme);
   emit();

@@ -13,7 +13,7 @@ import type { StorageBrowseWallet } from "./storageBrowsePrivate.js";
 import type { StorageErrorCode } from "@keymaster/contracts";
 import type { StorageBrowseEntry, StorageBrowsePage, StorageBrowsePreview, StorageBrowseSession } from "./storageBrowseTypes.js";
 import { STORAGE_BROWSE_CURSOR_TTL_MS, STORAGE_BROWSE_DEFAULT_LIMIT, STORAGE_BROWSE_MAX_CURSORS_PER_SESSION, STORAGE_BROWSE_MAX_LIMIT, STORAGE_BROWSE_PREVIEW_CONCURRENCY, STORAGE_BROWSE_PREVIEW_MAX_BYTES } from "./storageBrowseTypes.js";
-import type { WalletObjectMeta } from "../local/indexedDbWalletStore.js";
+import type { WalletObjectMeta } from "@keymaster/contracts/storage-internal";
 import {
   BrowsePathError,
   directoryScanPrefix,

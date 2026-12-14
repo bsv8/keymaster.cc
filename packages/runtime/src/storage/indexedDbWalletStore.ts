@@ -23,7 +23,7 @@ import {
   normalizeRelativeStoragePath,
 } from "@keymaster/contracts";
 import type { StorageErrorCode } from "@keymaster/contracts";
-import { StorageRuntimeError, storageErrorCode } from "../runtime/storageError.js";
+import { StorageRuntimeError, storageErrorCode } from "@keymaster/contracts/storage-internal";
 
 /** 生产数据库名;与旧桶数据库刻意分开,避免误读旧复合主键。 */
 export const WALLET_DATABASE_NAME = "keymaster.wallet";
@@ -48,8 +48,6 @@ export interface IndexedDbWalletStoreOptions {
   indexStoreName?: string;
   /** 测试可注入时钟。 */
   now?: () => number;
-  /** 页面业务句柄在同一事务内核对钱包代次，避免 reset 后迟到写入。 */
-  walletGeneration?: string;
 }
 
 /** 字节仓库的物理形状:内嵌元数据,单仓库即可完成读取。 */
@@ -219,9 +217,12 @@ async function writeObject(
   current: WalletObjectMeta | undefined,
   contentType: string | undefined,
   timestamp: string,
+  volume: boolean,
 ): Promise<WalletObjectMeta> {
   // Startup files are the only root writes; every business object has an identity and plugin.
-  if (path !== WALLET_KEYHOLD_PATH && path !== WALLET_NETWORK_PATH
+  if (volume) {
+    if (!path.startsWith("files/")) throw fail("storage_invalid_path", "Invalid MSFile path");
+  } else if (path !== WALLET_KEYHOLD_PATH && path !== WALLET_NETWORK_PATH
     && (!/^(main|test)\/(02|03)[0-9a-f]{64}\/[a-z0-9][a-z0-9._-]{0,62}\/.+$/u.test(path)
       || path.split("/").includes(".keymaster"))) {
     throw fail("storage_invalid_path", "Wallet writes require an identity and plugin directory");
@@ -258,6 +259,20 @@ async function removeObject(
  * 提交和重置的原子性交给 IndexedDB 事务。
  */
 export function createIndexedDbWalletStore(options: IndexedDbWalletStoreOptions = {}): WalletStore {
+  return openObjectStore(options, false);
+}
+
+export function openMsFileVolume(name: string) {
+  if (!/^keymaster\.msfile\.(system|app\.0[23][a-f0-9]{64})$/u.test(name)) throw new Error("Invalid MSFile volume");
+  return openObjectStore({ databaseName: name }, true);
+}
+
+export async function listMsFileVolumes(): Promise<string[]> {
+  return (await indexedDB.databases()).flatMap(({ name }) =>
+    name?.match(/^keymaster\.msfile\.app\.(0[23][a-f0-9]{64})$/u)?.[1] ?? []).sort();
+}
+
+function openObjectStore(options: IndexedDbWalletStoreOptions, volume: boolean): WalletStore {
   const factory = options.indexedDB ?? (globalThis as typeof globalThis & { indexedDB?: IDBFactory }).indexedDB;
   if (!factory) throw fail("storage_unavailable", "IndexedDB is unavailable");
   const databaseName = options.databaseName ?? WALLET_DATABASE_NAME;
@@ -300,21 +315,7 @@ export function createIndexedDbWalletStore(options: IndexedDbWalletStoreOptions 
     const opened = await database();
     assertOpen();
     try {
-      if (!options.walletGeneration) return opened.transaction(stores, mode);
-      const names = Array.isArray(stores) ? stores : [stores];
-      const transaction = opened.transaction([...new Set([storeName, ...names])], mode);
-      try {
-        const network = await readObject(transaction.objectStore(storeName), WALLET_NETWORK_PATH);
-        const identity = network && JSON.parse(new TextDecoder().decode(network.bytes)) as { format?: string; walletGeneration?: string } | undefined;
-        if (identity?.format !== "keymaster.network" || identity.walletGeneration !== options.walletGeneration) {
-          throw fail("storage_unavailable", "IndexedDB wallet generation changed");
-        }
-        assertOpen();
-        return transaction;
-      } catch (error) {
-        transaction.abort();
-        throw error;
-      }
+      return opened.transaction(stores, mode);
     } catch (caught) {
       throw mapIndexedDbError(caught);
     }
@@ -442,7 +443,7 @@ export function createIndexedDbWalletStore(options: IndexedDbWalletStoreOptions 
       if (input.ifRevision !== undefined && (current?.revision ?? 0) !== input.ifRevision) {
         throw fail("storage_conflict", "Storage object changed");
       }
-      written = await writeObject(stores, normalized, bytes, current, input.contentType, new Date(now()).toISOString());
+      written = await writeObject(stores, normalized, bytes, current, input.contentType, new Date(now()).toISOString(), volume);
     });
     return written!;
   }
@@ -506,7 +507,7 @@ export function createIndexedDbWalletStore(options: IndexedDbWalletStoreOptions 
           operation.bytes,
           await currentMeta(path),
           operation.contentType,
-          timestamp,
+          timestamp, volume,
         );
         staged.set(path, meta);
       }

@@ -1,3 +1,4 @@
+import { createMsFileVolumes } from "@keymaster/runtime/msfile-volumes";
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
 import { createWindowP2pMsFileTransport } from "./executorTransport.js";
 import type { BorrowedModuleFileStore } from "@keymaster/contracts";
@@ -34,8 +35,15 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
   let stores: MsFileWorkerStores | undefined;
   let starting: Promise<MsFileServiceImpl> | undefined;
   let generation = 0;
+  let mounted: { lifetime: AbortController; volumes: ReturnType<typeof createMsFileVolumes> } | undefined;
+  function volumes() {
+    if (!mounted) throw new Error("MSFile volumes unavailable");
+    return mounted.volumes;
+  }
   function revoke() {
     generation += 1;
+    mounted?.lifetime.abort();
+    mounted = undefined;
     ports.revokeOperations();
     const old = service;
     service = undefined;
@@ -74,19 +82,23 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
     };
     const pending = (async () => {
       let candidate: MsFileServiceImpl | undefined;
+      const lifetime = new AbortController();
+      const files = createMsFileVolumes(lifetime.signal, crypto.randomUUID());
       try {
         candidate = await createMsFileWorkerService({
-          arbitrationServices: ports.arbitrationServices?.(),
+          volumes: files, arbitrationServices: ports.arbitrationServices?.(),
           stores: { ...boundStores, network: ports.network() }, transport: ports.fixtureTransport?.() ?? createWindowP2pMsFileTransport({ get available() { return bridge?.()?.available ?? false; }, request: executor }), assertFresh,
           onSellerSettingsChanged: settings => ports.configureSeller(candidate!, owner, settings), notifyStateChange: ports.changed,
         });
         assertFresh();
+        mounted = { lifetime, volumes: files };
         stores = boundStores;
         service = candidate;
         ports.changed();
         return candidate;
       } catch (error) {
         if (service === candidate) { service = undefined; stores = undefined; }
+        lifetime.abort();
         candidate?.dispose();
         throw error;
       }
@@ -101,5 +113,5 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
     signal.throwIfAborted();
     instance.setSellerRuntimeStatus(status);
   }
-  return { disposeInstance, bindBridge, executor, startSeller, ensure, revoke, dispose, service: () => service, stores: () => stores };
+  return { volumes, disposeInstance, bindBridge, executor, startSeller, ensure, revoke, dispose, service: () => service, stores: () => stores };
 }

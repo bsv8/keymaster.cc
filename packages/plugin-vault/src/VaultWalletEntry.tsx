@@ -20,15 +20,10 @@ import { useInternalVault } from "./VaultInternalContext.js";
 
 import { useEffect, useState } from "react";
 import { Button, EmptyState, PageHeader, TextInput } from "@keymaster/ui";
-import { usePluginCapability, useOptionalPluginCapability } from "webloom-framework/react";
 import { usePluginI18n } from "@keymaster/runtime";
 import { VAULT_SERVICE_CAPABILITY, type VaultService } from "@keymaster/contracts";
-import { PAGE_UI_RENDERER_CAPABILITY } from "@keymaster/contracts";
-import { useSyncExternalStore, type ReactNode } from "react";
-function OnboardingShell({ width, children }: { width: "narrow" | "wide" | "wizard"; children: ReactNode }) {
-  const page = usePluginCapability(PAGE_UI_RENDERER_CAPABILITY);
-  return <>{page.renderFrame("onboarding", children, width)}</>;
-}
+import { useSyncExternalStore } from "react";
+import { OnboardingShell } from "./OnboardingShell.js";
 
 type Mode = "welcome" | "new-wallet-form" | "first-time-import" | "unlock-form";
 

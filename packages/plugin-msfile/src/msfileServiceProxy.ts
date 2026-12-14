@@ -241,7 +241,7 @@ export class MsFileServiceProxy implements MsFileFileService {
   }
 
   #grantFor(ctx: MsFileConnectAppContext): Promise<string> {
-    const key = `${ctx.walletPublicKeyHex}|${ctx.bsvNetwork}|${ctx.transportOrigin}|${ctx.origin}`;
+    const key = `${ctx.authorizationId}|${ctx.appPublicKeyHex}|${ctx.walletPublicKeyHex}|${ctx.bsvNetwork}|${ctx.transportOrigin}|${ctx.origin}`;
     const existing = this.#grants.get(key);
     if (existing) return existing;
     const pending = this.#coordinator
@@ -358,9 +358,7 @@ export class MsFileServiceProxy implements MsFileFileService {
   private pageContent?: ReturnType<typeof createMsFileLocalContentSource>;
 
   usePageContent(store: BorrowedModuleFileStore): void {
-    this.pageContent = createMsFileLocalContentSource(store, {
-      onReadFailure: seedHashHex => this.#statCache.delete(seedHashHex),
-    });
+    this.pageContent = createMsFileLocalContentSource(store);
   }
 
   abortSession(walletPublicKeyHex: string): Promise<void> {

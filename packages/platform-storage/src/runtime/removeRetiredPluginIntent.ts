@@ -1,4 +1,4 @@
-import type { WalletStore } from "../local/indexedDbWalletStore.js";
+import type { WalletStore } from "@keymaster/contracts/storage-internal";
 
 /**
  * 0.6 只移除旧启停意图的专用固定快照。不扫描目录、不解析钱包业务对象，

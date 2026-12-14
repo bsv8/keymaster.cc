@@ -236,8 +236,7 @@ export type WalletFirstKeyDraft =
  * 创建或导入钱包的单一原子提交计划。
  *
  * 页面不能在提交前分步写入：密码和私钥材料只存在于页面内存，Coordinator
- * 在一个 IndexedDB 事务里同时写入 `key.json`、`.keymaster/meta` 和必要初始
- * 系统数据。只有事务完成后才报告成功。
+ * 在一个 IndexedDB 事务里同时写入 `key.json` 和 `network.json`。只有事务完成后才报告成功。
  */
 export interface WalletInitializePlan {
   /** 本次初始化操作 ID；只用于幂等与诊断，不是身份。 */

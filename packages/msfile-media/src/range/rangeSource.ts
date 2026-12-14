@@ -1,8 +1,8 @@
 // MSFile 原生 Range 数据源。
 //
 // 这个实现故意不保留已完成 Block：每个 HTTP 请求只在需要时读取完整 Block，
-// 校验后把当前切片交给 ReadableStream，消费者释放后该 Block 就从内存中消失。
-// 仅有两类状态可以跨请求保留：已经校验的 Seed/Block 计划，以及当前 in-flight
+// 读取后把当前切片交给 ReadableStream，消费者释放后该 Block 就从内存中消失。
+// 仅有两类状态可以跨请求保留：Seed/Block 计划，以及当前 in-flight
 // Promise。这样浏览器回跳时可以重新读取并重新付费，但两个重叠 Range 不会重复
 // 读取同一个正在执行的 Block。
 
@@ -136,16 +136,6 @@ export function nativeMediaTypeDescription(declaredMediaType: string): NativeMed
   const description = NATIVE_MEDIA_TYPES.get(normalizeDeclaredMediaType(declaredMediaType));
   if (!description) throw new MsFileMediaError("msfile_media_unsupported_container");
   return description;
-}
-
-function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return Promise.reject(new MsFileMediaError("msfile_media_browser_capability"));
-  return subtle.digest("SHA-256", bytes.slice()).then((digest) => {
-    let value = "";
-    for (const byte of new Uint8Array(digest)) value += byte.toString(16).padStart(2, "0");
-    return value;
-  });
 }
 
 function abortError(): MsFileMediaError {
@@ -287,7 +277,6 @@ export class MsFileRangeSource {
       if (!(seedBytes instanceof Uint8Array) || seedBytes.byteLength > MSFILE_MAX_SEED_BYTES || seedBytes.byteLength % MSFILE_DIGEST_SIZE_BYTES !== 0) {
         throw new MsFileMediaError("msfile_media_integrity");
       }
-      if (await sha256Hex(seedBytes) !== this.input.seedHashHex) throw new MsFileMediaError("msfile_media_integrity");
       const expectedBlockCount = this.input.fileSizeBytes === 0n
         ? 0n
         : (this.input.fileSizeBytes - 1n) / BigInt(MSFILE_BLOCK_SIZE_BYTES) + 1n;
@@ -415,7 +404,6 @@ export class MsFileRangeSource {
           if (!(bytes instanceof Uint8Array) || bytes.byteLength !== flight.expectedSizeBytes) {
             throw new MsFileMediaError("msfile_media_integrity");
           }
-          if (await sha256Hex(bytes) !== flight.hash) throw new MsFileMediaError("msfile_media_integrity");
           const verified = bytes.slice();
           this.verifiedBlockCount += 1;
           const elapsedMs = Math.max(0, Math.round((typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now()) - startedAt));

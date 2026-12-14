@@ -9,13 +9,14 @@ import { RouteRenderer, router } from "./RouteRenderer.js";
 import { BusinessNavigation, isBusinessFeatureActive } from "./BusinessNavigation.js";
 import { NoticeRail } from "./NoticeRail.js";
 import { ThemeToggle } from "../theme/ThemeToggle.js";
-import { LanguageSwitch } from "../i18n/LanguageSwitch.js";
+import { LanguageSwitch } from "@keymaster/ui";
 import "./workspace.css";
 
 export function AppShell() {
   const page = usePageRenderer()!;
   const resources = usePageResources();
-  const { text, t } = usePluginI18n();
+  const i18n = usePluginI18n();
+  const { text, t } = i18n;
   const path = useCurrentPath();
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width:640px)").matches);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -135,7 +136,7 @@ export function AppShell() {
       <button className="workspace-brand" aria-label={t("shell.workspace.home")} onClick={() => { router.push("/"); navigate(); }}><span>K</span><strong>Keymaster</strong></button>
       <div className="workspace-header-spacer" />
       <div className="workspace-header-contributions"><PageHeaderOutlet slot="topbar" /></div>
-      <ThemeToggle/><LanguageSwitch/>
+      <ThemeToggle/><LanguageSwitch i18n={i18n} />
       {mobile && mobileMenuOpen && <div ref={menuRef} id="workspace-mobile-menu" className="workspace-mobile-menu" role="dialog" aria-label={t("shell.workspace.menu")}>{menu}</div>}
     </header>
     <div className={`workspace-body${mobileSessions ? " is-mobile-sessions" : ""}`}>

@@ -1,3 +1,4 @@
+import { purchaseDestinations } from "./purchaseDestination.js";
 import { createMsFileContent } from "../msfileContent.js";
 import { selectMsFileSellerTransport } from "./sellerRuntime.js";
 import { bitfsDownloadLockName } from "./buyerDownloadLock.js";
@@ -41,7 +42,7 @@ export interface BitfsWorkerDependencies {
   session(): { vaultStatus: string; activePublicKeyHex?: string; sessionEpoch: string; runGeneration: string };
   service(): MsFileServiceImpl | undefined;
   ensureService(): Promise<MsFileServiceImpl>;
-  files(purpose: "content" | "journal" | "staging"): BorrowedModuleFileStore;
+  files(purpose: "content" | "journal" | "staging", app?: string): BorrowedModuleFileStore;
   woc(): WocWorkerChainPort | undefined;
   walletIdentity: WorkerFundingDependencies["walletIdentity"];
   effectiveFeeRate: WorkerFundingDependencies["effectiveFeeRate"];
@@ -135,7 +136,10 @@ async function arbitrationWorkflow(service?: MsFileServiceImpl): Promise<BitfsAr
     const transactions = createBitfsTransactionJournal(store);
     const signer = createBitfsVaultSigner(cryptoPort);
     const flow = new BitfsArbitrationWorkflow({
-      owner, sessions, store, content: deps.files("staging"), publishContent: createMsFileContent(deps.files("content")), contentForSession: record => buyerContentStore(owner, record.seedHashHex, record.sessionId), signer,
+      owner, sessions, store, content: deps.files("staging"), publishContent: async record => {
+        const app = await purchaseDestinations(store).forTask(owner, record.seedHashHex, record.sessionId);
+        return createMsFileContent(deps.files("content", app));
+      }, contentForSession: record => buyerContentStore(owner, record.seedHashHex, record.sessionId), signer,
       broadcaster: new BitfsTransactionBroadcaster({ journal: transactions, chain: { async broadcast(input) { return deps.funding.chain(requireWoc(), network, transactions).broadcast(input); }, async lookupTransaction(txid) { return deps.funding.chain(requireWoc(), network, transactions).lookupTransaction(txid); } }, nowMs: () => Date.now() }),
       services: async () => (await runtime.getSettingsSnapshot()).arbitrationServices,
       async settleBuyer(record, pool) {
@@ -1298,7 +1302,7 @@ async function configureMsfileSellerRuntime(
     });
     const sellerContent = woc
       ? createBitfsLocalSellerContentResolver({
-        content: createMsFileLocalContentSource(contentStore, { onReadFailure: (seedHashHex) => index.invalidate(seedHashHex) }),
+        content: createMsFileLocalContentSource(contentStore),
         nowMs: () => Date.now(),
         blockHeight: () => deps.blockHeight(deps.network()),
       })
@@ -1778,27 +1782,12 @@ async function handleMsfileSellerHashRequest(
     }
   }
   console.warn("[msfile] seller hash request", request.body.hash, indexedSeed?.availability ?? "missing");
-  const indexDiagnosticStore = deps.files("content");
-  const indexMeta = await indexDiagnosticStore.get(`meta/${request.body.hash}.json`).catch(() => undefined);
-  const indexSeed = await indexDiagnosticStore.get(`seeds/${request.body.hash}.ms`).catch(() => undefined);
-  let indexBlocks: Awaited<ReturnType<typeof indexDiagnosticStore.list>> | undefined;
-  let indexListError: string | undefined;
-  try {
-    indexBlocks = await indexDiagnosticStore.list({ prefix: `storage/${request.body.hash}/`, limit: 200 });
-  } catch (error) {
-    indexListError = error instanceof Error ? error.message : String(error);
-  }
   await writeBitfsDiagnostic("seller-hash-request-index.json", {
     hash: request.body.hash,
     availability: indexedSeed?.availability ?? "missing",
     fileName: indexedSeed?.fileName,
     fileSizeBytes: indexedSeed?.fileSizeBytes,
     blockCount: indexedSeed?.blockCount,
-    metaBytes: indexMeta?.bytes.byteLength ?? null,
-    seedBytes: indexSeed?.bytes.byteLength ?? null,
-    listedBlocks: indexBlocks?.files.length ?? null,
-    nextCursor: indexBlocks?.nextCursor ?? null,
-    listError: indexListError ?? null
   });
   if (await handleMsfileStreamSeedProgramRequest(request, request.body.hash)) return;
   let match: BitfsSellerMatch | null;

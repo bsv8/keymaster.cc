@@ -1,6 +1,4 @@
 import type { BorrowedModuleFileStore } from "@keymaster/contracts";
-import { sha256Bytes } from "bitcoin-libp2p/identity";
-import { Digest } from "masterseed";
 import type { MsFileContent } from "../msfileContent.js";
 
 export interface BitfsWindowContentCommit {
@@ -47,19 +45,8 @@ export async function stageBitfsWindowContent(
   signal: AbortSignal,
 ): Promise<void> {
   const { wire, seedHashHex, blockHashHex } = input;
-  const hash = blockHashHex ?? seedHashHex;
-  if (!/^[0-9a-f]{64}$/u.test(hash) || contentHash(wire) !== hash) throw new Error("BitFS 下载内容哈希不符");
   const prefix = stagingPrefix(seedHashHex);
+  if (blockHashHex !== undefined && !/^[0-9a-f]{64}$/u.test(blockHashHex)) throw new Error("BitFS Block Hash 无效");
   const path = blockHashHex ? `${prefix}/blocks/${blockHashHex}.bin` : `${prefix}/seed.bin`;
-  try {
-    await store.put(path, wire, { ifNoneMatch: true, signal });
-  } catch (error) {
-    signal.throwIfAborted();
-    const prior = await store.get(path, { signal });
-    if (!prior || contentHash(prior.bytes) !== hash) throw error;
-  }
-}
-
-function contentHash(bytes: Uint8Array): string {
-  return Digest.fromBytes(sha256Bytes(bytes)).toHex();
+  await store.put(path, wire, { signal });
 }

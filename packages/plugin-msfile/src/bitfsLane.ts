@@ -120,11 +120,13 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
     if (value.type === "bitfs-connect-range") {
       if (!this.buyer) throw new Error("BitFS buyer window is unavailable");
       const { seedHashHex, taskId, offset, length } = value;
+      await this.buyer.checkTask(seedHashHex, taskId, value.appPublicKeyHex);
       const { bytes, ...descriptor } = await this.buyer.readPlaybackRange(seedHashHex, taskId, offset, length, signal);
       return { type: "ok", ...descriptor, ...(bytes ? { content: bytes } : {}) };
     }
     if (value.type === "bitfs-connect-price") {
       if (!this.buyer) throw new Error("BitFS buyer window is unavailable");
+      await this.buyer.checkTask(value.seedHashHex, value.taskId, value.appPublicKeyHex);
       await this.buyer.setDownloadPrice(value.seedHashHex, value.taskId, value.maxFullBlockPriceSatoshis, signal);
       return { type: "ok" };
     }
@@ -132,9 +134,9 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
       const buyer = this.buyer;
       if (!buyer) throw new Error("BitFS buyer window is unavailable");
       signal.throwIfAborted();
-      if (value.action === "discover") return buyer.publishBitfsDemand(value.seedHashHex, value.manualPurchase);
-      if (value.action === "purchase") return buyer.startBitfsPurchase(value.seedHashHex, value.sessionId, value.maxFullBlockPriceSatoshis, value.requireNew);
-      return buyer.getBitfsDemand(value.seedHashHex, value.taskId);
+      if (value.action === "discover") return buyer.publishBitfsDemand(value.seedHashHex, value.manualPurchase, value.appPublicKeyHex);
+      if (value.action === "purchase") return buyer.startBitfsPurchase(value.seedHashHex, value.sessionId, value.maxFullBlockPriceSatoshis, value.requireNew, value.appPublicKeyHex);
+      return buyer.getBitfsDemand(value.seedHashHex, value.taskId, value.appPublicKeyHex);
     }
     if (value.type === "bitfs-arbitration-check") {
       if (!this.arbitration?.check) throw new Error("仲裁网络未就绪");
@@ -200,7 +202,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
     if (value.type === "bitfs-webrtc-buyer-offer") {
       const bitfsWebRtc = this.bitfsWebRtc;
       if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached");
-      const downloadSignal = this.buyer?.registerOffer(value);
+      const downloadSignal = await this.buyer?.registerOffer(value);
       if (!downloadSignal) throw new Error("BitFS 下载需求已停止");
       return bitfsWebRtc.acceptOffer({
         sessionId: value.sessionId,

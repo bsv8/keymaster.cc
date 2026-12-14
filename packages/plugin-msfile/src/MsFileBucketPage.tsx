@@ -1,7 +1,7 @@
 import { sameWalletSession } from "@keymaster/contracts";
 import { useMsFileResources } from "./MsFileResourceContext.js";
 // packages/plugin-msfile/src/MsFileBucketPage.tsx
-// 桶存储文件页面：列出本桶 `msfiles/` 下由 MasterSeed 生成的种子、文件块
+// 桶存储文件页面：列出当前文件区 `files/` 下由 MasterSeed 生成的种子、文件块
 // 和元数据，支持单文件上传、下载、预览、校验与删除。
 //
 // 边界：
@@ -11,7 +11,7 @@ import { useMsFileResources } from "./MsFileResourceContext.js";
 //     在途任务并释放 Blob URL；
 //   - 预览复用首页的 MIME 白名单、签名检查与 32 MiB / 256 MiB 上限。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MsFileSeedEntry, MsFileSeedStoreProgress } from "./storage/msfileSeedStore.js";
 import { isMsFileSeedStoreError } from "./storage/msfileSeedStore.js";
 import {
@@ -145,11 +145,38 @@ function BucketPageUnavailable() {
   );
 }
 
-export function MsFileBucketPage() {
-  const reader = useMsFileResources();
-  const service = useOptionalPluginCapability(MSFILE_BUCKET_SERVICE_CAPABILITY);
+interface VolumePicker {
+  listApps(): Promise<string[]>;
+  appService(key: string): MsFileBucketService;
+}
+
+export function MsFileBucketPage({ listApps, appService }: VolumePicker) {
+  const { t } = usePluginI18n();
+  const system = useOptionalPluginCapability(MSFILE_BUCKET_SERVICE_CAPABILITY);
+  const [apps, setApps] = useState<string[]>([]);
+  const [selected, select] = useState("");
+  const [failed, setFailed] = useState(false);
+  const refresh = useCallback(() => {
+    void listApps().then(keys => { setApps(keys); setFailed(false); }).catch(error => {
+      console.error("MSFile volume discovery failed", error);
+      setFailed(true);
+    });
+  }, [listApps]);
+  useEffect(refresh, [refresh]);
+  const service = useMemo(() => selected ? appService(selected) : system, [selected, system, appService]);
   if (!service) return <BucketPageUnavailable />;
-  return <MsFileBucketPageContent service={service} />;
+  return <>
+    <div className="msfile-bucket__field">
+      <label htmlFor="msfile-volume">{t("msfile.volume.title")}</label>
+      <select id="msfile-volume" className="msfile-bucket__control" value={selected} onChange={e => select(e.target.value)}>
+        <option value="">{t("msfile.volume.system")}</option>
+        {apps.map(key => <option key={key} value={key}>{key}</option>)}
+      </select>
+      <button type="button" onClick={refresh}>{t("msfile.volume.refresh")}</button>
+      {failed && <p role="alert">{t("msfile.volume.failed")}</p>}
+    </div>
+    <MsFileBucketPageContent key={selected} service={service} />
+  </>;
 }
 
 function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) {
@@ -521,7 +548,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
   const confirmEdit = useCallback(async () => {
     const entry = editTarget;
     if (!entry) return;
-    if (!service.rename || !service.updateDescription) {
+    if (!service.rename) {
       setNotice({ kind: "error", text: t("msfile.bucket.notice.editUnsupported", { defaultValue: "当前运行单元不支持名称与介绍编辑。" }) });
       return;
     }
@@ -536,7 +563,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
         await service.rename(entry.seedHashHex, nextName, { signal: controller.signal });
       }
       // 介绍框未动过则不覆盖已存介绍；改名本身会携带当前介绍重新入队。
-      if (editDescriptionTouched) {
+      if (editDescriptionTouched && service.updateDescription) {
         await service.updateDescription(entry.seedHashHex, editDescription);
       }
       if (controller.signal.aborted) return;
@@ -559,8 +586,8 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
     const suffix = blocks !== undefined && total !== undefined ? ` ${blocks}/${total}` : "";
     switch (busy.action) {
       case "preview": return t("msfile.bucket.status.previewing", { defaultValue: "正在读取文件块…" }) + suffix;
-      case "download": return t("msfile.bucket.status.downloading", { defaultValue: "正在读取并校验文件块…" }) + suffix;
-      case "verify": return t("msfile.bucket.status.verifying", { defaultValue: "正在完整校验…" });
+      case "download": return t("msfile.bucket.status.downloading", { defaultValue: "正在读取文件块…" }) + suffix;
+      case "verify": return t("msfile.bucket.status.verifying", { defaultValue: "正在检查清单和文件块是否齐全…" });
       case "edit": return t("msfile.bucket.status.editing", { defaultValue: "正在保存名称与介绍…" });
       default: return t("msfile.bucket.status.deleting", { defaultValue: "正在删除…" });
     }
@@ -786,7 +813,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
             onChange={(event) => setEditName(event.target.value)}
           />
         </div>
-        <div className="msfile-bucket__field">
+        {service.updateDescription && <div className="msfile-bucket__field">
           <label htmlFor="msfile-bucket-edit-description">{t("msfile.bucket.action.editDescription", { defaultValue: "介绍" })}</label>
           <textarea
             id="msfile-bucket-edit-description"
@@ -795,7 +822,7 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
             value={editDescription}
             onChange={(event) => { setEditDescription(event.target.value); setEditDescriptionTouched(true); }}
           />
-        </div>
+        </div>}
       </Modal>
     </section>
   );
@@ -808,10 +835,10 @@ function MsFileBucketPageContent({ service }: { service: MsFileBucketService }) 
  * 才挂载完整页面（此时才会加载 `meta/` 列表）。完整页面入口仍然保留，
  * 用户也可以直接进入 `/msfile/storage`。
  */
-export function MsFileBucketHomeWidget() {
+export function MsFileBucketHomeWidget(volumes: VolumePicker) {
   const { t } = usePluginI18n();
   const [expanded, setExpanded] = useState(false);
-  if (expanded) return <MsFileBucketPage />;
+  if (expanded) return <MsFileBucketPage {...volumes} />;
   return (
     <section className="msfile-bucket msfile-bucket--collapsed" data-msfile-bucket="collapsed">
       <h3>{t("msfile.bucket.title", { defaultValue: "桶存储文件" })}</h3>

@@ -33,7 +33,7 @@ const productionRoots = /^(?:packages|src)\//u;
 // IndexedDB API。localStorage 不再保存任何桶目录、连接凭据或初始化恢复
 // 指针，因此这里没有任何白名单条目。
 const indexedDbAllowlist = new Set([
-  "packages/platform-storage/src/local/indexedDbWalletStore.ts",
+  "packages/runtime/src/storage/indexedDbWalletStore.ts",
 ])
 // S3 仅供 Connect 数据面，禁止进入钱包本地引擎与其他模块。
 const forbiddenS3Dependencies = [
@@ -125,7 +125,7 @@ for (const scanRoot of scanRoots) {
       if (/\blocalStorage\b/gu.test(executable)) {
         violations.push(`${relativeFile}: localStorage 不在统一存储白名单内`);
       }
-      if (/\bnavigator\.storage\b/gu.test(executable) && relativeFile !== "packages/platform-storage/src/local/indexedDbWalletStore.ts") {
+      if (/\bnavigator\.storage\b/gu.test(executable) && relativeFile !== "packages/runtime/src/storage/indexedDbWalletStore.ts") {
         violations.push(`${relativeFile}: 持久化配额探测只能由钱包存储引擎访问`);
       }
       for (const [label, pattern] of forbiddenS3Dependencies) {

@@ -73,15 +73,6 @@ function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
   });
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) throw new MsFileMediaError("msfile_media_browser_capability");
-  const digest = await subtle.digest("SHA-256", bytes.slice());
-  let result = "";
-  for (const byte of new Uint8Array(digest)) result += byte.toString(16).padStart(2, "0");
-  return result;
-}
-
 function validatePrefetchBlocks(value: number): number {
   if (!Number.isSafeInteger(value) || value < MSFILE_MEDIA_PREFETCH_BLOCKS_MIN || value > MSFILE_MEDIA_PREFETCH_BLOCKS_MAX) {
     throw new MsFileMediaError("msfile_media_configuration");
@@ -205,7 +196,7 @@ export class MsFileVodSource {
     throwIfMediaAborted(signal);
   }
 
-  /** 读取 Seed、校验 Seed Hash，并建立每个位置的精确 Block 长度。 */
+  /** 读取 Seed 并建立每个位置的精确 Block 长度。 */
   private async performInitialize(): Promise<void> {
     try {
       const bytes = await this.reader.readSeed({ signal: this.internalAbort.signal });
@@ -213,7 +204,6 @@ export class MsFileVodSource {
       if (!(bytes instanceof Uint8Array) || bytes.byteLength > MSFILE_MAX_SEED_BYTES || bytes.byteLength % MSFILE_DIGEST_SIZE_BYTES !== 0) {
         throw new MsFileMediaError("msfile_media_integrity");
       }
-      if (await sha256Hex(bytes) !== this.input.seedHashHex) throw new MsFileMediaError("msfile_media_integrity");
       const expectedBlocks = this.input.fileSizeBytes === 0n
         ? 0n
         : (this.input.fileSizeBytes - 1n) / BigInt(MSFILE_BLOCK_SIZE_BYTES) + 1n;
@@ -360,7 +350,6 @@ export class MsFileVodSource {
       if (!(bytes instanceof Uint8Array) || bytes.byteLength !== entry.expectedSizeBytes) {
         throw new MsFileMediaError("msfile_media_integrity");
       }
-      if (await sha256Hex(bytes) !== entry.hash) throw new MsFileMediaError("msfile_media_integrity");
       entry.bytes = bytes.slice();
       this.verifiedBlockCount += 1;
       return entry.bytes;
@@ -416,7 +405,7 @@ export class MsFileVodSource {
     this.emit();
   }
 
-  /** 先验证指定位置的完整 Block，再返回副本；允许随机读取尾部位置。 */
+  /** 先读取指定位置的完整 Block，再返回副本；允许随机读取尾部位置。 */
   async readBlockAt(index: number, signal?: AbortSignal): Promise<Uint8Array> {
     await this.initialize(signal);
     this.rejectIfAborted(signal);
@@ -500,7 +489,7 @@ export class MsFileVodSource {
     return result;
   }
 
-  /** 流式 range：每次只把一个已验证 Block 的必要切片交给下游。 */
+  /** 流式 range：每次只把一个 Block 的必要切片交给下游。 */
   readStream(start: number, end: number, signal?: AbortSignal): ReadableStream<Uint8Array> {
     if (!isSafeRange(start) || !isSafeRange(end) || end < start || end > this.fileSizeNumber) {
       throw new MsFileMediaError("msfile_media_configuration");

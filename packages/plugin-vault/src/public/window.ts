@@ -1,3 +1,4 @@
+import { VAULT_ENTRY_CAPABILITY } from "@keymaster/contracts";
 import { resourcePorts } from "./resources.js";
 import { views } from "./views.js";
 import {
@@ -30,6 +31,7 @@ export default definePluginContract({
   resources: Object.values(resourcePorts),
   views: Object.values(views),
   provides: [
+    VAULT_ENTRY_CAPABILITY,
     VAULT_CAPABILITY,
     VAULT_WALLET_STATE_CAPABILITY,
     VAULT_LOCAL_SECRET_CAPABILITY,
@@ -37,12 +39,12 @@ export default definePluginContract({
   ],
   dependencies: [
     { capability: VAULT_COORDINATOR_CLIENT_BINDING_CAPABILITY, sourceRuntime: "window-main", reason: "声明本插件的受限 Coordinator 连接" },
-    { capability: PAGE_UI_RENDERER_CAPABILITY, sourceRuntime: "window-main", reason: "Page onboarding 布局" },
+    { capability: PAGE_UI_RENDERER_CAPABILITY, optional: true, sourceRuntime: "window-main", reason: "解锁后渲染遮罩状态" },
     { capability: RESOURCE_REGISTRY_CAPABILITY, sourceRuntime: "window-main", reason: "vault key resource" },
-    { capability: PAGE_UI_REGISTRY_CAPABILITY, sourceRuntime: "window-main", reason: "vault routes" },
+    { capability: PAGE_UI_REGISTRY_CAPABILITY, optional: true, sourceRuntime: "window-main", reason: "vault routes" },
     { capability: OWNED_RESOURCE_ACCESS_CAPABILITY, sourceRuntime: "window-main", reason: "Vault 私有 UI 资源" },
     { capability: I18N_SERVICE_CAPABILITY, sourceRuntime: "window-main", reason: "Vault UI 文案" },
-    { capability: BUSINESS_REGISTRY_CAPABILITY, sourceRuntime: "window-main", reason: "vault settings navigation" },
-    { capability: BREADCRUMB_REGISTRY_CAPABILITY, sourceRuntime: "window-main", reason: "vault breadcrumbs" },
+    { capability: BUSINESS_REGISTRY_CAPABILITY, optional: true, sourceRuntime: "window-main", reason: "vault settings navigation" },
+    { capability: BREADCRUMB_REGISTRY_CAPABILITY, optional: true, sourceRuntime: "window-main", reason: "vault breadcrumbs" },
   ],
 });

@@ -933,6 +933,8 @@ export type MsFileApprovalDecision =
 /* ============== Connect gateway ============== */
 
 export interface MsFileConnectAppContext extends NetworkIdentity {
+  authorizationId: string;
+  appPublicKeyHex: string;
   walletPublicKeyHex: string;
   transportOrigin: string;
   ownerPublicKeyHex: string;
@@ -1046,15 +1048,17 @@ export type BitfsWindowService = Pick<MsFileService,
 export const BITFS_WINDOW_CAPABILITY = defineCapability<BitfsWindowService>({ kind: "local", id: "bitfs.window-service", version: "1" });
 
 type ConnectContentPort = NonNullable<MsFileService["connectContent"]>;
-export type MsFileConnectFiles = Pick<ConnectContentPort, "importFile" | "readLocal" | "hasLocal" | "readRange"> & {
-  subscribeStored(listener: (seedHashHex: string) => void): () => void;
-};
-export type BitfsConnectService = Pick<ConnectContentPort, "sellerStatus" | "discover" | "snapshot" | "purchase" | "setDownloadPrice"> & {
+export type MsFileConnectFiles = Pick<ConnectContentPort, "importFile" | "readLocal" | "hasLocal" | "readRange">;
+export interface MsFileConnectVolumes { forApp(appPublicKeyHex: string): MsFileConnectFiles }
+export type BitfsAppBuyer = Pick<ConnectContentPort, "sellerStatus" | "discover" | "snapshot" | "purchase" | "setDownloadPrice"> & {
   readRange: ConnectContentPort["readRange"];
+};
+export interface BitfsConnectService {
+  forApp(appPublicKeyHex: string): BitfsAppBuyer;
   stream: NonNullable<MsFileService["connectStream"]>;
   getBuyerSettings(): Promise<MsFileBitfsBuyerSettings>;
 };
-export const MSFILE_CONNECT_FILES_CAPABILITY = defineCapability<MsFileConnectFiles>({
+export const MSFILE_CONNECT_FILES_CAPABILITY = defineCapability<MsFileConnectVolumes>({
   kind: "local", id: "msfile.connect-files", version: "1",
 });
 export const BITFS_CONNECT_SERVICE_CAPABILITY = defineCapability<BitfsConnectService>({

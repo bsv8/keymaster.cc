@@ -1,5 +1,5 @@
 // MSFile 桶存储服务：Window 单元使用 Host 预绑定的 owner 文件句柄，对本桶
-// `msfiles/` 下的 seeds、storage、meta 执行上传、列表、读回校验与删除。
+// 文件区下的 seeds、storage、meta 执行上传、列表、读取与删除。
 //
 // 服务不接触 Provider、凭据或浏览器持久化；所有远程 I/O 都由 Worker 侧的
 // ModuleFileStore 完成。MasterSeed 算法全部来自 `masterseed` 官方 SDK。
@@ -59,7 +59,7 @@ export function createBrowserMsFileSeedSource(file: File): MsFileSeedSource {
 }
 
 export interface MsFileBucketServiceDeps {
-  /** Host 预绑定的 owner 文件根句柄（`<owner>/msfiles/`）。 */
+  /** MSFile 按系统区或应用公钥绑定的文件句柄。 */
   store: BorrowedModuleFileStore;
   /** 钱包控制和只读资金视图。 */
   coordinator: MsFileCoordinatorControl;

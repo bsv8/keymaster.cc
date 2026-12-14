@@ -105,7 +105,7 @@ export interface MsFileGlobalSettingsSnapshot {
 /**
  * Repository 依赖的文件句柄。
  *
- * settings 是 `msfiles/` 模块根；appSettings 是平台管理的
+ * settings 是 `msfile/` 模块根；appSettings 是平台管理的
  * `.keymaster/system/app/app-settings/`。App 管理设置是平台记录而不是 App
  * 自有数据，因此按可信来源 origin 分组保存——物理数据不再
  * 按钱包 Owner 前缀分目录。

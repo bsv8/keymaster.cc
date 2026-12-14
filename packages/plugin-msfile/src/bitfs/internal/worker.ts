@@ -6,7 +6,7 @@ import { assemblePlugin, bindApi } from "webloom-framework";
 import contract from "../public/worker.js";
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
 import {
-  CHAIN_HEIGHT_READER_CAPABILITY, BITFS_CONNECT_SERVICE_CAPABILITY, MSFILE_CONNECT_FILES_CAPABILITY, STORAGE_FILE_CLIENTS_CAPABILITY,
+  CHAIN_HEIGHT_READER_CAPABILITY, BITFS_CONNECT_SERVICE_CAPABILITY, STORAGE_FILE_CLIENTS_CAPABILITY,
   VAULT_WALLET_STATE_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY,
   type MsFileStreamSeedProgramSnapshot,
   type MsFileStreamSeedReadResult, type CoordinatorResponse,
@@ -51,18 +51,12 @@ export default function createBitfsWorkerPlugin(ports: {
       ports.clearNetworks();
       release();
     });
-    const offStored = context.capability(MSFILE_CONNECT_FILES_CAPABILITY).subscribeStored(hash => {
-      if (settings.sellerReady()) void ports.runtime.refreshSellerIndex(hash, context.scope.signal).catch(error => {
-        if (!context.scope.signal.aborted) console.warn("[bitfs] index update failed", error);
-      });
-    });
-    context.scope.onRevoke(offStored);
     await settings.startSeller(context.scope.signal);
     context.scope.assertActive();
-    const connect = createBitfsConnectOperations(ports.bridge, () => settings.sellerReady(), context.scope.signal);
+    const forApp = (key: string) => createBitfsConnectOperations(ports.bridge, () => settings.sellerReady(), context.scope.signal, key);
     return [
       bindApi(BITFS_CONNECT_SERVICE_CAPABILITY, Object.freeze({
-        ...connect,
+        forApp,
         getBuyerSettings: async () => {
           const buyer = await settings.getBuyerSettings();
           context.scope.assertActive();

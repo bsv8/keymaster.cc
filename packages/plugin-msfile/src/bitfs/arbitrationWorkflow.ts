@@ -23,7 +23,7 @@ export interface BitfsArbitrationWorkflowDeps {
   sessions: BitfsSessionJournal;
   store: BorrowedModuleFileStore;
   content: BorrowedModuleFileStore;
-  publishContent: Pick<import("../msfileContent.js").MsFileContent, "commit">;
+  publishContent(record: BitfsSessionRecord): Promise<Pick<import("../msfileContent.js").MsFileContent, "commit">>;
   contentForSession?(record: BitfsSessionRecord): BorrowedModuleFileStore;
   signer: Signer;
   transport: BitfsArbitrationTransport;
@@ -202,9 +202,9 @@ export class BitfsArbitrationWorkflow {
           const messages = ["仲裁尚未收到托管，请等待卖方提交后手动重试", "仲裁尚未签署完成，请稍后手动重试", "托管内容已清理，无法取回"];
           await this.setStatus(id, { state: "unavailable", requestName, message: messages[verified.unavailableReason] ?? "内容暂不可取回" }); return;
         }
-        for (const payload of verified.payloads) {
+        for (const [index, payload] of verified.payloads.entries()) {
           this.deps.assertActive();
-          const hash = hex(await sha256(payload));
+          const hash = hex(verified.contentHashes[index]!);
           await stageBitfsWindowContent(content, {
             seedHashHex: record.seedHashHex,
             blockHashHex: hash === record.seedHashHex ? undefined : hash,
@@ -237,7 +237,7 @@ export class BitfsArbitrationWorkflow {
     const blocks: Uint8Array[] = [];
     for (const hash of info.blockHashesHex) { const block = await content.get(`${staging}/blocks/${hash}.bin`); if (!block) return false; blocks.push(block.bytes); }
     this.deps.assertActive();
-    await this.deps.publishContent.commit({ seedHashHex: record.seedHashHex, seedBytes: seed.bytes, blocks, fileName: manifest.recommendedFilename, mediaType: manifest.mediaType ?? "application/octet-stream", signal: this.deps.signal });
+    await (await this.deps.publishContent(record)).commit({ seedHashHex: record.seedHashHex, seedBytes: seed.bytes, blocks, fileName: manifest.recommendedFilename, mediaType: manifest.mediaType ?? "application/octet-stream", signal: this.deps.signal });
     return true;
   }
   private async sellerPool(record: BitfsSessionRecord): Promise<SellerPoolEvidence> {

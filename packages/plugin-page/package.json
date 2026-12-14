@@ -10,7 +10,6 @@
   "types": "./src/index.ts",
   "dependencies": {
     "@keymaster/contracts": "*",
-    "@keymaster/platform-storage": "*",
     "@keymaster/runtime": "*",
     "react": "^18.3.1",
     "webloom-framework": "0.7.1",

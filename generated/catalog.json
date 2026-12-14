@@ -33,15 +33,13 @@
       {
         "methods": [
           "read",
-          "save",
-          "reset"
+          "patch"
         ],
         "sourceRuntime": "window-main",
-        "optional": true,
-        "reason": "首帧使用默认主题，Storage 就绪后恢复外观",
+        "reason": "解锁后加载和保存外观设置",
         "capability": {
           "kind": "local",
-          "id": "storage.appearance",
+          "id": "settings.display",
           "version": "1"
         }
       },
@@ -106,12 +104,6 @@
         "description": "frame unlocked-shell",
         "kind": "frame",
         "slot": "unlocked-shell"
-      },
-      {
-        "id": "page.onboarding",
-        "description": "frame onboarding",
-        "kind": "frame",
-        "slot": "onboarding"
       },
       {
         "id": "home.overview",
@@ -212,25 +204,8 @@
     "provides": [
       {
         "kind": "local",
-        "id": "storage.appearance",
-        "version": "1",
-        "methods": {
-          "read": {
-            "allow": [
-              "page"
-            ]
-          },
-          "save": {
-            "allow": [
-              "page"
-            ]
-          },
-          "reset": {
-            "allow": [
-              "page"
-            ]
-          }
-        }
+        "id": "storage.guard",
+        "version": "1"
       },
       {
         "kind": "local",
@@ -267,6 +242,7 @@
         }
       },
       {
+        "optional": true,
         "sourceRuntime": "window-main",
         "reason": "本单元的 setup 或 UI 使用",
         "capability": {
@@ -276,6 +252,7 @@
         }
       },
       {
+        "optional": true,
         "sourceRuntime": "window-main",
         "reason": "本单元的 setup 或 UI 使用",
         "capability": {
@@ -285,15 +262,7 @@
         }
       },
       {
-        "sourceRuntime": "window-main",
-        "reason": "迁移恢复守卫渲染受限钱包恢复入口",
-        "capability": {
-          "kind": "local",
-          "id": "page.ui.renderer",
-          "version": "1"
-        }
-      },
-      {
+        "optional": true,
         "reason": "为 /settings/storage 提供面包屑",
         "capability": {
           "kind": "local",
@@ -311,12 +280,6 @@
     ],
     "events": [],
     "views": [
-      {
-        "id": "storage.guard",
-        "description": "frame storage-guard",
-        "kind": "frame",
-        "slot": "storage-guard"
-      },
       {
         "id": "storage.browse",
         "description": "page /settings/storage",
@@ -362,6 +325,11 @@
     "provides": [
       {
         "kind": "local",
+        "id": "vault.entry",
+        "version": "1"
+      },
+      {
+        "kind": "local",
         "id": "vault.service",
         "version": "1"
       },
@@ -392,8 +360,9 @@
         }
       },
       {
+        "optional": true,
         "sourceRuntime": "window-main",
-        "reason": "Page onboarding 布局",
+        "reason": "解锁后渲染遮罩状态",
         "capability": {
           "kind": "local",
           "id": "page.ui.renderer",
@@ -410,6 +379,7 @@
         }
       },
       {
+        "optional": true,
         "sourceRuntime": "window-main",
         "reason": "vault routes",
         "capability": {
@@ -437,6 +407,7 @@
         }
       },
       {
+        "optional": true,
         "sourceRuntime": "window-main",
         "reason": "vault settings navigation",
         "capability": {
@@ -446,6 +417,7 @@
         }
       },
       {
+        "optional": true,
         "sourceRuntime": "window-main",
         "reason": "vault breadcrumbs",
         "capability": {
@@ -489,12 +461,6 @@
         "description": "frame screen-guard",
         "kind": "frame",
         "slot": "screen-guard"
-      },
-      {
-        "id": "vault.wallet-entry",
-        "description": "frame wallet-entry",
-        "kind": "frame",
-        "slot": "wallet-entry"
       },
       {
         "id": "vault.unlock",
@@ -560,7 +526,25 @@
   {
     "id": "settings",
     "unitId": "settings.window",
-    "provides": [],
+    "provides": [
+      {
+        "kind": "local",
+        "id": "settings.display",
+        "version": "1",
+        "methods": {
+          "read": {
+            "allow": [
+              "page"
+            ]
+          },
+          "patch": {
+            "allow": [
+              "page"
+            ]
+          }
+        }
+      }
+    ],
     "dependencies": [],
     "permissions": [],
     "resources": [],
@@ -632,15 +616,6 @@
       }
     ],
     "dependencies": [
-      {
-        "sourceRuntime": "window-main",
-        "reason": "声明存储客户端及用途授权",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
-          "version": "1"
-        }
-      },
       {
         "sourceRuntime": "window-main",
         "reason": "声明本插件的受限 Coordinator 连接",
@@ -1071,15 +1046,6 @@
         "capability": {
           "kind": "local",
           "id": "vault.wallet-state",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "shared-worker",
-        "reason": "观察正式文件入库",
-        "capability": {
-          "kind": "local",
-          "id": "msfile.connect-files",
           "version": "1"
         }
       },

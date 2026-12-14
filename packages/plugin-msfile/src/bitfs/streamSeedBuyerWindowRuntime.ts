@@ -1,3 +1,4 @@
+import { purchaseDestinations } from "./purchaseDestination.js";
 import type { MsFileCoordinatorControl, MsFileStreamSeedProgramSnapshot } from "@keymaster/contracts";
 import { hexToBytes } from "bitcoin-libp2p/identity";
 import { newSessionID } from "bsv8-channel-protocol";
@@ -497,6 +498,7 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
       async publishDemand(seedHashHex, signal, onPrepared) {
         signal.throwIfAborted();
         if (!program.snapshot.requestMessageId || program.snapshot.expiresAtMs === null) throw new Error("StreamSeed 节目级请求缺失");
+        await purchaseDestinations(journal).bind(seedHashHex, program.snapshot.requestMessageId);
         onPrepared(program.snapshot.requestMessageId);
         return { requestMessageId: program.snapshot.requestMessageId, expiresAtMs: program.snapshot.expiresAtMs };
       },

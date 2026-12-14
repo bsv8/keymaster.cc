@@ -5,13 +5,14 @@ import {
 } from "@keymaster/contracts";
 import type { WalletStore } from "@keymaster/contracts/storage-internal";
 import {
-  createPlatformRootStore, createStorageRuntimeController, createWalletStoreActivity,
+  createPlatformRootStore, createStorageRuntimeController,
   StorageRuntimeError, type StoragePrivateRootStore,
 } from "./coordinator/index.js";
 import { removeRetiredPluginIntent } from "./assembly.js";
 
 export interface StorageWorkerRootPorts {
   session(): { walletGeneration: string; sessionEpoch: string; runGeneration: string; vaultStatus: string; activePublicKeyHex?: string };
+  activity(): { reads: number; writes: number };
   wallet: { store(): WalletStore | undefined; identity(): Promise<NetworkIdentity>; label(): Promise<string | undefined>; coldStart(): WalletColdStartSnapshot | undefined; lifecycleReady(): boolean };
   artifacts(root: StoragePrivateRootStore): Promise<{ commit(): void; dispose(): void }>;
   io<T>(execute: () => Promise<T>): Promise<T>;
@@ -38,11 +39,11 @@ export function createStorageWorkerRoot(ports: StorageWorkerRootPorts) {
   let stateTail = Promise.resolve();
   let testRuntime: StorageRuntimeController | undefined;
   let testFailure = false;
-  const activity = createWalletStoreActivity(() => {
+  function activityChanged() {
     if (!lastState) return;
-    lastState = { ...lastState, storageRevision: ++revision, activity: activity.snapshot() };
+    lastState = { ...lastState, storageRevision: ++revision, activity: ports.activity() };
     ports.publish(lastState);
-  });
+  }
   function status(): StorageRuntimeControllerStatus {
     if (failed) return "degraded";
     const cold = ports.wallet.coldStart()?.state;
@@ -59,7 +60,7 @@ export function createStorageWorkerRoot(ports: StorageWorkerRootPorts) {
       const recovery = ports.recovery();
       lastState = {
         topic: "storage.state", type: "storage.state.changed", storageRevision: ++revision,
-        activity: activity.snapshot(), sessionEpoch: session.sessionEpoch, status: currentStatus,
+        activity: ports.activity(), sessionEpoch: session.sessionEpoch, status: currentStatus,
         ...(session.walletGeneration ? { walletGeneration: session.walletGeneration } : {}),
         ...(recovery ? { authorityRecovery: recovery } : {}), summary,
       };
@@ -169,7 +170,7 @@ export function createStorageWorkerRoot(ports: StorageWorkerRootPorts) {
       || Boolean(error && typeof error === "object" && "recoveryRequired" in error && error.recoveryRequired) || failed;
   }
   return {
-    install, ensure, recover, release, assertAvailable, failure, isFailure, status, emit, activity,
+    install, ensure, recover, release, assertAvailable, failure, isFailure, status, emit, activityChanged,
     get root() { return root; }, set root(value) { root = value; },
     get token() { return token; }, set token(value) { token = value; },
     get ready() { return ready; }, set ready(value) { ready = value; },

@@ -24,7 +24,7 @@ import {
   buildWalletStorageRoot,
   normalizeAppStorageName,
 } from "@keymaster/contracts";
-import type { WalletStore } from "../../local/indexedDbWalletStore.js";
+import type { WalletStore } from "@keymaster/contracts/storage-internal";
 import { StorageRuntimeError } from "../../runtime/storageError.js";
 import { createFixedCasSnapshotStore } from "../../snapshot/fixedCasSnapshotStore.js";
 import { createModuleFileStore } from "../wallet/moduleFileStore.js";

@@ -27,3 +27,7 @@ export function satsToBsv(value: number): string {
   return `${(value / 100_000_000).toFixed(8)} BSV`;
 }
 export { AppIcon } from "./AppIcon.js";
+
+export * from "./LanguageSwitch.js";
+export * from "./BrandIcon.js";
+export * from "./brand.js";

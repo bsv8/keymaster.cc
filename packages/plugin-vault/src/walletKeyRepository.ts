@@ -111,7 +111,7 @@ export function createWalletKeyRepository(store: WalletVaultKeyStore): WalletKey
   async function read(): Promise<WalletKeyFile | undefined> {
     let record;
     try {
-      record = await store.readKey();
+      record = await store.readBootstrapFiles();
     } catch (caught) {
       return rethrowStorage(caught, "KeyHold file could not be read");
     }
@@ -191,7 +191,7 @@ export function createWalletKeyRepository(store: WalletVaultKeyStore): WalletKey
   }
 
   async function exportRecovery(): Promise<Uint8Array> {
-    const key = await store.readRecoveryKey();
+    const { key } = await store.readBootstrapFiles();
     if (!key) throw fail("storage_not_found", "KeyHold file does not exist");
     if (key.bytes.byteLength > KEYHOLD_LIMITS.maxSerializedBytes) {
       throw fail("storage_limit_exceeded", "KeyHold file exceeds its size limit");

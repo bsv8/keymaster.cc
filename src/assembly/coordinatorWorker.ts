@@ -33,7 +33,7 @@ import { createWocWorkerRuntime } from "@keymaster/plugin-woc/worker";
 
 import { type NetworkIdentity } from "@keymaster/contracts";
 
-import { createVaultBootstrapStorage } from "@keymaster/platform-storage/assembly";
+import { createWalletEngine } from "@keymaster/runtime/wallet-engine";
 
 import { createSatWorkerTransport } from "@keymaster/plugin-sat-subscription/coordinator";
 import { createWorkerAutoLock } from "@keymaster/plugin-vault/coordinator";
@@ -50,7 +50,7 @@ import { createWorkerFundingRuntime } from "@keymaster/plugin-msfile/coordinator
 
 import { BUILTIN_PLUGIN_DEFINITIONS } from "@keymaster/contracts";
 import { createWalletStateSource } from "@keymaster/plugin-vault/coordinator";
-import { PRIVATE_APPEARANCE, createAppearanceHandler, STORAGE_PRIVATE_BROWSE_CAPABILITY, type StorageBrowsePrivateCommand } from "@keymaster/platform-storage/assembly";
+import { STORAGE_PRIVATE_BROWSE_CAPABILITY, type StorageBrowsePrivateCommand } from "@keymaster/platform-storage/assembly";
 import { storagePrivateCapabilities } from "../assembly/storagePrivateCapabilities.js";
 // src/keymasterSessionCoordinator.worker.ts
 // Keymaster Session Coordinator SharedWorker
@@ -117,7 +117,7 @@ import { disposeP2pkhStateRepository, parseP2pkhTransaction } from "@keymaster/p
 import type { BorrowedModuleFileStore, ModuleFileStore, PlatformRootStore, WocService } from "@keymaster/contracts";
 
 import type { StorageRuntimeController, AssetDataChangedEvent, WocUtxoResponse } from "@keymaster/contracts";
-import { createScopedStorageClients, createStorageRpcHandlers, createWorkerStorageClients, createIndexedDbWalletStore, StorageRuntimeError } from "@keymaster/platform-storage/coordinator";
+import { createScopedStorageClients, createStorageRpcHandlers, createWorkerStorageClients, StorageRuntimeError } from "@keymaster/platform-storage/coordinator";
 
 import { type WalletKeyRepository } from "@keymaster/plugin-vault/coordinator";
 import type { StoragePrivateRootStore } from "@keymaster/platform-storage/coordinator";
@@ -345,10 +345,11 @@ function snapshotWriteMetrics(operation: FinalIoAuditOperation): { revision: num
 
 /** 唯一正式本地介质；生产路径只有这一个 IndexedDB 句柄。 */
 
+const walletEngine = createWalletEngine(() => storageWorkerRoot.activityChanged());
 const vaultWalletWorker = createVaultWalletWorker({
   session: () => ({ walletGeneration: coordinatorState.walletGeneration, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration }),
   commit: patch => Object.assign(coordinatorState, patch),
-  createStore: () => storageWorkerRoot.activity.wrap(createIndexedDbWalletStore()), bootstrapStorage: createVaultBootstrapStorage,
+  files: walletEngine.files, lifecycle: walletEngine.lifecycle,
   unavailable: storageUnavailableError,
   transitions: { revokeGrants: revokeWalletGrants, establishSession: establishWalletSession, adoptUnlockedKey: input => vaultWorkerOperations.adoptUnlockedKey(input) },
   binding: {
@@ -358,9 +359,10 @@ const vaultWalletWorker = createVaultWalletWorker({
 });
 
 const storageWorkerRoot = createStorageWorkerRoot({
+  activity: walletEngine.snapshot,
   session: () => ({ walletGeneration: coordinatorState.walletGeneration, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration, vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   wallet: {
-    store: () => vaultWalletWorker.walletStore,
+    store: walletEngine.current,
     async identity() { const file = await vaultWalletWorker.walletKeys?.read(); if (!file) throw new StorageRuntimeError("storage_identity_required", "Wallet network identity is unavailable"); return { bsvNetwork: file.document.bsvNetwork, publicKeyHex: file.document.publicKeyHex }; },
     label: () => vaultWalletWorker.walletKeys ? readWalletKeyLabel(vaultWalletWorker.walletKeys) : Promise.resolve(undefined),
     coldStart: () => vaultWalletWorker.storageColdStartState, lifecycleReady: () => Boolean(vaultWalletWorker.walletLifecycle),
@@ -465,6 +467,7 @@ const vaultWorkerOperations = createVaultWorkerOperations({
   commit: patch => Object.assign(coordinatorState, patch), peerRevoked: peerId => revokedCoordinatorPeerIds.has(peerId),
   publishWallet: () => workerWalletState.publish(), publishSession: cause => { if (cause !== "reset-wallet") publishSessionState(cause); }, clearActivationCredential: () => { testHarnessActivationSecret = undefined; },
   storage: {
+    persistence: walletEngine.persistence,
     cancelRequests: () => storageWorkerRequests.cancelStorageRequests(), failure: markStorageIoFailure, errorResponse: storageErrorResponse, changed: () => emitStorageState(), discardBinding: () => discardCurrentPlatformStorageBinding()
   },
   binding: { complete: cause => completeUnlockedBinding(cause) },
@@ -1102,8 +1105,8 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
   session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration }),
   service: () => msfileWorkerLifecycle.service(),
   ensureService: () => ensureMsfileRuntime(),
-  files: purpose => purpose === "content"
-    ? createWorkerModuleFileStore("msfile", "")
+  files: (purpose, app) => purpose === "content"
+    ? app === undefined ? msfileWorkerLifecycle.volumes().system : msfileWorkerLifecycle.volumes().app(app)
     : bitfsStore(purpose === "journal" ? "journal" : "settings"),
   woc: () => testDomainUnitReadiness ? p2pkhWocService : bitfsBindings.chain(),
   walletIdentity: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity(),
@@ -2666,6 +2669,7 @@ const executeFileControl = createMsfileControl({
   service: () => msfileWorkerLifecycle.service(),
   ensureService: () => ensureMsfileRuntime(),
   files: () => createWorkerModuleFileStore("msfile", ""),
+  content: () => msfileWorkerLifecycle.volumes().system,
   crypto: owner => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner),
   diagnosticsEnabled: () => devServicesEnabled,
 });
@@ -3586,17 +3590,7 @@ function configureCoordinatorPeer(peer: PeerController): void {
 }
 
 /** Worker transport plugin：所有跨 realm 命令只从这里进入领域代码。 */
-// 外观在锁定页也可用。业务文件由 Storage 在已绑定身份根内打开。
-const appearance = createAppearanceHandler(
-  settingsService,
-  () => storageWorkerRoot.ready && !storageWorkerRoot.failed ? storageWorkerRoot.root : undefined,
-  (kind, signal, execute) => withCoordinatorFinalIoLease(kind, signal, execute, {
-    allowLocalLock: true, auditOperation: "storage.appearance",
-  }),
-);
-
 const coordinatorTransportPlugin = definePlugin({
-  privateProvides: [PRIVATE_APPEARANCE] as const,
   id: "keymaster.coordinator.transport",
   name: "Keymaster Coordinator transport",
   runtime: "shared-worker",
@@ -3609,10 +3603,6 @@ const coordinatorTransportPlugin = definePlugin({
   setup(context) {
     coordinatorWalletControl = context.capability(VAULT_WORKER_WALLET_CONTROL_CAPABILITY).bind(context.consumer, context.scope);
     context.scope.onRevoke(() => { coordinatorWalletControl = undefined; });
-    context.handlePrivate(PRIVATE_APPEARANCE, (request, call) => {
-      requireCoordinatorSessionPeer(call);
-      return appearance(request, call.signal);
-    });
     context.handle(COORDINATOR_RPC_CAPABILITY, (request, call) => handleCoordinatorRpc(request, call));
     context.handle(COORDINATOR_TOPIC_STREAM_CAPABILITY, (request, call) => coordinatorTopicStream(request, call));
   },
@@ -3714,7 +3704,6 @@ export function coordinatorHostOptions() {
     expose: [
       COORDINATOR_RPC_CAPABILITY,
       COORDINATOR_TOPIC_STREAM_CAPABILITY,
-      PRIVATE_APPEARANCE,
     ],
     peerExposureAllowlist: [
       CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS, SETTINGS_PRIVATE_COMMAND, SETTINGS_PRIVATE_EVENTS,

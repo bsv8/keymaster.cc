@@ -29,6 +29,7 @@ export function createMsfileControl(deps: {
   service(): MsFileServiceImpl | undefined;
   ensureService(): Promise<MsFileServiceImpl>;
   files(): BorrowedModuleFileStore;
+  content(): BorrowedModuleFileStore;
   crypto(owner: string): ReturnType<CollectorHostDeps["crypto"]>;
   settingsService(): import("@keymaster/contracts").SettingsService;
   defaultCollectorEnabled(): boolean;
@@ -183,7 +184,7 @@ export function createMsfileControl(deps: {
    */
   async function collectorBackfill(service: { notifyStored(input: { seedHashHex: string; fileName: string; mediaType: string; fileSizeBytes: string }): Promise<void> }): Promise<void> {
     try {
-      const store = deps.files();
+      const store = deps.content();
       const entries = await listMsFileSeeds({ store });
       for (const entry of entries) {
         if (!entry.meta) continue;

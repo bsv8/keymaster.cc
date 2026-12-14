@@ -87,7 +87,7 @@ export function VaultResetWalletModal({ open, vault, onClose }: VaultResetWallet
         <p>
           {t("vault.resetWallet.danger", {
             defaultValue:
-              "重置会删除当前钱包 Key 以及新存储结构中的全部本地钱包数据：联系人、消息记录、设置、模块数据和第三方 App 数据都将被清空，且无法撤销。"
+              "重置将永久删除钱包密钥、联系人、消息、设置、插件数据和应用授权。MSFile 系统文件区和应用文件区都会保留。"
           })}
         </p>
         <p>
@@ -98,7 +98,7 @@ export function VaultResetWalletModal({ open, vault, onClose }: VaultResetWallet
         </p>
         <p>
           {t("vault.resetWallet.replace", {
-            defaultValue: "之后可以重新创建一把新 Key，或导入已有私钥；新钱包不会继承这里的任何数据。"
+            defaultValue: "之后可以重新创建一把新 Key，或导入已有私钥；新钱包仍可管理保留的文件。"
           })}
         </p>
       </div>

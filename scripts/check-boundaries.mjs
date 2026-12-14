@@ -253,6 +253,9 @@ for (const consumerRoot of webLoomConsumerRoots) {
     }
     const storagePrivateImports = [...text.matchAll(/(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']([^"']+)["']/gu)]
       .map(match => match[1]).filter(specifier => {
+        if (specifier === "@keymaster/runtime/msfile-volumes" && !file.startsWith(join(packagesDir, "plugin-msfile", "src") + sep)) return true;
+        if (specifier === "@keymaster/runtime/wallet-engine") return true;
+        if (specifier.startsWith(".") && /[\\/]runtime[\\/]src[\\/]storage[\\/](walletEngine|indexedDbWalletStore)(?:\.|$)/u.test(resolve(file, "..", specifier))) return true;
         if (/^@keymaster\/platform-storage\/(?:assembly|coordinator)(?:$|\/)/u.test(specifier)) return true;
         if (!specifier.startsWith(".")) return false;
         const target = resolve(file, "..", specifier);
@@ -260,7 +263,9 @@ for (const consumerRoot of webLoomConsumerRoots) {
       });
     if (storagePrivateImports.length > 0) {
       const sourcePath = relative(root, file).split(sep).join("/");
-      const trustedStorageAssembly = sourcePath === "src/keymasterSessionCoordinator.worker.ts"
+      const trustedStorageAssembly = sourcePath === "packages/runtime/src/storage/msFileVolumes.ts"
+        || sourcePath === "packages/runtime/src/storage/walletEngine.ts"
+        || sourcePath === "src/keymasterSessionCoordinator.worker.ts"
         || sourcePath.startsWith("src/assembly/")
         || sourcePath === "src/coordinator/walletKeyRepository.test.ts"
         || sourcePath === "packages/runtime/src/testSupport/createFixtureHost.ts"

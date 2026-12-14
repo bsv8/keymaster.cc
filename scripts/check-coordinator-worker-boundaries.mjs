@@ -155,7 +155,10 @@ function inspectImport(file, node, specifier, resolved) {
   if (specifier === "@keymaster/runtime") {
     recordViolation(file, node, "Worker runtime code must import @keymaster/runtime/storage or contracts, never the Window runtime barrel");
   }
-  if (specifier.startsWith("@keymaster/runtime/") && specifier !== "@keymaster/runtime/storage") {
+  const walletEngineImport = specifier === "@keymaster/runtime/wallet-engine"
+    && display(file) === "src/assembly/coordinatorWorker.ts";
+  const msFileVolumes = specifier === "@keymaster/runtime/msfile-volumes" && display(file).startsWith("packages/plugin-msfile/src/");
+  if (specifier.startsWith("@keymaster/runtime/") && specifier !== "@keymaster/runtime/storage" && !walletEngineImport && !msFileVolumes) {
     recordViolation(file, node, `Worker runtime code may only import the worker-safe @keymaster/runtime/storage entrypoint (found ${specifier})`);
   }
   if (specifier === "react" || specifier === "react-dom" || specifier === "webloom-framework/react" || specifier === "@vitejs/plugin-react" || specifier.includes("react-refresh")) {

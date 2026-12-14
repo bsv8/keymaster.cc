@@ -1,7 +1,7 @@
 // src/shell/IndexedDbPersistenceBar.tsx
 // IndexedDB 永久存储授权条。
 //
-// Local 桶的物理真值是 IndexedDB。在没有 persistent-storage 授权时，浏览器
+// 钱包数据保存在 IndexedDB。在没有 persistent-storage 授权时，浏览器
 // 仍可能在存储压力下清理这些数据，因此只要 navigator.storage.persisted()
 // 为 false，就把授权条持续显示在 header 上方；用户点击授权后若浏览器仍
 // 拒绝（persist() 返回 false），授权条保持显示，不提供“关闭”入口。

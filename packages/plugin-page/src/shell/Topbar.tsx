@@ -9,12 +9,9 @@
 
 import { PageHeaderOutlet } from "./PageOutlet.js";
 import { Menu, X, Lock } from "lucide-react";
-import { Button } from "@keymaster/ui";
+import { BRAND_WORDMARK, BrandIcon, Button, LanguageSwitch } from "@keymaster/ui";
 import { usePluginI18n } from "@keymaster/runtime";
-import { BRAND_WORDMARK } from "../brand.js";
-import { BrandIcon } from "./BrandIcon.js";
 import { ThemeToggle } from "../theme/ThemeToggle.js";
-import { LanguageSwitch } from "../i18n/LanguageSwitch.js";
 
 export interface TopbarProps {
   mobileOpen: boolean;
@@ -22,7 +19,8 @@ export interface TopbarProps {
 }
 
 export function Topbar({ mobileOpen, onToggleMobileNav }: TopbarProps) {
-  const { t } = usePluginI18n();
+  const i18n = usePluginI18n();
+  const { t } = i18n;
 
   return (
     <header className="app-topbar">
@@ -48,7 +46,7 @@ export function Topbar({ mobileOpen, onToggleMobileNav }: TopbarProps) {
       <div className="app-topbar__actions">
         <PageHeaderOutlet slot="topbar" />
         <ThemeToggle />
-        <LanguageSwitch />
+        <LanguageSwitch i18n={i18n} />
 
       </div>
     </header>

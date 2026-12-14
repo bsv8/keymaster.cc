@@ -6,6 +6,7 @@
 import { Children, useRef } from "react";
 import type { ApplicationBootstrapSnapshot, ApplicationBootstrapStatus, VaultService, VaultStatus } from "@keymaster/contracts";
 import {
+  VAULT_ENTRY_CAPABILITY, STORAGE_GUARD_CAPABILITY,
   APPLICATION_BOOTSTRAP_READY_CAPABILITY,
   APPLICATION_BOOTSTRAP_RESOURCE_ID,
   VAULT_WALLET_STATE_CAPABILITY,
@@ -108,7 +109,7 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
     && hasStorageStatusResource && hasStorageController && hasVaultWalletState
     && readVaultStatus(vaultService) === "locked") {
     hasUnlockEntry.current = true;
-    return <RuntimeApp vaultStatus="locked" walletEntry />;
+    return <WalletEntry />;
   }
 
   if (snapshot.status === "error") {
@@ -142,7 +143,7 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
       const currentVault = readVaultStatus(vaultService);
       if (hasUnlockEntry.current && hasStorageStatusResource && hasStorageController
         && hasVaultWalletState && (currentVault === "locked" || currentVault === "unlocked")) {
-        return <RuntimeApp vaultStatus="locked" walletEntry />;
+        return <WalletEntry />;
       }
       return <WalletEntryState />;
     }
@@ -187,7 +188,7 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   // 退回创建入口——那会用空钱包覆盖仍可能可恢复的本地数据。
   if (bootstrapSnapshot.phase === "storage-onboarding") {
     if (hasStorageController && hasVaultService) {
-      return <ApplicationFrame slot="storage-guard"><ApplicationFrame slot="wallet-entry" /></ApplicationFrame>;
+      return <WalletEntry />;
     }
     return <WalletEntryState />;
   }
@@ -224,11 +225,11 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   // 入口都只依赖第一阶段就已经注册的 Vault 能力。
   if (vaultStatus === "locked") {
     hasUnlockEntry.current = true;
-    return <RuntimeApp vaultStatus="locked" walletEntry />;
+    return <WalletEntry />;
   }
   if (vaultStatus === "uninitialized") {
     hasUnlockEntry.current = false;
-    return <ApplicationFrame slot="wallet-entry" />;
+    return <WalletEntry />;
   }
 
   const applicationReady = bootstrapSnapshot.phase === "connect-apps-ready"
@@ -241,13 +242,13 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
     && hasVaultService
     && hasVaultWalletState;
   if (!applicationReady && hasUnlockEntry.current) {
-    return <RuntimeApp vaultStatus="locked" walletEntry />;
+    return <WalletEntry />;
   }
   if (!bootstrapSnapshot.vaultSelectionReady) return <WalletEntryState message={startupText("preparingIdentity")} />;
   if (!applicationReady) return <WalletEntryState message={startupText("preparingServices")} />;
   hasUnlockEntry.current = false;
   hadReadyWallet.current = true;
-  return <RuntimeApp vaultStatus="unlocked" />;
+  return <UnlockedApp />;
 }
 
 function readVaultStatus(vaultService: VaultService | undefined): VaultStatus | undefined {
@@ -259,22 +260,18 @@ function readVaultStatus(vaultService: VaultService | undefined): VaultStatus | 
   }
 }
 
-interface RuntimeAppProps {
-  /** Root revalidates this decision on every render. Resource context rebinding
-   * may temporarily leave vault.key-state pending, but must not undo it. */
-  vaultStatus: "locked" | "unlocked";
-  walletEntry?: boolean;
+function WalletEntry() {
+  const vault = useOptionalCapability(VAULT_ENTRY_CAPABILITY);
+  const guard = useOptionalCapability(STORAGE_GUARD_CAPABILITY);
+  return vault && guard ? <>{guard.render(vault.render())}</> : <WalletEntryState />;
 }
 
-function RuntimeApp({ vaultStatus, walletEntry }: RuntimeAppProps) {
-  if (walletEntry) {
-    return <ApplicationFrame slot="storage-guard"><ApplicationFrame slot="wallet-entry" /></ApplicationFrame>;
-  }
-  if (vaultStatus === "locked") {
-    return <ApplicationFrame slot="storage-guard"><ApplicationFrame slot="wallet-entry" /></ApplicationFrame>;
-  }
-
-  return <ApplicationFrame slot="screen-guard"><ApplicationFrame slot="storage-guard"><ApplicationFrame slot="ai-onboarding"><ApplicationFrame slot="unlocked-shell" /></ApplicationFrame></ApplicationFrame></ApplicationFrame>;
+function UnlockedApp() {
+  const guard = useOptionalCapability(STORAGE_GUARD_CAPABILITY);
+  if (!guard) return <WalletEntryState />;
+  return <ApplicationFrame slot="screen-guard">
+    {guard.render(<ApplicationFrame slot="ai-onboarding"><ApplicationFrame slot="unlocked-shell" /></ApplicationFrame>)}
+  </ApplicationFrame>;
 }
 
 /** Trusted app selects a registered entry; Page retains every executable closure. */

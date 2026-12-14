@@ -29,7 +29,7 @@ export const CENTRAL_STORAGE_DECLARATIONS = Object.freeze({
     model: "files",
     schemaVersion: 1,
   } satisfies PluginStorageDeclaration),
-  /** MSFile 内容与采集运行状态。 */
+  /** MSFile 采集运行状态。文件内容归独立文件区。 */
   msfilesFiles: Object.freeze({
     moduleId: "msfile",
     purposeId: "",

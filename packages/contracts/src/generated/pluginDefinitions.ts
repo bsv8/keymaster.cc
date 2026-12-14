@@ -7,7 +7,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
       {
         "id": "page.window",
         "runtime": "window-main",
-        "scopeKind": "root",
+        "scopeKind": "owner-session",
         "provides": [
           {
             "kind": "local",
@@ -41,11 +41,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           },
           {
             "kind": "local",
-            "id": "view.page.onboarding",
-            "version": "1"
-          },
-          {
-            "kind": "local",
             "id": "view.home.overview",
             "version": "1"
           },
@@ -75,16 +70,14 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
-              "id": "storage.appearance",
+              "id": "settings.display",
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "首帧使用默认主题，Storage 就绪后恢复外观",
-            "optional": true,
+            "reason": "解锁后加载和保存外观设置",
             "methods": [
               "read",
-              "save",
-              "reset"
+              "patch"
             ]
           },
           {
@@ -213,17 +206,12 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "provides": [
           {
             "kind": "local",
-            "id": "storage.appearance",
+            "id": "storage.guard",
             "version": "1"
           },
           {
             "kind": "local",
             "id": "storage.runtime-controller",
-            "version": "1"
-          },
-          {
-            "kind": "local",
-            "id": "view.storage.guard",
             "version": "1"
           },
           {
@@ -273,7 +261,8 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "本单元的 setup 或 UI 使用"
+            "reason": "本单元的 setup 或 UI 使用",
+            "optional": true
           },
           {
             "capability": {
@@ -282,16 +271,8 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "本单元的 setup 或 UI 使用"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "page.ui.renderer",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "迁移恢复守卫渲染受限钱包恢复入口"
+            "reason": "本单元的 setup 或 UI 使用",
+            "optional": true
           },
           {
             "capability": {
@@ -300,7 +281,8 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "为 /settings/storage 提供面包屑"
+            "reason": "为 /settings/storage 提供面包屑",
+            "optional": true
           },
           {
             "capability": {
@@ -354,6 +336,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "provides": [
           {
             "kind": "local",
+            "id": "vault.entry",
+            "version": "1"
+          },
+          {
+            "kind": "local",
             "id": "vault.service",
             "version": "1"
           },
@@ -385,11 +372,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "kind": "local",
             "id": "view.vault.screen-guard",
-            "version": "1"
-          },
-          {
-            "kind": "local",
-            "id": "view.vault.wallet-entry",
             "version": "1"
           },
           {
@@ -431,7 +413,8 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "Page onboarding 布局"
+            "reason": "解锁后渲染遮罩状态",
+            "optional": true
           },
           {
             "capability": {
@@ -449,7 +432,8 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "vault routes"
+            "reason": "vault routes",
+            "optional": true
           },
           {
             "capability": {
@@ -476,7 +460,8 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "vault settings navigation"
+            "reason": "vault settings navigation",
+            "optional": true
           },
           {
             "capability": {
@@ -485,7 +470,8 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "vault breadcrumbs"
+            "reason": "vault breadcrumbs",
+            "optional": true
           },
           {
             "capability": {
@@ -556,7 +542,13 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "id": "settings.window",
         "runtime": "window-main",
         "scopeKind": "root",
-        "provides": [],
+        "provides": [
+          {
+            "kind": "local",
+            "id": "settings.display",
+            "version": "1"
+          }
+        ],
         "privateProvides": [],
         "dependencies": [],
         "permissions": [],
@@ -673,15 +665,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "声明存储客户端及用途授权"
-          },
-          {
-            "capability": {
-              "kind": "local",
               "id": "msfile.coordinator-client-binding",
               "version": "1"
             },
@@ -780,15 +763,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           ]
         },
         "permissions": [],
-        "storages": [
-          {
-            "moduleId": "msfile",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "storages": []
       },
       {
         "id": "msfile.coordinator-worker",
@@ -1119,15 +1094,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "shared-worker",
             "reason": "交易身份"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "msfile.connect-files",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "观察正式文件入库"
           },
           {
             "capability": {

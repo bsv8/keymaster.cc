@@ -9,7 +9,6 @@
     "./coordinator/authority": "./src/coordinator/authority.ts",
     "./styles.css": "./src/styles.css",
     "./assembly": "./src/assembly.ts",
-    "./public/appearance": "./src/public/appearance.ts",
     "./worker": "./src/worker.ts"
   },
   "types": "./src/index.ts",

@@ -92,6 +92,7 @@ export interface MsFileServiceImplDeps {
   builtinSuppliers?: readonly MsFileSupplierConfig[];
   /** 当前 Owner 的 local 内容来源；缺失时只保留 remote proxy 行为。 */
   localSource?: MsFileLocalContentSource;
+  appSource?: (key: string) => MsFileLocalContentSource;
   /** Coordinator 在设置提交后重新装配唯一卖方运行单元。 */
   onSellerSettingsChanged?(settings: MsFileSellerSettings): Promise<import("@keymaster/contracts").MsFileSellerRuntimeStatus>;
   /**
@@ -180,6 +181,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   /** 当前钱包网络；所有缺省值查询以此显式网络为准。 */
   private readonly network: BsvNetwork;
   private readonly transport: MsFileTransport;
+  private readonly appSource: MsFileServiceImplDeps["appSource"];
   private readonly localSource: MsFileLocalContentSource | undefined;
   private readonly onSellerSettingsChanged: MsFileServiceImplDeps["onSellerSettingsChanged"];
   private readonly now: () => number;
@@ -245,6 +247,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     this.repository = Promise.resolve(deps.repository);
     this.transport = deps.transport ?? createUnavailableMsFileTransport();
     this.localSource = deps.localSource;
+    this.appSource = deps.appSource;
     this.onSellerSettingsChanged = deps.onSellerSettingsChanged;
     this.now = deps.now ?? DEFAULT_NOW;
     this.randomId = deps.randomId ?? DEFAULT_RANDOM_ID;
@@ -867,6 +870,10 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   /* ============== 数据面：trusted ============== */
 
   async stat(input: MsFileStatInput): Promise<MsFileStatResult> {
+    return this.statForVolume(input, this.localSource);
+  }
+
+  private async statForVolume(input: MsFileStatInput, source: MsFileLocalContentSource | undefined, app?: string): Promise<MsFileStatResult> {
     assertHash(input?.seedHashHex, "seedHashHex");
     await this.ensureReady();
     // 审查修复（P1-3）：数据面只消费同一原子快照；K-V 读取前先固定世代。
@@ -880,7 +887,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       throw new MsFileServiceError("msfile_unavailable", "MSFile supplier configuration changed during stat setup");
     }
     if (input.signal?.aborted) throw new DOMException("The operation was aborted", "AbortError");
-    const cached = this.statCache.get(input.seedHashHex);
+    const cached = app ? undefined : this.statCache.get(input.seedHashHex);
     const now = this.now();
     if (
       cached
@@ -894,10 +901,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     // Stat 对所有启用供应商并发；单个供应商失败不影响其他结果，
     // 网络错误不得折叠成 absent。
     const [localEntry, remoteEntries] = await Promise.all([
-      this.localSource?.stat(input.seedHashHex, input.signal).catch((error) => {
-        if (input.signal?.aborted) throw error;
-        return null;
-      }) ?? Promise.resolve(null),
+      source?.stat(input.seedHashHex, input.signal) ?? Promise.resolve(null),
       Promise.all(
       enabled.map(async (supplier): Promise<MsFileStatEntryUnion> => {
         try {
@@ -924,7 +928,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       ),
     ]);
     const entries: MsFileStatEntryUnion[] = [
-      ...(this.localSource
+      ...(source
         ? [localEntry ?? { sourceId: MSFILE_LOCAL_SOURCE_ID, sourceKind: "local-bitfs" as const, status: "absent" as const }]
         : []),
       ...remoteEntries,
@@ -936,7 +940,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     const result: MsFileStatResult = { seedHashHex: input.seedHashHex, sources: entries };
     // 只缓存无 network-error 的完整结果。网络错误必须尽快重新探测，
     // 否则瞬时断线会被错误地展示为稳定状态。
-    if (!entries.some((entry) => entry.status === "network-error")) {
+    if (!app && !entries.some((entry) => entry.status === "network-error")) {
       this.statCache.set(input.seedHashHex, {
         value: cloneStatResult(result),
         expiresAt: this.now() + MSFILE_STAT_CACHE_TTL_MS,
@@ -966,6 +970,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     seedHashHex: string,
     contentHashHex: string,
     signal?: AbortSignal,
+    app?: string,
   ): Promise<MsFileReadResult> {
     assertHash(seedHashHex, "seedHashHex");
     assertHash(contentHashHex, kind === "seed" ? "seedHashHex" : "blockHashHex");
@@ -974,21 +979,19 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       return this.trustedRead(remoteSupplierKeyFromSourceId(sourceId), kind, contentHashHex, signal);
     }
     await this.ensureReady();
-    if (!this.localSource) throw new MsFileServiceError("msfile_unavailable", "local MSFile 来源不可用");
+    const source = app === undefined ? this.localSource : this.requireAppSource(app);
+    if (!source) throw new MsFileServiceError("msfile_unavailable", "local MSFile 来源不可用");
     if (signal?.aborted) throw new DOMException("The operation was aborted", "AbortError");
-    const flightKey = `${kind}|${seedHashHex}|${contentHashHex}`;
+    const flightKey = `${app ?? "system"}|${kind}|${seedHashHex}|${contentHashHex}`;
     let flight = this.localReadFlights.get(flightKey);
     if (!flight) {
       flight = (async (): Promise<MsFileReadResult> => {
         try {
           const content = kind === "seed"
-            ? await this.localSource!.readSeed(seedHashHex)
-            : await this.localSource!.readBlock(seedHashHex, contentHashHex);
+            ? await source.readSeed(seedHashHex)
+            : await source.readBlock(seedHashHex, contentHashHex);
           return { contentHashHex, content: { $type: "binary", bytes: toArrayBuffer(content) } };
         } catch (error) {
-          // local 完整性失败必须立即撤销此前缓存的 available；来源自身会
-          // 记住该 Seed 的失败状态，下一次 Stat 返回 absent。
-          this.statCache.delete(seedHashHex);
           throw mapLocalContentError(error);
         }
       })();
@@ -1023,16 +1026,21 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
 
   /* ============== 数据面：connect gateway ============== */
 
+  private requireAppSource(key: string) {
+    if (!key || !this.appSource) throw new MsFileServiceError("msfile_identity_required");
+    return this.appSource(key);
+  }
+
   readonly connect = {
     stat: (ctx: MsFileConnectAppContext, input: { seedHashHex: string; signal?: AbortSignal }): Promise<MsFileStatResult> =>
-      this.connectCall(ctx, async () => this.stat(input)),
+      this.connectCall(ctx, () => this.statForVolume(input, this.requireAppSource(ctx.appPublicKeyHex), ctx.appPublicKeyHex)),
     readSeed: (ctx: MsFileConnectAppContext, input: { sourceId: string; seedHashHex: string; signal?: AbortSignal }): Promise<MsFileReadResult> =>
       this.connectCall(ctx, () => input.sourceId === MSFILE_LOCAL_SOURCE_ID
-        ? this.readFromSource(input.sourceId, "seed", input.seedHashHex, input.seedHashHex, input.signal)
+        ? this.readFromSource(input.sourceId, "seed", input.seedHashHex, input.seedHashHex, input.signal, ctx.appPublicKeyHex)
         : this.connectRead(ctx, "seed", input.sourceId, input.seedHashHex, input.seedHashHex, input.signal)),
     readBlock: (ctx: MsFileConnectAppContext, input: { sourceId: string; seedHashHex: string; blockHashHex: string; signal?: AbortSignal }): Promise<MsFileReadResult> =>
       this.connectCall(ctx, () => input.sourceId === MSFILE_LOCAL_SOURCE_ID
-        ? this.readFromSource(input.sourceId, "block", input.seedHashHex, input.blockHashHex, input.signal)
+        ? this.readFromSource(input.sourceId, "block", input.seedHashHex, input.blockHashHex, input.signal, ctx.appPublicKeyHex)
         : this.connectRead(ctx, "block", input.sourceId, input.seedHashHex, input.blockHashHex, input.signal)),
   };
 
@@ -1042,6 +1050,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       throw new MsFileServiceError("msfile_identity_required");
     }
     assertAppKeyShape(ctx);
+    if (!ctx.appPublicKeyHex) throw new MsFileServiceError("msfile_identity_required");
     const repository = await this.repository;
     // 首次调用只记录可信来源摘要与 lastSeenAt，不创建任何文件许可。
     // 展示名取来源本身，不参与许可判定。

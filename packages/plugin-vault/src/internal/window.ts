@@ -1,3 +1,5 @@
+import { VAULT_ENTRY_CAPABILITY } from "@keymaster/contracts";
+import { observeOptionalCapability } from "@keymaster/runtime";
 import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
@@ -312,9 +314,9 @@ const vaultResources: I18nPluginResources = {
       "vault.changePassword.err.failed": "Change password failed",
       "vault.resetWallet.title": "Reset wallet",
       "vault.resetWallet.submit": "Permanently delete local wallet data",
-      "vault.resetWallet.danger": "Resetting deletes the current wallet key and all local wallet data in the new storage layout: message evidence, settings, module data and third-party app data. This cannot be undone.",
+      "vault.resetWallet.danger": "Reset permanently deletes wallet keys, contacts, messages, settings, plugin data and app authorizations. MSFile keeps system and app files.",
       "vault.resetWallet.scope": "It does not undo on-chain transactions or operations a server has already accepted; those follow their own recovery rules. Existing KeyHold export files stay valid on their own.",
-      "vault.resetWallet.replace": "Afterwards you can create a new key or import an existing private key. The new wallet inherits none of this data.",
+      "vault.resetWallet.replace": "Afterwards you can create a new key or import an existing private key. The new wallet can manage the retained files.",
       "vault.resetWallet.confirmPrompt": "Type the current wallet name to confirm:",
       "vault.resetWallet.err.failed": "Reset failed",
       "vault.autolock.page.title": "Auto lock",
@@ -593,9 +595,9 @@ const vaultResources: I18nPluginResources = {
       "vault.changePassword.err.failed": "修改密码失败",
       "vault.resetWallet.title": "重置钱包",
       "vault.resetWallet.submit": "永久删除本地钱包数据",
-      "vault.resetWallet.danger": "重置会删除当前钱包 Key 以及新存储结构中的全部本地钱包数据：联系人、消息记录、设置、模块数据和第三方 App 数据都将被清空，且无法撤销。",
+      "vault.resetWallet.danger": "重置将永久删除钱包密钥、联系人、消息、设置、插件数据和应用授权。MSFile 系统文件区和应用文件区都会保留。",
       "vault.resetWallet.scope": "这不会撤销链上交易或服务端已经接受的操作；那类结果按对应业务的恢复规则处理。已有的 KeyHold 导出文件不会因此失效。",
-      "vault.resetWallet.replace": "之后可以重新创建一把新 Key，或导入已有私钥；新钱包不会继承这里的任何数据。",
+      "vault.resetWallet.replace": "之后可以重新创建一把新 Key，或导入已有私钥；新钱包仍可管理保留的文件。",
       "vault.resetWallet.confirmPrompt": "输入当前钱包名称以确认：",
       "vault.resetWallet.err.failed": "重置失败",
       "vault.autolock.page.title": "自动锁屏",
@@ -720,64 +722,69 @@ const vaultPluginDefinition = {
       load: () => evaluateShellGuard({ vaultStatus: service.status(), getCurrentKey: () => service.getCurrentKey(), projectedPublicKeyHex: service.walletSnapshot().activePublicKeyHex }),
       equals: areShellGuardStatesEqual, subscribe: (_args, _context, invalidate) => service.subscribeWalletState(invalidate), invalidation: "immediate" });
 
-    const pages = ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view;
-    const Guard = bindVaultUi(ctx, VaultWalletGuard, service, importers);
-    const Lock = bindVaultUi(ctx, VaultLockButton, service, importers);
-    const sendActivity = () => coordinatorClient.sendActivity();
-    pages.register({ ...views.vaultWalletGuard, label: "Wallet", render: location => createElement(Guard, { children: location.children, sendActivity }) });
-    pages.register({ ...views.vaultLockButton, order: 1000, label: "Lock", render: () => createElement(Lock) });
-    const ScreenMask = bindVaultUi(ctx, WalletScreenMask, service, importers);
-    pages.register({ ...views.vaultScreenGuard, label: "Screen", render: location => createElement(ScreenMask, { children: location.children }) });
     const WalletEntry = bindVaultUi(ctx, VaultWalletEntry, service, importers);
-    pages.register({ ...views.vaultWalletEntry, label: "Wallet", render: () => createElement(WalletEntry) });
-    const Unlock = bindVaultUi(ctx, VaultUnlockPage, service, importers);
-    const Create = bindVaultUi(ctx, VaultCreatePage, service, importers);
-    const CurrentKey = bindVaultUi(ctx, () => createElement(CurrentKeySettingsPage, { resetSettings: ctx.extension.resetWalletSettings }), service, importers);
-    const AutoLock = bindVaultUi(ctx, AutoLockSettingsPage, service, importers);
-    for (const [view, label, Component] of [
-      [views.vaultUnlock, { key: "vault.route.unlock", fallback: "Unlock wallet" }, Unlock],
-      [views.vaultCreate, { key: "vault.route.create", fallback: "New wallet" }, Create],
-      [views.vaultCurrentKey, { key: "vault.route.currentKey", fallback: "Wallet key" }, CurrentKey],
-      [views.vaultAutoLock, { key: "vault.route.autoLock", fallback: "Auto lock" }, AutoLock],
-    ] as const) pages.register({ ...view, label, render: () => createElement(Component) });
+    ctx.provide(VAULT_ENTRY_CAPABILITY, { render: () => createElement(WalletEntry) });
 
-    const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
-    business.registerFeature("vault", "settings", {
-      id: "settings.current-key",
-      label: { key: "vault.route.currentKey", fallback: "Wallet key" },
-      description: { key: "vault.currentKey.description", fallback: "Manage the single wallet key kept in this browser." },
-      order: 12,
-      icon: "ShieldCheck",
-      entry: { path: "/settings/current-key", routeId: "vault.current-key" }
-    });
-    business.registerFeature("vault", "settings", {
-      id: "settings.auto-lock",
-      label: { key: "vault.route.autoLock", fallback: "Auto lock" },
-      description: { key: "vault.autolock.page.description", fallback: "Lock the wallet automatically after inactivity." },
-      order: 13,
-      icon: "LockKeyhole",
-      entry: { path: "/settings/auto-lock", routeId: "vault.auto-lock" }
-    });
+    observeOptionalCapability(ctx, PAGE_UI_REGISTRY_CAPABILITY, registry => {
+      const pages = registry.bind(ctx.consumer, ctx.scope).view;
+      const Guard = bindVaultUi(ctx, VaultWalletGuard, service, importers);
+      const Lock = bindVaultUi(ctx, VaultLockButton, service, importers);
+      const sendActivity = () => coordinatorClient.sendActivity();
+      pages.register({ ...views.vaultWalletGuard, label: "Wallet", render: location => createElement(Guard, { children: location.children, sendActivity }) });
+      pages.register({ ...views.vaultLockButton, order: 1000, label: "Lock", render: () => createElement(Lock) });
+      const ScreenMask = bindVaultUi(ctx, WalletScreenMask, service, importers);
+      pages.register({ ...views.vaultScreenGuard, label: "Screen", render: location => createElement(ScreenMask, { children: location.children }) });
+      const Unlock = bindVaultUi(ctx, VaultUnlockPage, service, importers);
+      const Create = bindVaultUi(ctx, VaultCreatePage, service, importers);
+      const CurrentKey = bindVaultUi(ctx, () => createElement(CurrentKeySettingsPage, { resetSettings: ctx.extension.resetWalletSettings }), service, importers);
+      const AutoLock = bindVaultUi(ctx, AutoLockSettingsPage, service, importers);
+      for (const [view, label, Component] of [
+        [views.vaultUnlock, { key: "vault.route.unlock", fallback: "Unlock wallet" }, Unlock],
+        [views.vaultCreate, { key: "vault.route.create", fallback: "New wallet" }, Create],
+        [views.vaultCurrentKey, { key: "vault.route.currentKey", fallback: "Wallet key" }, CurrentKey],
+        [views.vaultAutoLock, { key: "vault.route.autoLock", fallback: "Auto lock" }, AutoLock],
+      ] as const) pages.register({ ...view, label, render: () => createElement(Component) });
 
-    // 面包屑第一段固定为不可点击的「设置」分类节点。
-    const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
-    breadcrumbs.register({
-      id: "breadcrumb.vault.current-key",
-      order: 0,
-      match: (path) => path === "/settings/current-key",
-      resolve: () => [
-        { label: { key: "vault.crumb.settings", fallback: "Settings" } },
-        { label: { key: "vault.crumb.currentKey", fallback: "Wallet key" } }
-      ]
-    });
-    breadcrumbs.register({
-      id: "breadcrumb.vault.auto-lock",
-      order: 1,
-      match: (path) => path === "/settings/auto-lock",
-      resolve: () => [
-        { label: { key: "vault.crumb.settings", fallback: "Settings" } },
-        { label: { key: "vault.crumb.autoLock", fallback: "Auto lock" } }
-      ]
+      const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
+      business.registerFeature("vault", "settings", {
+        id: "settings.current-key",
+        label: { key: "vault.route.currentKey", fallback: "Wallet key" },
+        description: { key: "vault.currentKey.description", fallback: "Manage the single wallet key kept in this browser." },
+        order: 12,
+        icon: "ShieldCheck",
+        entry: { path: "/settings/current-key", routeId: "vault.current-key" }
+      });
+      business.registerFeature("vault", "settings", {
+        id: "settings.auto-lock",
+        label: { key: "vault.route.autoLock", fallback: "Auto lock" },
+        description: { key: "vault.autolock.page.description", fallback: "Lock the wallet automatically after inactivity." },
+        order: 13,
+        icon: "LockKeyhole",
+        entry: { path: "/settings/auto-lock", routeId: "vault.auto-lock" }
+      });
+
+      // 面包屑第一段固定为不可点击的「设置」分类节点。
+      const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
+      breadcrumbs.register({
+        id: "breadcrumb.vault.current-key",
+        order: 0,
+        match: (path) => path === "/settings/current-key",
+        resolve: () => [
+          { label: { key: "vault.crumb.settings", fallback: "Settings" } },
+          { label: { key: "vault.crumb.currentKey", fallback: "Wallet key" } }
+        ]
+      });
+      breadcrumbs.register({
+        id: "breadcrumb.vault.auto-lock",
+        order: 1,
+        match: (path) => path === "/settings/auto-lock",
+        resolve: () => [
+          { label: { key: "vault.crumb.settings", fallback: "Settings" } },
+          { label: { key: "vault.crumb.autoLock", fallback: "Auto lock" } }
+        ]
+      });
+      // Page 退出时销毁整套注册表。
+      return () => {};
     });
 
     // 实例释放时收回本实例服务；service.lock()
