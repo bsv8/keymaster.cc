@@ -1,7 +1,7 @@
 import { createSignedPaymentOutbox } from "./signedPaymentOutbox.js";
 // Host identity/type adapter only. No transaction plans, submission registry,
 // payment conclusions or reconstruction of the kernel's occupancy invariants.
-import { traceDev, deriveP2pkhAddress, type BorrowedModuleFileStore } from "@keymaster/contracts";
+import { traceDev, createLogger, deriveP2pkhAddress, type BorrowedModuleFileStore, type LogContext } from "@keymaster/contracts";
 import { FundingKernel, type P2pkhUtxo as InjectableP2pkhUtxo, type AllocationMaterial, type Funds, type SnapshotUtxo } from "keymaster-utxo-manager";
 import { p2pkhAddressToScriptHex } from "./p2pkhTransactionParser.js";
 import type { P2pkhKeyResource, P2pkhUtxo } from "./p2pkhContracts.js";
@@ -51,14 +51,56 @@ export function createP2pkhUtxoManager(input: {files: BorrowedModuleFileStore}):
       changeSats: value.changeSats, totalInSats: value.totalInSats, selectedInputs: evidence(s, value.inputs)};
   }
   function operation<T>(s: State, kind: string, detail: unknown, run: () => T): T {
-    const context = () => ({ owner: s.owner, network: s.resource.network, address: s.resource.address, observationRevision: s.revision, detail, funds: s.pool.funds() });
-    traceDev("keymaster.utxo", `${kind}.start`, context);
+    const selection = kind === "request" || kind === "request-all";
+    const request = detail as { amountSats?: string; diagnostic?: LogContext } | undefined;
+    const diagnostic = request?.diagnostic;
+    const contract = createLogger("keymaster.utxo", diagnostic ?? {});
+    const traceOptions = diagnostic ?? {};
+    // Capture one funding snapshot for the start marker and reuse it as the
+    // "before" amount. The kernel updates funds when selection reserves inputs.
+    const fundsBefore = s.pool.funds();
+    const context = (funds = fundsBefore) => ({
+      owner: s.owner, network: s.resource.network, address: s.resource.address,
+      observationRevision: s.revision, detail, funds,
+    });
+    if (selection) {
+      contract.contract("keymaster.utxo:selection.started", () => ({
+        ...(request?.amountSats !== undefined ? { requiredAmount: request.amountSats } : {}),
+        availableAmountBefore: fundsBefore.availableSats,
+        reason: kind,
+      }), { refs: { network: s.resource.network } });
+    }
+    traceDev("keymaster.utxo", `${kind}.start`, () => context(), traceOptions);
     try {
       const result = run();
-      traceDev("keymaster.utxo", `${kind}.finish`, () => ({ ...context(), result }));
+      const fundsAfter = s.pool.funds();
+      if (selection) {
+        const allocation = result as {
+          allocationId: string; businessSats?: string; feeSats?: string; changeSats?: string;
+          totalInSats?: string; selectedInputs?: readonly unknown[];
+        };
+        contract.contract("keymaster.utxo:selection.completed", () => ({
+          ...(request?.amountSats !== undefined ? { requiredAmount: request.amountSats } : {}),
+          ...(allocation.totalInSats !== undefined ? { selectedAmount: allocation.totalInSats } : {}),
+          availableAmountBefore: fundsBefore.availableSats,
+          availableAmountAfter: fundsAfter.availableSats,
+          ...(allocation.feeSats !== undefined ? { feeSats: allocation.feeSats } : {}),
+          ...(allocation.changeSats !== undefined ? { changeSats: allocation.changeSats } : {}),
+          selectedCount: allocation.selectedInputs?.length ?? 0,
+          reason: kind,
+        }), { refs: { allocationId: allocation.allocationId, network: s.resource.network } });
+      }
+      traceDev("keymaster.utxo", `${kind}.finish`, () => ({ ...context(fundsAfter), result }), traceOptions);
       return result;
     } catch (error) {
-      traceDev("keymaster.utxo", `${kind}.error`, () => ({ ...context(), error }));
+      if (selection) {
+        contract.contract("keymaster.utxo:selection.failed", () => ({
+          ...(request?.amountSats !== undefined ? { requiredAmount: request.amountSats } : {}),
+          availableAmountBefore: fundsBefore.availableSats,
+          reason: error instanceof Error ? error.message : String(error),
+        }), { level: "error", refs: { network: s.resource.network } });
+      }
+      traceDev("keymaster.utxo", `${kind}.error`, () => ({ ...context(), error }), { ...traceOptions, level: "error" });
       throw error;
     }
   }
@@ -109,8 +151,8 @@ export interface P2pkhUtxoManager {
   dispose(): void;
   observe(request: ScopedResource & {utxos: readonly P2pkhUtxo[]}): Promise<void>;
   funds(request: FundingIdentity): Promise<Funds>;
-  request(request: ScopedResource & {amountSats: string; feeRateSatPerKb: string; outputScriptLengths: number[]}): Promise<P2pkhFundingAllocation>;
-  requestAll(request: ScopedResource): Promise<P2pkhAllFundingAllocation>;
-  release(request: FundingIdentity & {allocationId: string}): Promise<void>;
-  injectP2pkhUtxos(request: FundingIdentity & {utxos: readonly InjectableP2pkhUtxo[]}): Promise<void>;
+  request(request: ScopedResource & {amountSats: string; feeRateSatPerKb: string; outputScriptLengths: number[]; diagnostic?: LogContext}): Promise<P2pkhFundingAllocation>;
+  requestAll(request: ScopedResource & {diagnostic?: LogContext}): Promise<P2pkhAllFundingAllocation>;
+  release(request: FundingIdentity & {allocationId: string; diagnostic?: LogContext}): Promise<void>;
+  injectP2pkhUtxos(request: FundingIdentity & {utxos: readonly InjectableP2pkhUtxo[]; diagnostic?: LogContext}): Promise<void>;
 }

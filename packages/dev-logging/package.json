@@ -1,0 +1,18 @@
+{
+  "name": "@keymaster/dev-logging",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./contracts": "./src/contracts.ts",
+    "./vite": "./src/vite.ts"
+  },
+  "types": "./src/index.ts",
+  "dependencies": {},
+  "devDependencies": {
+    "vite": "^5.4.2"
+  },
+  "scripts": {}
+}

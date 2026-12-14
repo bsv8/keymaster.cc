@@ -56,6 +56,8 @@ import type {
   StorageBindingCoordinatorClient,
 } from "@keymaster/contracts/storage-internal";
 import { toCoordinatorRpcRequest } from "@keymaster/contracts";
+import { createLogContext, devLoggingEnabled, traceDev } from "@keymaster/dev-logging";
+import type { LogContext } from "@keymaster/dev-logging";
 import { connectSharedWorker, definePlugin, type HandlerCallContext, type RuntimeDrainResult, type RuntimeHandle, type RuntimePluginDefinition, type WindowApp } from "webloom-framework";
 import { pageReleaseId } from "./coordinator/release.js";
 import coordinatorWorkerUrl from "./keymasterSessionCoordinator.worker.ts?sharedworker&url";
@@ -1242,8 +1244,17 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       throw Object.assign(coordinatorSendError("Not connected to Coordinator", "not-dispatched"), { connectionUnavailable: true });
     }
     const attempt = this.connectionAttempt;
+    const explicitDiagnostic = (request as { diagnostic?: LogContext }).diagnostic;
+    const diagnostic = explicitDiagnostic
+      ?? (devLoggingEnabled() ? createLogContext({ refs: { requestKind: request.kind } }) : undefined);
+    const wireRequest = diagnostic ? { ...request, diagnostic } as R : request;
+    const startedAt = performance.now();
+    traceDev("keymaster.coordinator.rpc", "rpc.started", () => ({
+      kind: request.kind,
+      operationId,
+    }), { ...diagnostic, level: "debug" });
     try {
-      const response = await runtime.capability(COORDINATOR_RPC_CAPABILITY).call(request, {
+      const response = await runtime.capability(COORDINATOR_RPC_CAPABILITY).call(wireRequest, {
         operationId,
         timeoutMs,
         signal,
@@ -1254,6 +1265,11 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       // The Worker already projects the public response. The receiver uses
       // its typed result directly; transport/session freshness is separate.
       this.applyCoordinatorResponse(response);
+      traceDev("keymaster.coordinator.rpc", "rpc.completed", () => ({
+        kind: request.kind,
+        operationId,
+        ack: response.ack.status,
+      }), { ...diagnostic, level: "debug", durationMs: performance.now() - startedAt });
       return response as CoordinatorRpcResponseForRequest<R>;
     } catch (error) {
       const failure = error instanceof Error ? error as CoordinatorSendError : coordinatorSendError(String(error), "unknown");
@@ -1261,6 +1277,12 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       // concrete transport result, not a second local DTO validation pass.
       failure.dispatchStatus ??= (failure as Error & { code?: string }).code === "request_validation_failed" ? "not-dispatched" : "unknown";
       failure.connectionAttempt = attempt;
+      traceDev("keymaster.coordinator.rpc", "rpc.failed", () => ({
+        kind: request.kind,
+        operationId,
+        dispatchStatus: failure.dispatchStatus,
+        error: failure,
+      }), { ...diagnostic, level: "warn", durationMs: performance.now() - startedAt });
       throw failure;
     }
   }

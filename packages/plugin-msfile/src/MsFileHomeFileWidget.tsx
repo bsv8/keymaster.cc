@@ -1,6 +1,6 @@
 import { BITFS_WINDOW_CAPABILITY, type BitfsWindowService } from "./bitfs/windowService.js";
 import { MsFilePurchasePanel } from "./MsFilePurchasePanel.js";
-import { sameWalletSession, traceDev } from "@keymaster/contracts";
+import { createLogger, sameWalletSession, traceDev } from "@keymaster/contracts";
 import { useMsFileResources } from "./MsFileResourceContext.js";
 import { msfileErrorMessage } from "./msfileErrors.js";
 // packages/plugin-msfile/src/MsFileHomeFileWidget.tsx
@@ -57,6 +57,8 @@ import {
   type MsFileHomePreviewKind,
 } from "./filePreviewPolicy.js";
 import { disposeMsFileMediaSessionNow } from "./msfileMediaResource.js";
+
+const bitfsLog = createLogger("keymaster.bitfs");
 
 const HOME_STATUS_RESOURCE_ID = "msfile.status";
 const HOME_LIFECYCLE_RESOURCE_ID = "msfile.home.lifecycle";
@@ -775,6 +777,9 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
           traceDev("keymaster.bitfs.buyer-window", "completion.display", () => ({
             seedHashHex: task.hash, taskId, fileSizeBytes: localFile.fileSizeBytes,
           }));
+          bitfsLog.contract("keymaster.bitfs:buyer.purchase.completed", () => ({
+            seedHashHex: task.hash, taskId, fileSizeBytes: localFile.fileSizeBytes,
+          }), { refs: { seedHashHex: task.hash, taskId } });
           void beginSelected(task, local.selection);
           return true;
         }

@@ -663,19 +663,19 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
       assertWalletSession();
       return page;
     },
-    async transfer(input) {
+    async transfer(input, context) {
       assertWalletSession();
       if (input.payment) throw new Error("Connect payments use their own business confirmation");
       if (deps.workerTransfer) {
         const worker = await deps.workerTransfer.getService(); assertWalletSession();
         const result = await worker.transfer(input); assertWalletSession(); return result;
       }
-      const preview = await service.prepareTransfer(input);
+      const preview = await service.prepareTransfer(input, context);
       const {rawTxHex, ...result} = await service.submitTransfer(preview);
       return {...result, amountSatoshis: preview.amountSatoshis, feeSatoshis: preview.estimatedFeeSatoshis,
         changeSatoshis: preview.allocation.changeSatoshis, serializedSizeBytes: rawTxHex.length / 2};
     },
-    async prepareTransfer(input) {
+    async prepareTransfer(input, context) {
       assertWalletSession();
       // Window 只转交、不补默认值；Worker 在本次 prepare 开始构造计划时读取一次有效费率并冻结进预览。
       // 显式费率按现有契约校验后使用；修改策略不改变已有预览，重新 prepare 才使用新策略。
@@ -690,7 +690,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
       if (!Number.isSafeInteger(feeRateSatoshisPerKb) || feeRateSatoshisPerKb < 1) throw new Error("P2PKH effective fee rate is invalid");
       const preparedInput = { ...input, feeRateSatoshisPerKb, ownerPublicKeyHex: walletIdentity.publicKeyHex, assetId: walletIdentity.bsvNetwork === "test" ? "bsvtest" as const : "bsv" as const };
       assertWalletSession();
-      const result: P2pkhTransferPreview = await transfer.prepare(preparedInput);
+      const result: P2pkhTransferPreview = await transfer.prepare(preparedInput, context);
       assertWalletSession();
       return result;
     },

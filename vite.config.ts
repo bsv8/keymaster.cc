@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
 import appPackage from "./package.json";
 import { defineConfig, searchForWorkspaceRoot, type Plugin } from "vite";
+import { devLogsPlugin } from "@keymaster/dev-logging/vite";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -10,6 +11,16 @@ import { coordinatorReleasePlugin } from "./scripts/vite-coordinator-release";
 
 const bitfsSource = realpathSync(new URL("./packages/plugin-msfile/node_modules/keymaster-bitfs", import.meta.url));
 const appVersion = appPackage.version;
+/**
+ * Worker graphs do not inherit the main graph's plugin `define` values. Vite's
+ * `import.meta.env` is injected into workers, so expose the same run id there.
+ * The collector still owns the authoritative registry; this only labels events.
+ */
+const configuredDevLogRunId = process.env.KEYMASTER_E2E_RUN_ID ?? process.env.KEYMASTER_DEV_LOG_RUN_ID;
+const devLogRunId = configuredDevLogRunId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(configuredDevLogRunId)
+  ? configuredDevLogRunId
+  : `dev-${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
+process.env.VITE_KEYMASTER_DEV_LOG_RUN_ID = devLogRunId;
 const storagePrivateGrant = randomBytes(32).toString("hex");
 const connectPrivateGrant = randomBytes(32).toString("hex");
 /** Vite preview 不读取 Pages 的 `_headers` 文件；仅给真实媒体 SW 补部署响应头。 */
@@ -57,6 +68,7 @@ export default defineConfig({
   // `/settings/system-status` 等深层路由被解析为 `/settings/_static/*`。
   base: "/",
   plugins: [
+    devLogsPlugin({ runId: devLogRunId }),
     react(),
     coordinatorReleasePlugin(),
     injectAppVersionMeta(),

@@ -11,7 +11,7 @@
 //   - 优先级：通过 message envelope 的 priority 字段表达，handler 内部
 //     翻译为 WOC_PRIORITY 数值。
 
-import type { BsvNetwork } from "@keymaster/contracts";
+import type { BsvNetwork, LogContext } from "@keymaster/contracts";
 import type { WocRequestPriority } from "@keymaster/contracts";
 
 /** WOC actor mailbox target。 */
@@ -80,6 +80,7 @@ export interface WocBroadcastPayload {
   /** broadcast 内部强制 broadcast 优先级，调用方不可降级。 */
   signal?: AbortSignal;
   timeoutMs?: number;
+  diagnostic?: LogContext;
 }
 
 /** WOC 交易级观察：按 canonical txid 查询 confirmed / unconfirmed / undefined。 */

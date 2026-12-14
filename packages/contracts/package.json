@@ -18,7 +18,8 @@
     "cborg": "^5.1.6",
     "webloom-framework": "0.7.1",
     "bitcoin-libp2p": "0.3.2",
-    "@noble/curves": "^2.0.1"
+    "@noble/curves": "^2.0.1",
+    "@keymaster/dev-logging": "workspace:*"
   },
   "scripts": {}
 }

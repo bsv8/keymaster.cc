@@ -1,5 +1,6 @@
 import { defineCapability } from "webloom-framework";
 import type { BsvNetwork } from "./vault.js";
+import type { LogContext } from "./devDiagnostics.js";
 import type { P2pkhConnectPaymentFacts, P2pkhConnectPaymentPreview } from "./p2pkhConnectPayment.js";
 
 /**
@@ -17,6 +18,7 @@ export interface P2pkhTransactionBroadcastProvider {
     canonicalTxid: string;
     rawTxHex: string;
     signal?: AbortSignal;
+    diagnostic?: LogContext;
   }): Promise<P2pkhBroadcastResult>;
 }
 

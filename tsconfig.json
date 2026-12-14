@@ -8,6 +8,9 @@
       "path": "./packages/contracts"
     },
     {
+      "path": "./packages/dev-logging"
+    },
+    {
       "path": "./packages/runtime"
     },
     {

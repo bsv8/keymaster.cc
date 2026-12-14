@@ -301,7 +301,8 @@ export function createWocService(options: CreateWocServiceOptions): WocServiceHa
         network,
         rawTxHex,
         signal: opts?.signal,
-        timeoutMs: opts?.timeoutMs
+        timeoutMs: opts?.timeoutMs,
+        diagnostic: opts?.diagnostic
       };
       // broadcast 优先级内部强制为 broadcast，调用方不能降级。
       return messageBus.request<WocBroadcastPayload, WocBroadcastResult>(

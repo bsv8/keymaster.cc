@@ -14,8 +14,8 @@ export function registerWocP2pkhProviders(input: { registry: P2pkhProviderRegist
       label: "WhatsOnChain",
       supportedNetworks: ["main", "test"],
     },
-    async broadcast({ network, rawTxHex, signal }): Promise<P2pkhBroadcastResult> {
-      const result = await input.woc.broadcast(network, rawTxHex, { signal });
+    async broadcast({ network, rawTxHex, signal, diagnostic }): Promise<P2pkhBroadcastResult> {
+      const result = await input.woc.broadcast(network, rawTxHex, { signal, diagnostic });
       return {
         status: result.conclusion === "already-in-mempool" ? "already-known" : "accepted",
         canonicalTxid: result.canonicalTxid,
@@ -25,6 +25,8 @@ export function registerWocP2pkhProviders(input: { registry: P2pkhProviderRegist
         ...(result.providerReturnedTxidNormalized === undefined ? {} : { providerReturnedTxidNormalized: result.providerReturnedTxidNormalized }),
         ...(result.txidIntegrity === undefined ? {} : { txidIntegrity: result.txidIntegrity }),
         providerCode: result.conclusion ?? "woc",
+        // Keep the raw provider receipt for business/audit persistence. The
+        // P2PKH logging path deliberately logs only a safe result summary.
         ...(result.evidence === undefined ? {} : { providerMessage: JSON.stringify(result.evidence) }),
       };
     },

@@ -26,7 +26,11 @@ export function normalizeWocBroadcastReceipt(
   const code = evidence.status === 400 && typeof receipt === "string" && /^unexpected response code 500: [0-9]+: .+/.test(receipt)
     ? "woc-tx-rejected" : "woc-broadcast-unknown";
   // An explicit node transaction rejection is distinct from HTTP/transport failure.
-  throw Object.assign(new Error(`WOC ${evidence.status} ${evidence.statusText} /tx/raw: ${evidence.body}`), {
+  // Keep the raw receipt on the error for the business decision, but never
+  // copy an external response body into the logged error message. The body can
+  // contain arbitrary user/provider data and must not cross the log boundary.
+  const bodyBytes = new TextEncoder().encode(evidence.body).byteLength;
+  throw Object.assign(new Error(`WOC ${evidence.status} ${evidence.statusText} /tx/raw rejected (${bodyBytes} response bytes)`), {
     code, canonicalTxid, evidence,
   });
 }

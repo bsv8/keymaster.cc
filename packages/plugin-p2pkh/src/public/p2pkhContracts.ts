@@ -371,7 +371,7 @@ export interface P2pkhService {
   /** 同步观察的本地只读投影；不刷新链、不占用或释放输入。 */
   getFunds(): Promise<P2pkhAvailableUtxos>;
   /** User already confirmed; allocate, build, sign and dispatch inside the Worker. */
-  transfer(input: import("@keymaster/contracts").P2pkhTransferRequest): Promise<import("@keymaster/contracts").P2pkhDirectTransferResult>;
+  transfer(input: import("@keymaster/contracts").P2pkhTransferRequest, context?: { diagnostic?: import("@keymaster/contracts").LogContext }): Promise<import("@keymaster/contracts").P2pkhDirectTransferResult>;
   /** 主动刷新链上观察，经 manager 返回可用投影。 */
   refreshFunds(): Promise<P2pkhAvailableUtxos>;
   /** 当前钱包链上历史，先筛选再分页。 */
@@ -389,7 +389,7 @@ export interface P2pkhService {
   cancelTransfer?(previewId: string): Promise<boolean>;
   commitPayment?(previewId: string, completion: import("@keymaster/contracts").P2pkhConnectCompletion): Promise<P2pkhTransferResult>;
   retryPayment?(paymentId: string): Promise<P2pkhTransferResult | undefined>;
-  prepareTransfer(input: P2pkhTransferRequest): Promise<P2pkhTransferPreview>;
+  prepareTransfer(input: P2pkhTransferRequest, context?: { diagnostic?: import("@keymaster/contracts").LogContext }): Promise<P2pkhTransferPreview>;
   /** 转移：广播 preview 中已经生成好的最终交易。 */
   submitTransfer(preview: P2pkhTransferPreview): Promise<P2pkhTransferResult>;
   /**

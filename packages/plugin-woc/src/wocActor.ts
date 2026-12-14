@@ -1,4 +1,4 @@
-import { traceDev, parseWocFeeRecommendation } from "@keymaster/contracts";
+import { traceDev, parseWocFeeRecommendation, type LogContext } from "@keymaster/contracts";
 import { observedPropagation } from "./transactionObservation.js";
 import { normalizeWocBroadcastReceipt } from "./broadcastReceipt.js";
 import { parseSpentOutput, parseSpentBatch, validateSpentOutpoints } from "./spentReceipt.js";
@@ -382,7 +382,9 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
       }
       if (!res.ok) {
         const body = await res.text();
-        throw Object.assign(new Error(`WOC ${res.status} ${res.statusText} ${path}: ${body}`), { status: res.status, body });
+        // Keep the raw body on the error for status decisions, but never put a
+        // provider response body into a message that may be logged.
+        throw Object.assign(new Error(`WOC ${res.status} ${res.statusText} ${path} (${new TextEncoder().encode(body).byteLength} response bytes)`), { status: res.status, body });
       }
       const body = await res.text();
       try {
@@ -393,9 +395,10 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
           value.nextPageToken = nextPageToken;
         }
         return value as T;
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw Object.assign(new Error(`WOC returned invalid JSON for ${path}: ${detail}`, { cause: error }), { status: res.status, body });
+      } catch {
+        // The raw body stays on the error for business evidence; the logged
+        // message only identifies the endpoint and payload size.
+        throw Object.assign(new Error(`WOC returned invalid JSON for ${path} (${new TextEncoder().encode(body).byteLength} response bytes)`), { status: res.status, body });
       }
     } finally {
       clearTimeout(timer);
@@ -841,7 +844,7 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
     });
   }
 
-  function broadcast(network: BsvNetwork, rawTxHex: string, opts: { signal: AbortSignal; timeoutMs?: number }): Promise<WocBroadcastResult> {
+  function broadcast(network: BsvNetwork, rawTxHex: string, opts: { signal: AbortSignal; timeoutMs?: number; diagnostic?: LogContext }): Promise<WocBroadcastResult> {
     return enqueue({
       priority: WOC_PRIORITY.broadcast,
       signal: opts.signal,
@@ -858,7 +861,7 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
         else signal.addEventListener("abort", onAbort, { once: true });
         const timer = setTimeout(() => ctl.abort(new Error("timeout")), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
         try {
-          traceDev("keymaster.woc", "broadcast.dispatch", () => ({network, url: fullUrl(network, "/tx/raw"), transactionBytes: rawTxHex.length / 2, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS}));
+          traceDev("keymaster.woc", "broadcast.dispatch", () => ({network, url: fullUrl(network, "/tx/raw"), transactionBytes: rawTxHex.length / 2, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS}), opts.diagnostic ?? {});
           // Read text even for 4xx/5xx: the exact body is part of the funds decision.
           const res = await fetchResponse(network, "/tx/raw", {
             method: "POST", headers: { "Content-Type": "application/json" },
@@ -867,12 +870,12 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
           const evidence = { status: res.status, statusText: res.statusText, body: await res.text() };
           if (res.status === 429) applyBackoff(parseRetryAfter(res.headers.get("retry-after")), "429 Too Many Requests");
           const canonicalTxid = await calcCanonicalTxidFromRawTxHex(rawTxHex);
-          traceDev("keymaster.woc", "broadcast.receipt", () => ({network, canonicalTxid, status: evidence.status, statusText: evidence.statusText}));
+          traceDev("keymaster.woc", "broadcast.receipt", () => ({network, canonicalTxid, status: evidence.status, statusText: evidence.statusText}), opts.diagnostic ?? {});
           const result = normalizeWocBroadcastReceipt(canonicalTxid, evidence);
           resetBackoff();
           return result;
         } catch (error) {
-          traceDev("keymaster.woc", "broadcast.failed", () => ({ network, aborted: ctl.signal.aborted, error }));
+          traceDev("keymaster.woc", "broadcast.failed", () => ({ network, aborted: ctl.signal.aborted, error }), { ...(opts.diagnostic ?? {}), level: "error" });
           throw error;
         } finally {
           clearTimeout(timer);
@@ -1013,7 +1016,7 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
       }
       case WOC_MSG.TX_BROADCAST: {
         const p = payload as WocBroadcastPayload;
-        return broadcast(p.network, p.rawTxHex, { signal, timeoutMs: opts.timeoutMs });
+        return broadcast(p.network, p.rawTxHex, { signal, timeoutMs: opts.timeoutMs, diagnostic: p.diagnostic });
       }
       case WOC_MSG.STAS_LIST_TOKENS: {
         const p = payload as WocStasListTokensPayload;

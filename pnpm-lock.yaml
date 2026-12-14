@@ -18,6 +18,9 @@ importers:
       '@keymaster/contracts':
         specifier: '*'
         version: link:packages/contracts
+      '@keymaster/dev-logging':
+        specifier: workspace:*
+        version: link:packages/dev-logging
       '@keymaster/msfile-media':
         specifier: '*'
         version: link:packages/msfile-media
@@ -169,6 +172,9 @@ importers:
 
   packages/contracts:
     dependencies:
+      '@keymaster/dev-logging':
+        specifier: workspace:*
+        version: link:../dev-logging
       '@noble/curves':
         specifier: ^2.0.1
         version: 2.4.0
@@ -187,6 +193,12 @@ importers:
       webloom-framework:
         specifier: 0.7.1
         version: 0.7.1(react@18.3.1)
+
+  packages/dev-logging:
+    devDependencies:
+      vite:
+        specifier: ^5.4.2
+        version: 5.4.21(@types/node@24.13.3)(terser@5.51.2)
 
   packages/msfile-media:
     dependencies:

@@ -5,7 +5,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 // Ordinary transfers own their original plan; the manager owns input allocation.
 // Internal DTOs are trusted. Manager owns spendability; single-use previews,
 // original exact, cancellation and broadcast responsibility belong to this caller.
-import type { P2pkhConnectCompletion, CentralBroadcastService, CoordinatorP2pkhBroadcastResult, CoordinatorValueResult, P2pkhBroadcastSubmission, VaultService } from "@keymaster/contracts";
+import type { P2pkhConnectCompletion, CentralBroadcastService, CoordinatorP2pkhBroadcastResult, CoordinatorValueResult, P2pkhBroadcastSubmission, VaultService, LogContext } from "@keymaster/contracts";
 import type { MessageBus } from "webloom-framework";
 import type { P2pkhLocalTransaction, P2pkhTransferInput, P2pkhTransferPreview, P2pkhTransferResult, ReadyKeyIdentity } from "./p2pkhContracts.js";
 import { assetIdToNetwork, makeResourceId } from "./p2pkhContracts.js";
@@ -31,7 +31,7 @@ export interface P2pkhTransferServiceDeps {
   getKeyForOwner: (ownerPublicKeyHex: string) => Promise<ReadyKeyIdentity>;
 }
 export interface P2pkhTransferService {
-  prepare(input: P2pkhTransferInput, context?: { retry?: boolean; signal?: AbortSignal }): Promise<P2pkhTransferPreview>;
+  prepare(input: P2pkhTransferInput, context?: { retry?: boolean; signal?: AbortSignal; diagnostic?: LogContext }): Promise<P2pkhTransferPreview>;
   cancel(previewId: string): Promise<boolean>;
   retryPayment(ownerPublicKeyHex: string, network: "main" | "test", paymentId: string): Promise<P2pkhTransferResult | undefined>;
   submit(preview: P2pkhTransferPreview, options?: { signal?: AbortSignal; completion?: P2pkhConnectCompletion }): Promise<P2pkhTransferResult>;
@@ -120,11 +120,12 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
       const businessTotalSats = payment ? businessOutputs.reduce((sum, row) => sum + BigInt(row.valueSats), 0n) : sendAll ? 0n : BigInt(input.amountSatoshis!);
       const outputScriptLengths = businessScriptHexes.map(hex => hex.length / 2);
       const submissionId = crypto.randomUUID();
+      const diagnostic = context?.diagnostic;
       const requested = sendAll
-        ? {kind: "all", allocation: await manager.requestAll({ownerPublicKeyHex: owner.publicKeyHex, resource})} as const
+        ? {kind: "all", allocation: await manager.requestAll({ownerPublicKeyHex: owner.publicKeyHex, resource, ...(diagnostic ? {diagnostic} : {})})} as const
         : {kind: "amount", allocation: await manager.request({ownerPublicKeyHex: owner.publicKeyHex, resource,
           amountSats: String(businessTotalSats), feeRateSatPerKb: String(input.feeRateSatoshisPerKb!),
-          outputScriptLengths})} as const;
+          outputScriptLengths, ...(diagnostic ? {diagnostic} : {})})} as const;
       const funding = requested.allocation;
       // Every error after freezing, including fee calculation and construction,
       // must release this request's ID while the transaction is still unsigned.

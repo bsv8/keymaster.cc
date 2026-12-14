@@ -73,6 +73,7 @@ import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorClientRequest as 
 type CoordinatorClientRequest = PublicCoordinatorClientRequest | StorageBrowsePrivateCommand;
 
 import { CENTRAL_STORAGE_DECLARATIONS, SYSTEM_STORAGE_DECLARATIONS, coordinatorClientRequestFromRpc, projectCoordinatorResponse, isValidBackgroundSyncIntervalMs, BACKGROUND_TRIGGER_REASON, isValidAutoLockTimeoutMs, normalizeAutoLockTimeoutMs, getSettingsDefaults, getVaultDefaults, getBackgroundDefaults } from "@keymaster/contracts";
+import { createLogContext } from "@keymaster/dev-logging";
 import type { BsvNetwork, ChainFeePolicy } from "@keymaster/contracts";
 import { BUILTIN_PLUGIN_PRODUCT_ID_SET } from "@keymaster/contracts";
 
@@ -3506,28 +3507,70 @@ async function handleCoordinatorRpc(
 ): Promise<CoordinatorRpcResponse> {
   const state = requireCoordinatorPeer(call);
   const peerId = state.peer.peerId;
-  if (coordinatorAuthority.retiringForUpgrade && request.kind !== "session.close") {
-    throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
+  const parentDiagnostic = (request as { diagnostic?: import("@keymaster/dev-logging").LogContext }).diagnostic;
+  const diagnostic = parentDiagnostic
+    ? createLogContext({
+      traceId: parentDiagnostic.traceId,
+      parentSpanId: parentDiagnostic.spanId,
+      ...(parentDiagnostic.sessionId ? { sessionId: parentDiagnostic.sessionId } : {}),
+      ...(parentDiagnostic.refs ? { refs: parentDiagnostic.refs } : {}),
+    })
+    : undefined;
+  // The RPC receive span is not the business execution span. Give command
+  // handlers their own child span so P2PKH/UTXO/network events do not attach to
+  // the Window's original RPC span.
+  const businessDiagnostic = diagnostic
+    ? createLogContext({
+      traceId: diagnostic.traceId,
+      parentSpanId: diagnostic.spanId,
+      ...(diagnostic.sessionId ? { sessionId: diagnostic.sessionId } : {}),
+      ...(diagnostic.refs ? { refs: diagnostic.refs } : {}),
+    })
+    : undefined;
+  const startedAt = performance.now();
+  const details = () => ({ kind: request.kind, peerId });
+  if (diagnostic) traceDev("keymaster.coordinator.rpc", "rpc.received", details, { ...diagnostic, level: "debug" });
+  try {
+    let response: CoordinatorRpcResponse;
+    if (coordinatorAuthority.retiringForUpgrade && request.kind !== "session.close") {
+      throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
+    }
+    if (request.kind === "session.open") {
+      response = coordinatorRpcResponse(request, await openCoordinatorSession(state, request, call));
+    } else if (request.kind === "session.close") {
+      coordinatorSessionClosed(peerId, {
+        peerGeneration: request.peerGeneration,
+        sessionEpoch: request.sessionEpoch,
+        leaseId: request.leaseId,
+      });
+      response = coordinatorRpcResponse(request, { sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "ok" } });
+    } else if (request.kind === "session.activity") {
+      handleActivity();
+      response = coordinatorRpcResponse(request, { sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "ok" } });
+    } else {
+      const fullRequest = coordinatorRequestFromRpc(request as CoordinatorRpcCommandRequest, call);
+      const businessRequest = (businessDiagnostic
+        ? { ...fullRequest, diagnostic: businessDiagnostic }
+        : fullRequest) as unknown as CoordinatorClientRequest;
+      response = coordinatorRpcResponse(request, await processRequest(businessRequest, peerId, call.signal));
+    }
+    if (diagnostic) {
+      traceDev("keymaster.coordinator.rpc", "rpc.completed", () => ({
+        ...details(),
+        ack: response.ack.status,
+      }), { ...diagnostic, level: "debug", durationMs: performance.now() - startedAt });
+    }
+    return response;
+  } catch (error) {
+    if (diagnostic) {
+      traceDev("keymaster.coordinator.rpc", "rpc.failed", () => ({
+        ...details(),
+        durationMs: performance.now() - startedAt,
+        error,
+      }), { ...diagnostic, level: "error", durationMs: performance.now() - startedAt });
+    }
+    throw error;
   }
-  if (request.kind === "session.open") {
-    return coordinatorRpcResponse(request, await openCoordinatorSession(state, request, call));
-  }
-  if (request.kind === "session.close") {
-    coordinatorSessionClosed(peerId, {
-      peerGeneration: request.peerGeneration,
-      sessionEpoch: request.sessionEpoch,
-      leaseId: request.leaseId,
-    });
-    return coordinatorRpcResponse(request, { sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "ok" } });
-  }
-  if (request.kind === "session.activity") {
-    handleActivity();
-    return coordinatorRpcResponse(request, { sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "ok" } });
-  }
-
-  const fullRequest = coordinatorRequestFromRpc(request as CoordinatorRpcCommandRequest, call);
-  const response = await processRequest(fullRequest, peerId, call.signal);
-  return coordinatorRpcResponse(request, response);
 }
 
 function coordinatorTopicStream(

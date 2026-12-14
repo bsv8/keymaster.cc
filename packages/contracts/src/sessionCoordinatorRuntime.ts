@@ -29,10 +29,17 @@ import type { P2pkhBroadcastResult, P2pkhUtxoSnapshotResult, P2pkhTransferPrevie
 import { projectP2pkhPaymentLookupResult, type P2pkhPaymentLookupResult } from "./p2pkhPaymentLookup.js";
 import type { P2pkhProtocolCommandResult } from "./protocolSpendRpc.js";
 
-export interface CoordinatorSessionOpenRequest { kind: "session.open"; leaseId: string; }
-export interface CoordinatorSessionCloseRequest { kind: "session.close"; peerGeneration: number; sessionEpoch: string; leaseId: string; }
-export interface CoordinatorSessionActivityRequest { kind: "session.activity"; }
-export type CoordinatorClientCommandRequest = Exclude<CoordinatorClientRequest, { kind: "hello" | "subscribe" | "activity" | "disconnect" }>;
+export interface CoordinatorSessionOpenRequest { kind: "session.open"; leaseId: string; diagnostic?: CoordinatorDiagnosticContext; }
+export interface CoordinatorSessionCloseRequest { kind: "session.close"; peerGeneration: number; sessionEpoch: string; leaseId: string; diagnostic?: CoordinatorDiagnosticContext; }
+export interface CoordinatorSessionActivityRequest { kind: "session.activity"; diagnostic?: CoordinatorDiagnosticContext; }
+export interface CoordinatorDiagnosticContext {
+  readonly traceId?: string;
+  readonly spanId?: string;
+  readonly parentSpanId?: string;
+  readonly sessionId?: string;
+  readonly refs?: Readonly<Record<string, string>>;
+}
+export type CoordinatorClientCommandRequest = Exclude<CoordinatorClientRequest, { kind: "hello" | "subscribe" | "activity" | "disconnect" }> & { diagnostic?: CoordinatorDiagnosticContext };
 export type CoordinatorRpcRequestFromClient<R extends CoordinatorClientCommandRequest> = R extends CoordinatorClientCommandRequest ? Omit<R, "clientId" | "requestId"> : never;
 export type CoordinatorRpcRequest = CoordinatorSessionOpenRequest | CoordinatorSessionCloseRequest | CoordinatorSessionActivityRequest | CoordinatorRpcRequestFromClient<CoordinatorClientCommandRequest>;
 export type CoordinatorRpcCommandRequest = Exclude<CoordinatorRpcRequest, { kind: "session.open" | "session.close" | "session.activity" }>;
@@ -356,11 +363,33 @@ function responseEnvelope(value: unknown): CoordinatorRpcResponse {
     ...(source.cryptoResult === undefined ? {} : { cryptoResult: cryptoResult(source.cryptoResult) }),
   };
 }
+function diagnosticContext(value: unknown): CoordinatorDiagnosticContext | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  const refs: Record<string, string> = {};
+  if (source.refs !== null && typeof source.refs === "object" && !Array.isArray(source.refs)) {
+    for (const [key, item] of Object.entries(source.refs as Record<string, unknown>)) {
+      if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(key)) continue;
+      if (typeof item === "string" && item.length <= 512) refs[key] = item;
+    }
+  }
+  const result: CoordinatorDiagnosticContext = {
+    ...(typeof source.traceId === "string" && source.traceId.length <= 128 ? { traceId: source.traceId } : {}),
+    ...(typeof source.spanId === "string" && source.spanId.length <= 128 ? { spanId: source.spanId } : {}),
+    ...(typeof source.parentSpanId === "string" && source.parentSpanId.length <= 128 ? { parentSpanId: source.parentSpanId } : {}),
+    ...(typeof source.sessionId === "string" && source.sessionId.length <= 128 ? { sessionId: source.sessionId } : {}),
+    ...(Object.keys(refs).length > 0 ? { refs } : {}),
+  };
+  return Object.keys(result).length > 0 ? result : undefined;
+}
 function rpcRequest(value: unknown): CoordinatorRpcRequest {
   const source = value as CoordinatorRpcRequest & { clientId?: string; requestId?: string; operationId?: string; callId?: string; peerId?: string };
-  const { clientId: _client, requestId: _request, operationId: _operation, callId: _call, peerId, ...body } = source;
+  const { clientId: _client, requestId: _request, operationId: _operation, callId: _call, peerId, diagnostic: _diagnostic, ...body } = source;
+  const diagnostic = diagnosticContext(_diagnostic);
   // The signed peer record's peerId is business content, not transport authority.
-  return (source.kind === "window-p2p.executor.identity.sign-peer-record" ? { ...body, peerId } : body) as CoordinatorRpcRequest;
+  return (source.kind === "window-p2p.executor.identity.sign-peer-record"
+    ? { ...body, ...(diagnostic ? { diagnostic } : {}), peerId }
+    : { ...body, ...(diagnostic ? { diagnostic } : {}) }) as CoordinatorRpcRequest;
 }
 const feePolicy = (value: unknown) => fields(value, "mode satoshisPerKb");
 const feeRecommendation = (value: unknown) => fields(value, "fee_unit fee mempool_min_fee");

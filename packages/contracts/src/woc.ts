@@ -5,6 +5,7 @@
 
 import { defineCapability } from "webloom-framework";
 import type { BsvNetwork } from "./vault.js";
+import type { LogContext } from "./devDiagnostics.js";
 
 /** WOC 观察状态。 */
 export type WocObservation = "unconfirmed" | "confirmed";
@@ -62,6 +63,8 @@ export interface WocRequestOptions {
   signal?: AbortSignal;
   /** 额外超时毫秒（缺省由 service 决定）。 */
   timeoutMs?: number;
+  /** Explicit diagnostic context for cross-module tracing. */
+  diagnostic?: LogContext;
 }
 
 /** 余额响应。 */

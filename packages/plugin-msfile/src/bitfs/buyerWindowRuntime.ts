@@ -2,7 +2,7 @@ import { purchaseDestinations } from "./purchaseDestination.js";
 import type {
   BorrowedModuleFileStore, CoordinatorBitfsBuyerWalletOperation, CoordinatorMsFileStateEvent, MsFileBitfsDemandSnapshot, MsFileCoordinatorControl,
 } from "@keymaster/contracts";
-import { isValidMsFileHashHex, traceDev } from "@keymaster/contracts";
+import { createLogger, isValidMsFileHashHex, traceDev } from "@keymaster/contracts";
 import { hexToBytes } from "bitcoin-libp2p/identity";
 import {
   createBitfsBuyer, createBitfsBuyerDownloadPlan, createBitfsSessionJournal,
@@ -14,6 +14,8 @@ import type { MsFileContent } from "../msfileContent.js";
 import { bitfsDownloadLockName, tryBitfsDownloadLock } from "./buyerDownloadLock.js";
 import { createBitfsPurchaseTasks } from "./purchaseTasks.js";
 import { readSchedulerTaskState, schedulerTaskFields } from "./schedulerHost/taskState.js";
+
+const bitfsLog = createLogger("keymaster.bitfs");
 
 type Offer = Extract<MsFileP2pLaneOperation, { type: "bitfs-webrtc-buyer-offer" }>;
 type WireEvent = { type?: string; sessionId?: unknown; frame?: unknown; bytesIn?: unknown; reason?: unknown };
@@ -226,6 +228,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
     onStopped: (seedHashHex, committed) => traceDev("keymaster.bitfs.buyer-window", "download.stopped", () => ({ seedHashHex, committed })),
     onError(seed, error) {
       traceDev("keymaster.bitfs.buyer-window", "download.failed", () => ({ seedHashHex: seed, error }));
+      bitfsLog.contract("keymaster.bitfs:buyer.purchase.failed", () => ({ seedHashHex: seed, error }), { refs: { seedHashHex: seed } });
       const code = (error as { code?: string } | undefined)?.code;
       failures.set(seed, code === "insufficient-funds" || code === "funding-unknown" ? code : "purchase-interrupted");
       if (failures.size > 64) failures.delete(failures.keys().next().value!);
