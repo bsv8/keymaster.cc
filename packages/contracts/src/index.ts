@@ -80,3 +80,4 @@ export * from "./appSources.js";
 
 export * from "./serviceCatalog.js";
 export * from "./settingsDefaults.js";
+export * from "./settingsPlugin.js";

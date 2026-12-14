@@ -1,0 +1,19 @@
+{
+  "name": "@keymaster/plugin-settings",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./worker-contract": "./src/settingsWorkerContract.ts",
+    "./assembly": "./src/assembly.ts"
+  },
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@keymaster/contracts": "*",
+    "@keymaster/runtime": "*",
+    "@keymaster/ui": "*",
+    "webloom-framework": "0.7.1"
+  },
+  "scripts": {}
+}

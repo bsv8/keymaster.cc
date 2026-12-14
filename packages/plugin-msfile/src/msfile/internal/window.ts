@@ -1418,7 +1418,7 @@ const msfilePluginDefinition = {
     service.usePageContent(contentStore);
     ctx.extension.registerSettingsReset?.(async () => {
       await service.updateCollectorConfig({ reset: true });
-      await service.resetGlobalPriceSettings();
+      // 价格恢复由 Settings resetAll 统一清除普通覆盖，此处不再单独重置，避免双写。
       await service.resetReadConcurrencySettings();
       const { suppliers } = await service.getSettingsSnapshot();
       for (const supplier of suppliers) {

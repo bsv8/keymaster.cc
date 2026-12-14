@@ -1,11 +1,11 @@
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import type { SettingsService } from "@keymaster/contracts";
 import { createSatSubscriptionRepository } from "./storage/satRepository.js";
 import { createSatSubscriptionState } from "./satState.js";
 import { applyDefaultSatSupplier, type SatDefaultNetwork } from "./defaults.js";
 import { createSatSubscriptionProvider, type SatSubscriptionTransport, type SatSubscriptionHandle } from "./satProvider.js";
 
 export interface SatWorkerServicesDependencies {
-  storage: BorrowedModuleFileStore;
+  settings: SettingsService;
   ownerPublicKeyHex: string;
   ownerGeneration: number;
   ownerSessionEpoch: string;
@@ -19,7 +19,7 @@ export interface SatWorkerServicesDependencies {
 
 /** Owns the repository, provider binding, including failed-start cleanup. */
 export async function createSatWorkerServices(deps: SatWorkerServicesDependencies) {
-  const repository = createSatSubscriptionRepository(deps.storage, deps.ownerPublicKeyHex);
+  const repository = createSatSubscriptionRepository(deps.settings, deps.ownerPublicKeyHex);
   let provider: ReturnType<typeof createSatSubscriptionProvider> | undefined;
   let handle: SatSubscriptionHandle | undefined;
   try {

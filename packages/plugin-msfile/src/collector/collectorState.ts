@@ -67,18 +67,6 @@ function sanitizeDoc(value: unknown, defaultEnabled: boolean): CollectorDoc {
   if (record.version !== COLLECTOR_STATE_VERSION) {
     throw new Error(`不支持的采集状态文档版本：${String(record.version)}`);
   }
-  if (record.user !== undefined) {
-    if (!record.user || typeof record.user !== "object" || Array.isArray(record.user)) throw new Error("采集设置无效");
-    const user = record.user as Record<string, unknown>;
-    if (user.enabled !== undefined) {
-      if (typeof user.enabled !== "boolean") throw new Error("采集开关无效");
-      doc.userEnabled = doc.config.enabled = user.enabled;
-    }
-    if (user.endpoints !== undefined) {
-      if (!Array.isArray(user.endpoints) || !user.endpoints.every(url => typeof url === "string" && url.trim())) throw new Error("采集地址无效");
-      doc.config.endpoints = user.endpoints;
-    }
-  }
   for (const key of ["descriptions", "confirmed", "pending"] as const) {
     if (typeof record[key] === "object" && record[key] !== null) {
       if (key === "descriptions") doc.descriptions = record[key] as Record<string, string>;
@@ -124,7 +112,7 @@ export class CollectorStore {
   #loadAttempt: Promise<CollectorDoc> | null = null;
   #queue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly store: BorrowedModuleFileStore, private readonly defaultEnabled: boolean) {}
+  constructor(private readonly store: BorrowedModuleFileStore, private readonly defaultEnabled: boolean, private readonly settings: import("@keymaster/contracts").SettingsService) {}
 
   async #ensureLoaded(): Promise<CollectorDoc> {
     if (this.#doc) return this.#doc;
@@ -135,6 +123,10 @@ export class CollectorStore {
         const doc = !object
           ? emptyCollectorDoc(this.defaultEnabled)
           : sanitizeDoc(JSON.parse(new TextDecoder().decode(object.bytes)) as unknown, this.defaultEnabled);
+        const user = await this.settings.overrides(["msfile.collectorEnabled", "msfile.collectorEndpoints"]);
+        doc.userEnabled = user["msfile.collectorEnabled"];
+        doc.config.enabled = doc.userEnabled ?? this.defaultEnabled;
+        doc.config.endpoints = user["msfile.collectorEndpoints"] ?? [];
         this.#doc = doc;
         return doc;
       })().finally(() => {
@@ -149,12 +141,21 @@ export class CollectorStore {
     const run = this.#queue.then(async () => {
       try {
         const doc = await this.#ensureLoaded();
+        const enabled = doc.userEnabled;
+        const endpoints = JSON.stringify(doc.config.endpoints);
         const result = mutate(doc);
         const { config, userEnabled, ...state } = doc;
-        const user = userEnabled !== undefined || config.endpoints.length
-          ? { enabled: userEnabled, endpoints: config.endpoints.length ? config.endpoints : undefined }
-          : undefined;
-        await this.store.put(COLLECTOR_STATE_PATH, new TextEncoder().encode(JSON.stringify({ ...state, user })));
+        if (enabled !== userEnabled || endpoints !== JSON.stringify(config.endpoints)) {
+          if (userEnabled === undefined && !config.endpoints.length) {
+            await this.settings.clear(["msfile.collectorEnabled", "msfile.collectorEndpoints"]);
+          } else {
+            await this.settings.patch({
+              ...(enabled !== userEnabled ? { "msfile.collectorEnabled": userEnabled } : {}),
+              ...(endpoints !== JSON.stringify(config.endpoints) ? { "msfile.collectorEndpoints": config.endpoints } : {}),
+            });
+          }
+        }
+        await this.store.put(COLLECTOR_STATE_PATH, new TextEncoder().encode(JSON.stringify(state)));
         return result;
       } catch (error) {
         // 写入失败或加载失败：丢弃内存文档，下一次调用从磁盘重新读取，

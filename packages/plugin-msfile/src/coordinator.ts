@@ -160,6 +160,7 @@ export function buildMsFileStateEvent(
     globalBlockReadConcurrency: state.globalBlockReadConcurrency,
     globalStatConcurrency: state.globalStatConcurrency,
     sellerSettings: state.sellerSettings,
+    buyerMaxFullBlockPriceSatoshis: state.buyerMaxFullBlockPriceSatoshis,
     sellerRuntimeStatus: state.sellerRuntimeStatus,
     pendingApprovals
   };

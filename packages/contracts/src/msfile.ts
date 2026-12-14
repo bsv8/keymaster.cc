@@ -970,11 +970,11 @@ export interface MsFileService {
   /** 局部保存当前 Key 的 BitFS 卖方设置；仅合并明确提交的字段。 */
   updateSellerSettings(input: Partial<MsFileSellerSettings>): Promise<void>;
   resetSellerSettings(keys?: (keyof MsFileSellerSettings)[]): Promise<void>;
-  /** 读取当前 Key 的 BitFS 自动购买策略；缺失方法的旧代理按自动购买关闭处理。 */
-  getBitfsBuyerSettings?(): Promise<MsFileBitfsBuyerSettings>;
+  /** 读取当前 Key 的 BitFS 自动购买策略。 */
+  getBitfsBuyerSettings(): Promise<MsFileBitfsBuyerSettings>;
   /** 局部保存当前 Key 的 BitFS 自动购买策略；不改变已开始的购买任务。仅合并明确提交的字段。 */
-  updateBitfsBuyerSettings?(input: Partial<MsFileBitfsBuyerSettings>): Promise<void>;
-  resetBitfsBuyerSettings?(keys?: (keyof MsFileBitfsBuyerSettings)[]): Promise<void>;
+  updateBitfsBuyerSettings(input: Partial<MsFileBitfsBuyerSettings>): Promise<void>;
+  resetBitfsBuyerSettings(keys?: (keyof MsFileBitfsBuyerSettings)[]): Promise<void>;
   /** 读取采集提交配置（地址、启用开关）。 */
   getCollectorConfig?(): Promise<MsFileCollectorConfig>;
   /** 保存采集提交配置；首次启用会补齐已有完整文件。 */

@@ -87,8 +87,8 @@ export function createDefaultSatSupplierConfig(network: SatDefaultNetwork, devJs
  * 把缺省供应商注入运行时快照。
  *
  * 规则：
- *   - bsv8 是编译内置能力，永远只在内存中出现，不由 setting.json 配置；
- *   - setting.json 只提供用户新增 Supplier 和新增 Supplier 的当前选择；
+ *   - bsv8 是编译内置能力，永远只在内存中出现，不由 Settings 配置；
+ *   - Settings 只提供用户新增 Supplier 和新增 Supplier 的当前选择；
  *   - 缺少默认发布选择时使用 bsv8，接收入口总是包含 bsv8，再追加用户选择的
  *     已启用 Supplier；
  *   - owner 公钥缺失时不注入任何配置（调用方应先绑定 owner）。

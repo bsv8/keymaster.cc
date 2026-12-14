@@ -49,6 +49,7 @@ import type {
   MsFileSellerSettings,
   MsFileBitfsBuyerSettings,
   MsFilePendingApprovalView,
+  MsFileSatoshiAmount,
   MsFileServiceStatus,
   MsFileSettingsSnapshot,
   MsFileSupplierConfig,
@@ -429,6 +430,8 @@ export interface CoordinatorMsFileStateEvent {
   globalStatConcurrency: number;
   /** 当前 Key 的卖方配置；用于多 Tab 展示同一用户意图。 */
   sellerSettings: MsFileSellerSettings;
+  /** BitFS 买方调度价格（Settings 统一管理）；等待中的自动任务按此判断报价。 */
+  buyerMaxFullBlockPriceSatoshis: MsFileSatoshiAmount;
   /** Coordinator 唯一卖方运行单元状态。 */
   sellerRuntimeStatus: MsFileSellerRuntimeStatus;
   pendingApprovals: MsFilePendingApprovalView[];

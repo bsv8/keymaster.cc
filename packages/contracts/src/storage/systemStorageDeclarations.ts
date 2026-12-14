@@ -18,28 +18,9 @@ export const CENTRAL_STORAGE_DECLARATIONS = Object.freeze({
   vaultPayments: Object.freeze({
     moduleId: "vault", purposeId: "payments", authority: "built-in-module", model: "files", schemaVersion: 1,
   } satisfies PluginStorageDeclaration),
-  coordinatorSettings: Object.freeze({
-    moduleId: "background",
-    purposeId: "settings",
-    authority: "built-in-module",
-    model: "snapshot",
-    schemaVersion: 1,
-  } satisfies PluginStorageDeclaration),
-  /**
-   * 统一设置缺省值硬切换后的用户原始设置（Overrides）。
-   * 只保存用户明确设置的字段，缺失字段运行时按统一缺省值目录回退。
-   * 旧 `coordinatorSettings` 快照不读取、不迁移、不写入。
-   */
-  coordinatorSettingsOverrides: Object.freeze({
-    moduleId: "background",
-    purposeId: "settings-overrides",
-    authority: "built-in-module",
-    model: "snapshot",
-    schemaVersion: 1,
-  } satisfies PluginStorageDeclaration),
   /**
    * P2PKH 文件根（空 purpose = 模块根）。
-   * 布局（已绑定网络身份根）：`p2pkh/setting.json`、`p2pkh/history.json`。
+   * 布局（已绑定网络身份根）：`p2pkh/history.json`。
    */
   p2pkhFiles: Object.freeze({
     moduleId: "p2pkh",
@@ -48,20 +29,7 @@ export const CENTRAL_STORAGE_DECLARATIONS = Object.freeze({
     model: "files",
     schemaVersion: 1,
   } satisfies PluginStorageDeclaration),
-  /**
-   * SatSubscription 文件根（空 purpose = `sat-subscription/`）。
-   * 只允许其中的 `setting.json` 保存本地供应商设置；订阅/账单由 SS server 提供。
-   */
-  satSubscriptionFiles: Object.freeze({
-    moduleId: "sat-subscription",
-    purposeId: "",
-    authority: "built-in-module",
-    model: "files",
-    schemaVersion: 1,
-  } satisfies PluginStorageDeclaration),
-  /**
-   * MSFile 设置与供应商：`msfile/setting.json`，整文件替换。
-   */
+  /** MSFile 内容与采集运行状态。 */
   msfilesFiles: Object.freeze({
     moduleId: "msfile",
     purposeId: "",
@@ -113,11 +81,23 @@ export const CENTRAL_STORAGE_DECLARATIONS = Object.freeze({
     model: "files",
     schemaVersion: 1,
   } satisfies PluginStorageDeclaration),
+  /**
+   * Settings 普通覆盖集中存储：`settings/overrides.json`。
+   * 与旧覆盖隔离；旧文件留置不访问。
+   */
+  settingsFiles: Object.freeze({
+    moduleId: "settings",
+    purposeId: "",
+    authority: "built-in-module",
+    model: "files",
+    schemaVersion: 1,
+  } satisfies PluginStorageDeclaration),
 });
 
 /** manifest pluginId 到中央声明的绑定目录。 */
 export const SYSTEM_STORAGE_DECLARATIONS: Readonly<Record<string, readonly PluginStorageDeclaration[]>> = Object.freeze({
   page: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.pageFiles]),
+  settings: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.settingsFiles]),
   ai: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.aiState]),
   apps: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.marketFiles]),
   vault: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.vaultPayments]),
@@ -125,7 +105,6 @@ export const SYSTEM_STORAGE_DECLARATIONS: Readonly<Record<string, readonly Plugi
   protocol: Object.freeze([
     CENTRAL_STORAGE_DECLARATIONS.protocolFiles,
   ]),
-  "sat-subscription": Object.freeze([CENTRAL_STORAGE_DECLARATIONS.satSubscriptionFiles]),
   bitfs: Object.freeze([CENTRAL_STORAGE_DECLARATIONS.bitfsFiles, CENTRAL_STORAGE_DECLARATIONS.bitfsJournalFiles]),
   msfile: Object.freeze([
     CENTRAL_STORAGE_DECLARATIONS.msfilesFiles,

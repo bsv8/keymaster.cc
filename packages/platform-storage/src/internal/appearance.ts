@@ -1,8 +1,8 @@
 import { defineCapability } from "webloom-framework";
-import { CENTRAL_STORAGE_DECLARATIONS, type PlatformRootStore } from "@keymaster/contracts";
+import { type SettingsService, type PlatformRootStore } from "@keymaster/contracts";
 import { ACCENT_IDS, THEME_MODES, type Appearance } from "../public/appearance.js";
 
-const path = "user-setting.json";
+
 type Request = { walletGeneration: string } & ({ action: "read" } | { action: "reset" } | { action: "save"; patch: Appearance });
 
 function parseAppearance(value: unknown): Appearance {
@@ -32,6 +32,7 @@ export const PRIVATE_APPEARANCE = defineCapability<Request, Appearance>({
 
 // 同一 Worker 的所有标签页共用一个队列，单字段更新不能覆盖另一页刚写入的字段。
 export function createAppearanceHandler(
+  settings: () => SettingsService,
   root: () => PlatformRootStore | undefined,
   run: (kind: "read" | "write", signal: AbortSignal, execute: (signal: AbortSignal) => Promise<Appearance>) => Promise<Appearance>,
 ) {
@@ -43,23 +44,21 @@ export function createAppearanceHandler(
       if (!bound || bound !== root() || bound.walletGeneration !== request.walletGeneration) {
         throw new Error("Appearance storage unavailable");
       }
-      const target = await bound.openModuleFileStore({ declaration: CENTRAL_STORAGE_DECLARATIONS.pageFiles });
-      try {
-        if (request.action === "reset") {
-          await target.delete(path, { signal });
-          return {};
-        }
-        const file = await target.get(path, { signal });
-        const current = file ? parseAppearance(JSON.parse(new TextDecoder().decode(file.bytes))) : {};
-        if (request.action === "read") return current;
-        const next = { ...current, ...request.patch };
-        await target.put(path, new TextEncoder().encode(JSON.stringify(next)), {
-          signal, contentType: "application/json", ...(file ? { ifRevision: file.revision } : { ifNoneMatch: true }),
-        });
-        return next;
-      } finally {
-        target.close();
+      const service = settings();
+      const mode = "display.appearance.mode";
+      const accent = "display.appearance.accent";
+      if (request.action === "reset") {
+        await service.clear([mode, accent]);
+        return {};
       }
+      if (request.action === "save") {
+        await service.patch({
+          ...(request.patch.mode ? { [mode]: request.patch.mode } : {}),
+          ...(request.patch.accent ? { [accent]: request.patch.accent } : {}),
+        });
+      }
+      const user = await service.overrides([mode, accent]);
+      return parseAppearance({ mode: user[mode], accent: user[accent] });
     }));
     tail = result.then(() => {}, () => {});
     return result;

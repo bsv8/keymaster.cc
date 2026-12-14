@@ -2344,18 +2344,15 @@ async function executeBitfsControlNow(
     case "bitfs.settings.seller.update": await service.updateSellerSettings(control.input); value = null; break;
     case "bitfs.settings.seller.reset": await service.resetSellerSettings(control.keys); value = null; break;
     case "bitfs.settings.buyer.get": {
-      if (!service.getBitfsBuyerSettings) throw new Error("当前 MSFile 运行单元不支持 BitFS 买方设置");
       value = await service.getBitfsBuyerSettings();
       break;
     }
     case "bitfs.settings.buyer.update": {
-      if (!service.updateBitfsBuyerSettings) throw new Error("当前 MSFile 运行单元不支持 BitFS 买方设置");
       await service.updateBitfsBuyerSettings(control.input);
       value = null;
       break;
     }
     case "bitfs.settings.buyer.reset": {
-      if (!service.resetBitfsBuyerSettings) throw new Error("当前 MSFile 运行单元不支持 BitFS 买方设置重置");
       await service.resetBitfsBuyerSettings(control.keys);
       value = null;
       break;

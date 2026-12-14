@@ -5,7 +5,7 @@ import contract from "../public/worker.js";
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
 import {
   STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY,
-  MSFILE_CONNECT_FILES_CAPABILITY, MSFILE_SERVICE_CAPABILITY, type BorrowedModuleFileStore,
+  MSFILE_CONNECT_FILES_CAPABILITY, MSFILE_SERVICE_CAPABILITY, SETTINGS_SERVICE_CAPABILITY, type BorrowedModuleFileStore,
 } from "@keymaster/contracts";
 import { createMsFileConnectFiles } from "../../connectContent.js";
 import { createPublicMsFileService } from "../../publicMsFileService.js";
@@ -16,7 +16,7 @@ export default function createMsfileWorkerPlugin(ports: {
   lifecycle: Pick<ReturnType<typeof createMsFileWorkerLifecycle>, "bindBridge" | "service" | "startSeller" | "disposeInstance">;
   release(reason: string): void;
   clearNetworks(): void;
-  start(instanceId: string, stores: { ownerPublicKeyHex: string; settings: BorrowedModuleFileStore; appSettings: BorrowedModuleFileStore },
+  start(instanceId: string, stores: { ownerPublicKeyHex: string; settings: BorrowedModuleFileStore; appSettings: BorrowedModuleFileStore; settingsService: () => import("@keymaster/contracts").SettingsService },
     assertActive: () => void): Promise<MsFileServiceImpl>;
 }) {
   return assemblePlugin(contract, "shared-worker", async context => {
@@ -24,11 +24,17 @@ export default function createMsfileWorkerPlugin(ports: {
     context.scope.onRevoke(offBridge);
     const files = context.capability(STORAGE_FILE_CLIENTS_CAPABILITY);
     const wallet = context.capability(VAULT_WALLET_STATE_CAPABILITY).bind(context.consumer, context.scope);
+    // Settings 服务按需解析：setup 时可能尚无解锁身份，首次实际读写（已解锁后）再解析，
+    // 避免启动期因作用域未就绪而阻塞整个共享 Worker。
+    const getSettingsService = (): import("@keymaster/contracts").SettingsService => {
+      context.scope.assertActive();
+      return context.capability(SETTINGS_SERVICE_CAPABILITY);
+    };
     const ownerPublicKeyHex = wallet.snapshot().activePublicKeyHex;
     if (!ownerPublicKeyHex) throw new Error("MSFile requires an active owner");
     const settings = files.bind(context.consumer, context.scope, "");
     const appSettings = files.bind(context.consumer, context.scope, "app-settings");
-    const service = await ports.start(context.instanceId, { ownerPublicKeyHex, settings, appSettings }, () => context.scope.assertActive());
+    const service = await ports.start(context.instanceId, { ownerPublicKeyHex, settings, appSettings, settingsService: getSettingsService }, () => context.scope.assertActive());
     context.scope.onRevoke(() => {
       if (ports.lifecycle.service() !== service) return;
       ports.release("unit-revoked");

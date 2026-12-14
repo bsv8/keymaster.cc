@@ -51,6 +51,9 @@ import {
   normalizeMsFileBitfsBuyerSettings,
   type BsvNetwork,
   type MsFileService,
+  type SettingsKey,
+  type SettingsService,
+  type SettingsValueMap,
 } from "@keymaster/contracts";
 import type { MsFileLocalContentSource } from "./bitfs/localContentSource.js";
 import { sanitizeAppOverride, type MsFileRepository } from "./storage/msfileRepository.js";
@@ -65,6 +68,13 @@ import {
 } from "./builtinSuppliers.js";
 
 import { withRequiredArbitrators } from "./builtinArbitration.js";
+
+/** Settings 订阅的 Key：与 Settings 插件的逻辑 Key 保持一致。 */
+const PRICE_SETTING_KEYS = [
+  "msfile.priceLimits.seedMaxPriceSatoshis",
+  "msfile.priceLimits.blockMaxPriceSatoshis",
+  "msfile.buyer.maxFullBlockPriceSatoshis",
+] as const satisfies readonly SettingsKey[];
 
 export interface MsFileServiceImplDeps {
   /** 产品由装配入口提供；未注入时没有任何默认仲裁服务。 */
@@ -84,6 +94,13 @@ export interface MsFileServiceImplDeps {
   localSource?: MsFileLocalContentSource;
   /** Coordinator 在设置提交后重新装配唯一卖方运行单元。 */
   onSellerSettingsChanged?(settings: MsFileSellerSettings): Promise<import("@keymaster/contracts").MsFileSellerRuntimeStatus>;
+  /**
+   * Settings 统一订阅：priceLimits 与买方调度价格的唯一写入口在 Settings 插件，
+   * 本服务订阅其变化并刷新内存快照（买方价格按需读取，此处仅触发广播）；
+   * 新建/等待任务下次价格决策使用新值，已单独指定价格的任务与已达成交易不受影响，
+   * 已开始购买任务不改变。
+   */
+  settingsService?: () => SettingsService;
 }
 
 export interface MsFileServiceEventState {
@@ -102,6 +119,11 @@ export interface MsFileServiceEventState {
   sellerSettings: MsFileSellerSettings;
   /** 当前卖方运行状态。 */
   sellerRuntimeStatus: import("@keymaster/contracts").MsFileSellerRuntimeStatus;
+  /**
+   * BitFS 买方调度价格（Settings 统一管理的唯一可调价）。
+   * 纳入快照比较：单独调价也必须推送下游；去重机制保留。
+   */
+  buyerMaxFullBlockPriceSatoshis: string;
   pendingApprovals: MsFilePendingApprovalView[];
 }
 
@@ -114,6 +136,7 @@ export function isSameMsFileServiceEventState(a: MsFileServiceEventState, b: MsF
     && a.globalBlockReadConcurrency === b.globalBlockReadConcurrency
     && a.globalStatConcurrency === b.globalStatConcurrency
     && JSON.stringify(a.globalSettings) === JSON.stringify(b.globalSettings)
+    && a.buyerMaxFullBlockPriceSatoshis === b.buyerMaxFullBlockPriceSatoshis
     && JSON.stringify(a.sellerSettings) === JSON.stringify(b.sellerSettings)
     && a.sellerRuntimeStatus === b.sellerRuntimeStatus
     && JSON.stringify(a.pendingApprovals) === JSON.stringify(b.pendingApprovals);
@@ -201,6 +224,9 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
    */
   private lastEmittedState: MsFileServiceEventState | undefined;
   private disposed = false;
+  private priceUnsubscribe: (() => void) | undefined;
+  /** BitFS 买方调度价格内存值；唯一真值在 Settings，刷新与推送时同步。 */
+  private cachedBuyerMaxPrice: string;
 
   constructor(deps: MsFileServiceImplDeps) {
     if (deps.network !== "main" && deps.network !== "test") {
@@ -214,6 +240,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       ...msFileReadConcurrencyDefaults(deps.network),
     };
     this.cachedSellerSettings = cloneSellerSettings(msFileDefaultSellerSettings(deps.network));
+    this.cachedBuyerMaxPrice = msFileBitfsBuyerSettingsDefault(deps.network).maxFullBlockPriceSatoshis;
     this.arbitrationServices = (deps.arbitrationServices ?? []).map(service => Object.freeze({ ...service }));
     this.repository = Promise.resolve(deps.repository);
     this.transport = deps.transport ?? createUnavailableMsFileTransport();
@@ -224,6 +251,38 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     this.notifyStateChange = deps.notifyStateChange;
     this.validatorLoader = deps.validatorLoader ?? (() => import("./supplierConfig.js"));
     this.builtinSuppliers = deps.builtinSuppliers ?? MSFILE_BUILTIN_SUPPLIERS;
+    // 订阅 Settings 价格推送：保存成功后刷新内存快照并广播，订阅处理失败由
+    // Settings 侧隔离记录，不回滚已保存设置；释放时自动解除，随实例 Scope 结束。
+    const resolveSettings = deps.settingsService;
+    if (resolveSettings) {
+      this.priceUnsubscribe = resolveSettings().subscribe(PRICE_SETTING_KEYS, (event) => {
+        if (this.disposed) return;
+        const buyerPrice = event.values["msfile.buyer.maxFullBlockPriceSatoshis"];
+        const buyerChanged = (event.changedKeys as readonly string[]).includes("msfile.buyer.maxFullBlockPriceSatoshis");
+        if (event.source === "init") {
+          // BitFS 存储要等 MSFile 就绪后才绑定，初值只取 Settings 订阅快照。
+          this.cachedBuyerMaxPrice = buyerPrice;
+          if (this.lastEmittedState) this.emit();
+          return;
+        }
+        // 全局价格更新内存快照；买方调度价格同步内存后由快照去重决定是否广播。
+        if (buyerChanged) {
+          this.cachedBuyerMaxPrice = buyerPrice;
+        }
+        const next: MsFileGlobalPriceSettings = {
+          seedMaxPriceSatoshis: event.values["msfile.priceLimits.seedMaxPriceSatoshis"],
+          blockMaxPriceSatoshis: event.values["msfile.priceLimits.blockMaxPriceSatoshis"],
+        };
+        const current = this.cachedSettings.settings;
+        const globalChanged = !current || current.seedMaxPriceSatoshis !== next.seedMaxPriceSatoshis || current.blockMaxPriceSatoshis !== next.blockMaxPriceSatoshis;
+        if (globalChanged) {
+          this.cachedSettings = { ...this.cachedSettings, settings: next };
+        }
+        if (globalChanged || buyerChanged) {
+          this.emit();
+        }
+      });
+    }
     // 审查修复（P1）：所有公开方法先等待初始化完成，杜绝“重启后立即 stat
     // 误报无供应商”与“迟到 refresh 覆盖 mutation 已发布快照”。
     this.ready = this.refreshCaches();
@@ -282,6 +341,8 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
 
   dispose(): void {
     if (this.disposed) return;
+    this.priceUnsubscribe?.();
+    this.priceUnsubscribe = undefined;
     // 审查修复：同步推进数据面栅栏——悬挂在任意 await 上的 read/stat/probe
     // 恢复后都会因 fence 变化被拒，不再触碰已释放的 transport。
     this.supplierFence += 1;
@@ -307,6 +368,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
       globalSeedReadConcurrency: this.cachedSettings.globalSeedReadConcurrency,
       globalBlockReadConcurrency: this.cachedSettings.globalBlockReadConcurrency,
       globalStatConcurrency: this.cachedSettings.globalStatConcurrency,
+      buyerMaxFullBlockPriceSatoshis: this.cachedBuyerMaxPrice,
       sellerSettings: cloneSellerSettings(this.cachedSellerSettings),
       sellerRuntimeStatus: this.sellerStatus,
       pendingApprovals: this.pendingApprovalViews(),
@@ -327,7 +389,10 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     try {
       const generationAtStart = this.supplierGeneration;
       const repository = await this.repository;
-      const [settingsRow, persistedSuppliers] = await Promise.all([repository.getGlobalSettings(), repository.listSuppliers()]);
+      const [settingsRow, persistedSuppliers] = await Promise.all([
+        repository.getGlobalSettings(),
+        repository.listSuppliers(),
+      ]);
       // CAS 提交（审查修复）：等待期间若发生 mutation（世代已推进），
       // 本次迟到 refresh 不得覆盖 mutation 发布的新快照。
       if (this.supplierGeneration !== generationAtStart) return;
@@ -406,7 +471,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
 
   async resetReadConcurrencySettings(): Promise<void> {
     await this.ensureReady();
-    await (await this.repository).resetReadConcurrencySettings?.();
+    await (await this.repository).resetReadConcurrencySettings();
     const row = await (await this.repository).getGlobalSettings();
     const settings = readConcurrencyFromRow(row, this.network);
     this.cachedSettings = { settings: this.cachedSettings.settings, ...settings, updatedAt: null };
@@ -441,7 +506,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
 
   async resetGlobalPriceSettings(keys?: (keyof MsFileGlobalPriceSettings)[]): Promise<void> {
     await this.ensureReady();
-    await (await this.repository).resetGlobalSettings?.(keys);
+    await (await this.repository).resetGlobalSettings(keys);
     const row = await (await this.repository).getGlobalSettings();
     this.cachedSettings = {
       settings: row?.settings ?? null,
@@ -464,23 +529,24 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
 
   async loadSellerSettings(): Promise<MsFileSellerSettings> {
     const repository = await this.repository;
-    const settings = await repository.getSellerSettings?.();
-    if (settings) this.cachedSellerSettings = withRequiredArbitrators(settings, this.arbitrationServices);
+    const settings = await repository.getSellerSettings();
+    this.cachedSellerSettings = withRequiredArbitrators(settings, this.arbitrationServices);
     return cloneSellerSettings(this.cachedSellerSettings);
   }
 
   async updateSellerSettings(input: Partial<MsFileSellerSettings>): Promise<void> {
     await this.ensureReady();
     const repository = await this.repository;
-    const current = (await repository.getSellerSettings?.()) ?? msFileDefaultSellerSettings(this.network);
+    const current = await repository.getSellerSettings();
     const merged = { ...current, ...input };
     const normalized = normalizeMsFileSellerSettings(this.network, merged);
     const settings = normalized && normalizeMsFileSellerSettings(this.network, withRequiredArbitrators(normalized, this.arbitrationServices));
     if (!settings) throw new Error("MSFile 卖方设置不合法（包含固定仲裁方的总数也须在限制内）");
-    // 仅保存明确提交的字段，即使等于缺省也保留。
-    const patch: Partial<MsFileSellerSettings> = {};
-    for (const key of Object.keys(input) as (keyof MsFileSellerSettings)[]) (patch as Record<string, unknown>)[key] = (input as Record<string, unknown>)[key];
-    await (await this.repository).putSellerSettings(patch, this.now());
+    await repository.putSellerSettings(input, this.now());
+    await this.applySellerSettings(settings);
+  }
+
+  private async applySellerSettings(settings: MsFileSellerSettings): Promise<void> {
     this.cachedSellerSettings = cloneSellerSettings(settings);
     this.sellerStatus = this.onSellerSettingsChanged
       ? await this.onSellerSettingsChanged(cloneSellerSettings(settings))
@@ -492,18 +558,17 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
 
   async resetSellerSettings(keys?: (keyof MsFileSellerSettings)[]): Promise<void> {
     await this.ensureReady();
-    await (await this.repository).resetSellerSettings?.(keys);
-    await this.loadSellerSettings();
-    this.statCache.clear();
-    this.emit();
+    const repository = await this.repository;
+    await repository.resetSellerSettings(keys);
+    const settings = withRequiredArbitrators(await repository.getSellerSettings(), this.arbitrationServices);
+    await this.applySellerSettings(settings);
   }
 
-  /** 读取当前 Key 的 BitFS 自动购买策略；旧文件或旧 Repository 使用关闭态缺省值。 */
+  /** 读取当前 Key 的 BitFS 自动购买策略。 */
   async getBitfsBuyerSettings(): Promise<MsFileBitfsBuyerSettings> {
     await this.ensureReady();
     const repository = await this.repository;
-    const settings = await repository.getBitfsBuyerSettings?.();
-    return settings ? { ...settings } : msFileBitfsBuyerSettingsDefault(this.network);
+    return repository.getBitfsBuyerSettings();
   }
 
   /** 原子保存 BitFS 自动购买策略；既有购买会话继续使用开池时固定的证据。仅保存明确提交的字段。 */
@@ -514,16 +579,12 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     const settings = normalizeMsFileBitfsBuyerSettings(this.network, merged);
     if (!settings) throw new Error("MSFile BitFS 买方设置不合法");
     const repository = await this.repository;
-    if (!repository.putBitfsBuyerSettings) throw new Error("当前 MSFile 存储不支持 BitFS 买方设置");
-    const patch: Partial<MsFileBitfsBuyerSettings> = {};
-    for (const key of Object.keys(input) as (keyof MsFileBitfsBuyerSettings)[]) (patch as Record<string, unknown>)[key] = (input as Record<string, unknown>)[key];
-    await repository.putBitfsBuyerSettings(patch, this.now());
+    await repository.putBitfsBuyerSettings(input, this.now());
   }
 
   async resetBitfsBuyerSettings(keys?: (keyof MsFileBitfsBuyerSettings)[]): Promise<void> {
     await this.ensureReady();
     const repository = await this.repository;
-    if (!repository.resetBitfsBuyerSettings) throw new Error("当前 MSFile 存储不支持 BitFS 买方设置重置");
     await repository.resetBitfsBuyerSettings(keys);
   }
 

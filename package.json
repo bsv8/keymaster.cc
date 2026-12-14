@@ -66,6 +66,7 @@
     "@keymaster/plugin-sat-subscription": "*",
     "@keymaster/plugin-vault": "*",
     "@keymaster/plugin-woc": "*",
+    "@keymaster/plugin-settings": "*",
     "@keymaster/runtime": "*",
     "@keymaster/window-network": "workspace:*",
     "@keymaster/ui": "*",

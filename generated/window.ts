@@ -8,24 +8,26 @@ import factory2 from "../packages/platform-storage/src/internal/window.js";
 import contract2 from "../packages/platform-storage/src/public/window.js";
 import factory4 from "../packages/plugin-vault/src/internal/window.js";
 import contract4 from "../packages/plugin-vault/src/public/window.js";
-import factory6 from "../packages/plugin-msfile/src/msfile/internal/window.js";
-import contract6 from "../packages/plugin-msfile/src/msfile/public/window.js";
-import factory8 from "../packages/plugin-msfile/src/bitfs/internal/window.js";
-import contract8 from "../packages/plugin-msfile/src/bitfs/public/window.js";
-import factory10 from "../packages/plugin-sat-subscription/src/internal/window.js";
-import contract10 from "../packages/plugin-sat-subscription/src/public/window.js";
-import factory12 from "../packages/plugin-connect/src/internal/window.js";
-import contract12 from "../packages/plugin-connect/src/public/window.js";
-import factory14 from "../packages/plugin-background/src/internal/window.js";
-import contract14 from "../packages/plugin-background/src/public/window.js";
-import factory15 from "../packages/plugin-woc/src/internal/window.js";
-import contract15 from "../packages/plugin-woc/src/public/window.js";
-import factory17 from "../packages/plugin-p2pkh/src/internal/window.js";
-import contract17 from "../packages/plugin-p2pkh/src/public/window.js";
-import factory19 from "../packages/plugin-market/src/internal/window.js";
-import contract19 from "../packages/plugin-market/src/public/window.js";
-import factory21 from "../packages/plugin-ai/src/internal/window.js";
-import contract21 from "../packages/plugin-ai/src/public/window.js";
+import factory6 from "../packages/plugin-settings/src/internal/window.js";
+import contract6 from "../packages/plugin-settings/src/public/window.js";
+import factory8 from "../packages/plugin-msfile/src/msfile/internal/window.js";
+import contract8 from "../packages/plugin-msfile/src/msfile/public/window.js";
+import factory10 from "../packages/plugin-msfile/src/bitfs/internal/window.js";
+import contract10 from "../packages/plugin-msfile/src/bitfs/public/window.js";
+import factory12 from "../packages/plugin-sat-subscription/src/internal/window.js";
+import contract12 from "../packages/plugin-sat-subscription/src/public/window.js";
+import factory14 from "../packages/plugin-connect/src/internal/window.js";
+import contract14 from "../packages/plugin-connect/src/public/window.js";
+import factory16 from "../packages/plugin-background/src/internal/window.js";
+import contract16 from "../packages/plugin-background/src/public/window.js";
+import factory17 from "../packages/plugin-woc/src/internal/window.js";
+import contract17 from "../packages/plugin-woc/src/public/window.js";
+import factory19 from "../packages/plugin-p2pkh/src/internal/window.js";
+import contract19 from "../packages/plugin-p2pkh/src/public/window.js";
+import factory21 from "../packages/plugin-market/src/internal/window.js";
+import contract21 from "../packages/plugin-market/src/public/window.js";
+import factory23 from "../packages/plugin-ai/src/internal/window.js";
+import contract23 from "../packages/plugin-ai/src/public/window.js";
 import type { PluginContract } from "webloom-framework";
 type Unit = Pick<RuntimeUnitDescriptor, "id" | "runtime" | "provides" | "dependencies" | "permissions">;
 function checked<T extends { capabilities?: readonly CapabilityDescriptor[]; manifest: { id: string; units?: readonly Unit[] }; setup: (...args: never[]) => unknown }>(plugin: T, contract: PluginContract): T {
@@ -56,9 +58,10 @@ export function createPlugins() {
     checked(factory10(), contract10),
     checked(factory12(), contract12),
     checked(factory14(), contract14),
-    checked(factory15(), contract15),
+    checked(factory16(), contract16),
     checked(factory17(), contract17),
     checked(factory19(), contract19),
     checked(factory21(), contract21),
+    checked(factory23(), contract23),
   ] as const);
 }

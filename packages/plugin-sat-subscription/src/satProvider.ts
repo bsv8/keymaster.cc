@@ -657,7 +657,7 @@ export class SatSubscriptionHandle {
       || record?.observed === "unknown_result"
       || record?.observed === "subscribing"
       || record?.observed === "unsubscribing";
-    // 硬切换后 setting.json 不再携带订阅记录；没有本地 record 也必须先
+    // 硬切换后 Settings 不再携带订阅记录；没有本地 record 也必须先
     // 查询 SS server，只有本轮查询成功确认“频道不存在”后才允许收费动作。
     if (!needsRefresh) {
       return undefined;

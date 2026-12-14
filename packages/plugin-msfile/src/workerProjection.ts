@@ -1,5 +1,5 @@
 import type { WindowP2pExecutorConcurrencyConfig } from "@keymaster/contracts/window-p2p";
-import { msFileDefaultSellerSettings, msFileReadConcurrencyDefaults, normalizeMsFileReadConcurrencySettings, type BsvNetwork, type MsFileReadConcurrencySettings, type CoordinatorMsFileStateEvent } from "@keymaster/contracts";
+import { msFileDefaultSellerSettings, msFileReadConcurrencyDefaults, getMsFileBuyerDefaults, normalizeMsFileReadConcurrencySettings, type BsvNetwork, type MsFileReadConcurrencySettings, type CoordinatorMsFileStateEvent } from "@keymaster/contracts";
 import { buildWindowP2pConcurrencyConfig } from "./executorTransport.js";
 export function createMsFileWorkerProjection(ports: {
   session(): { epoch: string; unlocked: boolean };
@@ -48,6 +48,7 @@ export function createMsFileWorkerProjection(ports: {
       globalBlockReadConcurrency: state?.globalBlockReadConcurrency ?? fallbackConcurrency.globalBlockReadConcurrency,
       globalStatConcurrency: state?.globalStatConcurrency ?? fallbackConcurrency.globalStatConcurrency,
       sellerSettings: state?.sellerSettings ?? { ...msFileDefaultSellerSettings(ports.network()), supportedArbiterPublicKeys: [] },
+      buyerMaxFullBlockPriceSatoshis: state?.buyerMaxFullBlockPriceSatoshis ?? getMsFileBuyerDefaults(ports.network()).maxFullBlockPriceSatoshis,
       sellerRuntimeStatus: state?.sellerRuntimeStatus ?? (ports.session().unlocked ? "waiting-dependency" : "waiting-unlock"),
       pendingApprovals: state?.pendingApprovals ?? []
     };

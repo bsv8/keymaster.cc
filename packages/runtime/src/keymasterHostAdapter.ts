@@ -404,7 +404,8 @@ export function createKeymasterPluginHost(
       },
       ...(manifest.id === "vault" ? {
         async resetWalletSettings() {
-          const owners = [...settingOwners];
+          // 业务插件先清理运行态和关联记录，最后统一清空全部普通覆盖。
+          const owners = [...settingOwners].sort(([a], [b]) => Number(a === "settings") - Number(b === "settings"));
           for (const [id, reset] of owners) {
             context.scope.assertActive();
             if (settingOwners.get(id) !== reset) throw new Error("Settings owner changed: " + id);

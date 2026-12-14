@@ -54,6 +54,7 @@ export interface CollectorServiceDeps {
   fetchFn?: typeof fetch;
   /** 存活检查间隔，缺省 60s。 */
   tickMs?: number;
+  settings: import("@keymaster/contracts").SettingsService;
   defaultEnabled: boolean;
   defaultEndpoint: string;
   /** dev 诊断开关，生产保持关闭。 */
@@ -73,7 +74,7 @@ export class CollectorService {
 
   constructor(deps: CollectorServiceDeps) {
     this.#deps = deps;
-    this.#store = new CollectorStore(deps.files, deps.defaultEnabled);
+    this.#store = new CollectorStore(deps.files, deps.defaultEnabled, deps.settings);
   }
 
   nowMs(): number {

@@ -377,7 +377,7 @@ function topicEvent(value: unknown): CoordinatorTopicEvent {
     case "worker.units": payload = fields(source, "authorityInstanceId workerUnitRevision", { units: each(workerUnit) }); break;
     case "asset.data-changed": payload = fields(source, "providerId publicKeyHex assetDataRevision", { kinds: copy, utxoSeqs: value => fields(value, "main test") }); break;
     case "storage.state": payload = fields(source, "storageRevision status walletGeneration", { authorityRecovery: recovery, summary: storageSummary, activity: value => fields(value, "reads writes") }); break;
-    case "msfile.state": payload = fields(source, `msfileRevision status supplierGeneration sellerRuntimeStatus ${concurrencyFields}`, { globalSettings: price, sellerSettings, pendingApprovals: each(pendingApproval) }); break;
+    case "msfile.state": payload = fields(source, `msfileRevision status supplierGeneration sellerRuntimeStatus buyerMaxFullBlockPriceSatoshis ${concurrencyFields}`, { globalSettings: price, sellerSettings, pendingApprovals: each(pendingApproval) }); break;
     case "sat.events": payload = fields(source, "satRevision", { event: value => fields(value, "type", { event: value => fields(value, "deliveryId ingressSupplierId channel requestIdHex receivedAtMs", { contentJson: copy }) }) }); break;
     case "channel.events": payload = fields(source, "channelRevision", { publicMessage: channelMessage, privateMessage: privateChannelMessage, subscriptionStatus, subscriptionStatuses: each(subscriptionStatus) }); break;
     case "chain.height": payload = fields(source, "chainHeightRevision", { chainHeight: value => fields(value, "height blockHash network available updatedAtMs revision") }); break;

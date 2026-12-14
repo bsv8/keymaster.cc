@@ -87,6 +87,14 @@ const COORDINATOR_WORKER_UNIT_RUNTIME_DETAILS = [
     finalIoAuditEntries: [],
   },
   {
+    unitId: "settings.coordinator-worker",
+    taskIds: [],
+    serviceIds: ["settings.service"],
+    // `<owner>/settings/` 集中覆盖：普通设置唯一写入口，与旧覆盖隔离。
+    storagePurposes: [""],
+    finalIoAuditEntries: [],
+  },
+  {
     unitId: "msfile.coordinator-worker",
     taskIds: [],
     serviceIds: ["msfile.service"],
@@ -100,8 +108,7 @@ const COORDINATOR_WORKER_UNIT_RUNTIME_DETAILS = [
     unitId: "sat-subscription.coordinator-worker",
     taskIds: [],
     serviceIds: ["sat-subscription.service", "channel.subscription-mux"],
-    // `<owner>/sat-subscription/` 文件根；设置文件固定为 setting.json。
-    storagePurposes: [""],
+    storagePurposes: [],
     finalIoAuditEntries: [],
   },
   {

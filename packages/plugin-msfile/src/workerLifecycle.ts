@@ -8,7 +8,8 @@ export interface MsFileWorkerStores {
   ownerPublicKeyHex: string;
   settings: BorrowedModuleFileStore;
   appSettings: BorrowedModuleFileStore;
-  bitfsSettings?(): BorrowedModuleFileStore;
+  /** Settings 统一读写入口。按需解析：setup 时作用域可能未就绪。 */
+  settingsService: () => import("@keymaster/contracts").SettingsService;
 }
 
 export interface MsFileWorkerLifecyclePorts {

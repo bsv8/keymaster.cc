@@ -1,5 +1,5 @@
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
-import type { BorrowedModuleFileStore, ChannelPublishParams, ChannelPublishResult } from "@keymaster/contracts";
+import type { SettingsService, ChannelPublishParams, ChannelPublishResult } from "@keymaster/contracts";
 import { createSatWorkerServices } from "./satWorkerServices.js";
 
 type Services = Awaited<ReturnType<typeof createSatWorkerServices>>;
@@ -32,7 +32,7 @@ export function createSatWorkerLifecycle(ports: SatWorkerLifecyclePorts) {
   let generation = 0;
   let released = Promise.resolve();
   let retryCleanup: (() => Promise<void>) | undefined;
-  async function ensure(storage?: BorrowedModuleFileStore, assertActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
+  async function ensure(settings?: SettingsService, assertActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
     ports.assertAvailable();
     await released;
     await retryCleanup?.();
@@ -52,7 +52,7 @@ export function createSatWorkerLifecycle(ports: SatWorkerLifecyclePorts) {
     }
     const identity = ports.session();
     const owner = identity.owner;
-    if (!identity.unlocked || !owner || !storage) throw new Error("SatSubscription requires current owner storage");
+    if (!identity.unlocked || !owner || !settings) throw new Error("SatSubscription requires current owner settings");
     const token = generation;
     const ownerGeneration = Math.max(1, token + 1);
     const controller = new AbortController();
@@ -64,7 +64,7 @@ export function createSatWorkerLifecycle(ports: SatWorkerLifecyclePorts) {
     };
     const pending = (async () => {
       const owned = await createSatWorkerServices({
-        storage, ownerPublicKeyHex: owner, ownerGeneration, ownerSessionEpoch: identity.epoch,
+        settings, ownerPublicKeyHex: owner, ownerGeneration, ownerSessionEpoch: identity.epoch,
         signal: controller.signal, network: ports.network(), devSupplierJson: ports.devSupplierJson?.(), transport: ports.transport(), assertFresh,
         onConnectionChanged: () => { if (current?.ownerGeneration === ownerGeneration && !controller.signal.aborted) ports.onConnectionChanged?.(); },
       });

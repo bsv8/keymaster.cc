@@ -6,6 +6,7 @@ import { coordinatorClientBindings } from "./assembly/coordinatorClientBindings.
 
 import { storagePrivateCapabilities, storagePrivateSlotBindings } from "./assembly/storagePrivateCapabilities.js";
 import { marketPrivateCapabilities, marketPrivateSlotBindings } from "./assembly/marketPrivateCapabilities.js";
+import { settingsPrivateCapabilities, settingsPrivateSlotBindings } from "./assembly/settingsPrivateCapabilities.js";
 import { isBitfsControl, APPLICATION_BOOTSTRAP_READY_CAPABILITY, COORDINATOR_ACTIVITY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, STORAGE_RUNTIME_CONTROLLER_CAPABILITY, VAULT_SERVICE_CAPABILITY, type PluginManifest, type SessionCoordinatorClient, type StorageCoordinatorControl, type VaultCoordinatorControl, type BackgroundCoordinatorControl, type P2pkhCoordinatorControl, type WocCoordinatorControl, type MsFileCoordinatorControl, type SatCoordinatorControl, type PluginPermission, type RuntimeIdentityTransition, CENTRAL_STORAGE_DECLARATIONS, type PluginStorageDeclaration } from "@keymaster/contracts";
 import {
   type WindowApp,
@@ -471,8 +472,8 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
   }, () => createPluginHost({
     initialI18nResources: [SHELL_RESOURCES],
     i18nDebug: !isProd,
-    privateCapabilities: [...storagePrivateCapabilities(), ...connectPrivateCapabilities(), ...marketPrivateCapabilities()],
-    runtimeSlotBindings: { ...storagePrivateSlotBindings("default"), ...connectPrivateSlotBindings("default"), ...marketPrivateSlotBindings("default") },
+    privateCapabilities: [...storagePrivateCapabilities(), ...connectPrivateCapabilities(), ...marketPrivateCapabilities(), ...settingsPrivateCapabilities()],
+    runtimeSlotBindings: { ...storagePrivateSlotBindings("default"), ...connectPrivateSlotBindings("default"), ...marketPrivateSlotBindings("default"), ...settingsPrivateSlotBindings("default") },
     capabilities: [...coordinatorClientBindings(pluginId => createPluginCoordinatorFacade(coordinatorClient, pluginId)),
       ...createScopedStorageClients(createStorageBindingAuthority(coordinatorClient as SessionCoordinatorClient & StorageBindingCoordinatorClient, {
         getPageWallet: () => coordinatorClient.getBootstrapSnapshot(),

@@ -6,6 +6,7 @@
     "packages/plugin-scan/src",
     "packages/platform-storage/src",
     "packages/plugin-vault/src",
+    "packages/plugin-settings/src",
     "packages/plugin-msfile/src/msfile",
     "packages/plugin-msfile/src/bitfs",
     "packages/plugin-sat-subscription/src",

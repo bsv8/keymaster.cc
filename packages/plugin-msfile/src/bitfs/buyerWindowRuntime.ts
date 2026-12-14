@@ -1,5 +1,5 @@
 import type {
-  BorrowedModuleFileStore, CoordinatorBitfsBuyerWalletOperation, MsFileBitfsDemandSnapshot, MsFileCoordinatorControl,
+  BorrowedModuleFileStore, CoordinatorBitfsBuyerWalletOperation, CoordinatorMsFileStateEvent, MsFileBitfsDemandSnapshot, MsFileCoordinatorControl,
 } from "@keymaster/contracts";
 import { isValidMsFileHashHex, traceDev } from "@keymaster/contracts";
 import { hexToBytes } from "bitcoin-libp2p/identity";
@@ -140,8 +140,29 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
   const { coordinator, service, content, staging, journal, lifecycle, lane } = options;
   const journalSessions = createBitfsSessionJournal(journal);
   const { identity, buyerOptions, failures } = createBitfsBuyerWindowSupport(options);
+  // Buyer 为每个需求保留 settings，收到报价时才读取继承的价格。
+  // 只让普通下载跟随同一会话的后续推送，StreamSeed 仍使用节目报价。
+  let latestPrice: Pick<CoordinatorMsFileStateEvent, "sessionEpoch" | "buyerMaxFullBlockPriceSatoshis"> | undefined;
+  const unsubscribe = coordinator.subscribeTopic("msfile.state", (event: CoordinatorMsFileStateEvent) => {
+    latestPrice = { sessionEpoch: event.sessionEpoch, buyerMaxFullBlockPriceSatoshis: event.buyerMaxFullBlockPriceSatoshis };
+  });
+  lifecycle.addEventListener("abort", unsubscribe, { once: true });
   const buyer = createBitfsBuyer({
     ...buyerOptions,
+    async settings() {
+      const epoch = coordinator.getSessionEpoch();
+      const before = latestPrice;
+      const initial = await buyerOptions.settings();
+      return {
+        ...initial,
+        get maxFullBlockPriceSatoshis() {
+          // 初始查询优先于订阅基线，查询期间到达的变更也不能遗漏。
+          return latestPrice && latestPrice !== before && latestPrice.sessionEpoch === epoch
+            ? latestPrice.buyerMaxFullBlockPriceSatoshis
+            : initial.maxFullBlockPriceSatoshis;
+        },
+      };
+    },
     async publishDemand(seedHashHex, signal, onPrepared) {
       const result = await coordinator.msfileControl({ type: "bitfs.demand.publish", seedHashHex }, signal);
       if (result.status !== "ok") throw new Error("message" in result ? result.message : "发布 BitFS 需求失败");

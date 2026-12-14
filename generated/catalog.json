@@ -558,6 +558,55 @@
     "expose": []
   },
   {
+    "id": "settings",
+    "unitId": "settings.window",
+    "provides": [],
+    "dependencies": [],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "settings",
+    "unitId": "settings.coordinator-worker",
+    "provides": [
+      {
+        "kind": "local",
+        "id": "settings.service",
+        "version": "1"
+      }
+    ],
+    "dependencies": [
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "按当前解锁身份网络查询设置缺省值",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "Settings 普通覆盖集中存储",
+        "capability": {
+          "kind": "local",
+          "id": "storage.file-clients",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [],
+    "runtime": "shared-worker",
+    "expose": []
+  },
+  {
     "id": "msfile",
     "unitId": "msfile.window",
     "provides": [
@@ -770,6 +819,15 @@
         "capability": {
           "kind": "local",
           "id": "vault.wallet-state",
+          "version": "1"
+        }
+      },
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "MSFile 价格限制经 Settings 统一读写",
+        "capability": {
+          "kind": "local",
+          "id": "settings.service",
           "version": "1"
         }
       }
@@ -1202,10 +1260,10 @@
     "dependencies": [
       {
         "sourceRuntime": "shared-worker",
-        "reason": "供应商状态的受限文件客户端",
+        "reason": "供应商配置与收发选择",
         "capability": {
           "kind": "local",
-          "id": "storage.file-clients",
+          "id": "settings.service",
           "version": "1"
         }
       },
@@ -1374,6 +1432,15 @@
       }
     ],
     "dependencies": [
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "钱包用户偏好",
+        "capability": {
+          "kind": "local",
+          "id": "settings.service",
+          "version": "1"
+        }
+      },
       {
         "sourceRuntime": "shared-worker",
         "reason": "Connect 唯一业务仓储",
@@ -2213,6 +2280,15 @@
     "unitId": "apps.coordinator-worker",
     "provides": [],
     "dependencies": [
+      {
+        "sourceRuntime": "shared-worker",
+        "reason": "钱包用户偏好",
+        "capability": {
+          "kind": "local",
+          "id": "settings.service",
+          "version": "1"
+        }
+      },
       {
         "sourceRuntime": "shared-worker",
         "reason": "按当前解锁身份读取市场目录缺省值",

@@ -1,3 +1,4 @@
+import { SETTINGS_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { assemblePlugin, bindApi } from "webloom-framework";
 import contract from "../public/worker.js";
 import { bindConnectChannel, bindChainHeight } from "./channel.js";
@@ -27,7 +28,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   const cryptoProvider = ctx.capability(VAULT_WORKER_CRYPTO_CAPABILITY);
   const files = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
   const { repository, appDirectory } = configureConnectStorageRepository({
-    durablePolicy: files, sessions: files, commandHistory: files,
+    settings: ctx.capability(SETTINGS_SERVICE_CAPABILITY), durablePolicy: files, sessions: files, commandHistory: files,
     // 缺省值按钱包网络查询；setup 可能早于钱包就绪，首次需要缺省时才解析网络。
     network: () => {
       const network = wallet.snapshot().activeKeyIdentity?.bsvNetwork;
@@ -35,7 +36,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
       return network;
     },
   });
-  const domains = openDomainDirectory(files);
+  const domains = openDomainDirectory(ctx.capability(SETTINGS_SERVICE_CAPABILITY));
   const sources = new Map<string, Source>(), peers = new Map<string, Sink>(), decisions = new Map<string, Promise<void>>();
   const appCrypto = new Map<string, Awaited<ReturnType<typeof cryptoProvider.createActiveKeyCrypto>>>();
   const vault: ConnectServiceDeps["vault"] = {

@@ -51,6 +51,9 @@ importers:
       '@keymaster/plugin-scan':
         specifier: workspace:*
         version: link:packages/plugin-scan
+      '@keymaster/plugin-settings':
+        specifier: '*'
+        version: link:packages/plugin-settings
       '@keymaster/plugin-vault':
         specifier: '*'
         version: link:packages/plugin-vault
@@ -512,6 +515,21 @@ importers:
       react:
         specifier: ^18.3.1
         version: 18.3.1
+      webloom-framework:
+        specifier: 0.7.1
+        version: 0.7.1(react@18.3.1)
+
+  packages/plugin-settings:
+    dependencies:
+      '@keymaster/contracts':
+        specifier: '*'
+        version: link:../contracts
+      '@keymaster/runtime':
+        specifier: '*'
+        version: link:../runtime
+      '@keymaster/ui':
+        specifier: '*'
+        version: link:../ui
       webloom-framework:
         specifier: 0.7.1
         version: 0.7.1(react@18.3.1)

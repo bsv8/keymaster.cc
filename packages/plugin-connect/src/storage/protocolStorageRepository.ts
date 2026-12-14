@@ -1,6 +1,6 @@
 import { DomainSettingsError, validateDomainDirectory, type DomainDirectory, type DomainService } from "../domain.js";
 import type { AppDirectoryDocument, AppDirectoryRepository } from "../appDirectoryTypes.js";
-import { getConnectDefaults, sameNetworkIdentity, type BsvNetwork } from "@keymaster/contracts";
+import { type SettingsService, sameNetworkIdentity, type BsvNetwork } from "@keymaster/contracts";
 import type {
   BorrowedModuleFileStore, ConnectSessionRecord, ProtocolCommandRecord, ProtocolFeePoolDeliveryRecord,
   ProtocolFeePoolRecord, ProtocolConnectPaymentRecord, ProtocolOriginSettingsRecord, ConnectStorageRepository,
@@ -9,6 +9,7 @@ import type {
 
 export const CONNECT_STORAGE_VERSION = 1;
 export interface ConnectStorageStores {
+  settings: SettingsService;
   durablePolicy: BorrowedModuleFileStore;
   sessions: BorrowedModuleFileStore;
   commandHistory: BorrowedModuleFileStore;
@@ -69,15 +70,18 @@ function document<T>(files: BorrowedModuleFileStore, path: string, empty: () => 
   }
   return { read, update };
 }
-export function openDomainDirectory(files: BorrowedModuleFileStore): DomainDirectory {
-  const doc = document<DomainService[]>(files, "domain-services.json", () => [], (value): value is DomainService[] => {
-    if (!Array.isArray(value)) return false;
-    try { validateDomainDirectory(value); return true; } catch { return false; }
-  });
+export function openDomainDirectory(settings: SettingsService): DomainDirectory {
+  const key = "connect.domainServices";
+  async function update(change: (services: DomainService[]) => void | boolean) {
+    const { value, revision } = await settings.inspect(key);
+    if (change(value) === false) return;
+    validateDomainDirectory(value);
+    await settings.patch({ [key]: value }, revision);
+  }
   return {
-    list: async () => (await doc.read()).value,
+    list: () => settings.get(key),
     async save(service, editing) {
-      await doc.update(services => {
+      await update(services => {
         if (services.some(item => item.id === service.id) !== editing) {
           throw new DomainSettingsError("域名服务设置已变更，请刷新后重试");
         }
@@ -86,25 +90,17 @@ export function openDomainDirectory(files: BorrowedModuleFileStore): DomainDirec
       });
     },
     async remove(id) {
-      await doc.update(services => {
+      await update(services => {
         const index = services.findIndex(service => service.id === id);
         if (index < 0) return false;
         services.splice(index, 1);
         return true;
-      }, { shouldWrite: changed => changed });
+      });
     },
   };
 }
 const recordArray = (value: unknown): value is Array<Record<string, unknown>> => Array.isArray(value) && value.every(row => row && typeof row === "object" && !Array.isArray(row));
 export function openConnectApplicationRepository(stores: ConnectStorageStores): { repository: ConnectStorageRepository; appDirectory: AppDirectoryRepository } {
-  const opening = document<{ mode?: ApplicationOpenMode }>(
-    stores.durablePolicy, "user-opening.json", () => ({}),
-    (value): value is { mode?: ApplicationOpenMode } => {
-      if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-      const mode = (value as { mode?: unknown }).mode;
-      return mode === undefined || mode === "iframe" || mode === "popup";
-    },
-  );
   const policy = document<Policy>(stores.durablePolicy, "durable-policy.json", () => ({ applications: [], events: [], permissions: [], origins: [], feePools: [], deliveries: [], payments: [] }), (value): value is Policy => {
     if (!value || typeof value !== "object") return false;
     const data = value as Policy;
@@ -123,9 +119,9 @@ export function openConnectApplicationRepository(stores: ConnectStorageStores): 
   const sessions = document<ConnectSessionRecord[]>(stores.sessions, "sessions.json", () => [], (value): value is ConnectSessionRecord[] => recordArray(value) && value.every(row => typeof row.sessionId === "string" && typeof row.appPublicKeyHex === "string" && typeof row.authorizationId === "string"));
   const sortedCommands = async () => (await commands.read()).value.sort((a,b) => b.updatedAt-a.updatedAt);
   const repository: ConnectStorageRepository = {
-    getApplicationOpenMode: async () => (await opening.read()).value.mode ?? getConnectDefaults(stores.network()).applicationOpenMode as ApplicationOpenMode,
-    async setApplicationOpenMode(mode) { await opening.update(data => { data.mode = mode; }); },
-    async resetApplicationOpenMode() { await opening.update(data => { const exists = data.mode !== undefined; delete data.mode; return exists; }, { shouldWrite: Boolean }); },
+    getApplicationOpenMode: () => stores.settings.get("connect.applicationOpenMode"),
+    async setApplicationOpenMode(mode) { await stores.settings.set("connect.applicationOpenMode", mode); },
+    async resetApplicationOpenMode() { await stores.settings.clear(["connect.applicationOpenMode"]); },
     listApplicationEvents: async () => (await policy.read()).value.events,
     async putApplicationEvent(event) { await policy.update(data => upsert(data.events,event,row => row.id===event.id)); },
     listApplications: async () => (await policy.read()).value.applications,

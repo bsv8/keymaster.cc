@@ -3,8 +3,10 @@ import { isBitfsControl } from "@keymaster/contracts";
 import { serviceBaseUrl, serviceOverride } from "@keymaster/contracts";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS } from "@keymaster/plugin-connect/assembly";
 import { MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS } from "@keymaster/plugin-market/assembly";
+import { openWalletSettings, type WalletSettings, SETTINGS_PRIVATE_COMMAND, SETTINGS_PRIVATE_EVENTS } from "@keymaster/plugin-settings/assembly";
 import { connectPrivateCapabilities } from "./connectPrivateCapabilities.js";
 import { marketPrivateCapabilities } from "./marketPrivateCapabilities.js";
+import { settingsPrivateCapabilities } from "./settingsPrivateCapabilities.js";
 import { createRuntimeExit, RuntimeRestartRequiredError } from "../coordinator/runtimeExit.js";
 import { traceDev } from "@keymaster/contracts";
 import { requireWocNetwork } from "@keymaster/contracts";
@@ -66,7 +68,7 @@ import { storagePrivateCapabilities } from "../assembly/storagePrivateCapabiliti
 
 import "../shims/buffer.js";
 
-import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorClientRequest as PublicCoordinatorClientRequest, CoordinatorResponse, CoordinatorTopicEvent, CoordinatorBootstrapSnapshot, CoordinatorTopic, CoordinatorBackgroundSyncSettings, CoordinatorTopicBaseline, SessionStateEvent, P2pkhTransactionBroadcastProvider, P2pkhUtxoSnapshotResult, CoordinatorSatStateEvent, CoordinatorWorkerUnitStateEvent, CoordinatorWorkerUnitPublicSnapshot, CoordinatorAuthorityRecovery, CoordinatorRpcRequest, CoordinatorRpcResponse, CoordinatorRpcCommandRequest, CoordinatorSessionOpenRequest, CoordinatorSessionBinding, CoordinatorTopicSubscription, SnapshotStore, StorageSnapshotJsonCompatible, PluginStorageDeclaration } from "@keymaster/contracts";
+import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorClientRequest as PublicCoordinatorClientRequest, CoordinatorResponse, CoordinatorTopicEvent, CoordinatorBootstrapSnapshot, CoordinatorTopic, CoordinatorBackgroundSyncSettings, CoordinatorTopicBaseline, SessionStateEvent, P2pkhTransactionBroadcastProvider, P2pkhUtxoSnapshotResult, CoordinatorSatStateEvent, CoordinatorWorkerUnitStateEvent, CoordinatorWorkerUnitPublicSnapshot, CoordinatorAuthorityRecovery, CoordinatorRpcRequest, CoordinatorRpcResponse, CoordinatorRpcCommandRequest, CoordinatorSessionOpenRequest, CoordinatorSessionBinding, CoordinatorTopicSubscription, PluginStorageDeclaration } from "@keymaster/contracts";
 /** 可信 Worker 入口内的命令联合；私有浏览不进入公共 transport parser。 */
 type CoordinatorClientRequest = PublicCoordinatorClientRequest | StorageBrowsePrivateCommand;
 
@@ -81,7 +83,7 @@ import {
   COORDINATOR_OWNER_STORAGE_RPC_CAPABILITY,
   COORDINATOR_CRYPTO_RPC_CAPABILITY,
 } from "@keymaster/contracts";
-import { getMsFileReadConcurrencyDefaults, getMsFileSellerDefaults } from "@keymaster/contracts";
+import { getMsFileBuyerDefaults, getMsFileReadConcurrencyDefaults, getMsFileSellerDefaults } from "@keymaster/contracts";
 import { deriveP2pkhAddress } from "@keymaster/contracts";
 import { bytesToHex, installInsecureContextCryptoFallback, hexToBytes as cryptoHexToBytes } from "@keymaster/plugin-vault/coordinator";
 // 不能通过 runtime barrel 导入：它 re-export React hooks，Vite 会把
@@ -365,21 +367,21 @@ const storageWorkerRoot = createStorageWorkerRoot({
   },
   async artifacts(root) {
     const binding = { walletGeneration: coordinatorState.walletGeneration, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration };
-    let settings: SnapshotStore<CoordinatorSettingsOverrides> | undefined;
+    let settings: WalletSettings | undefined;
     let protocol: CoordinatorProtocolStorageStores | undefined;
     try {
-      settings = await root.openSnapshot({ declaration: CENTRAL_STORAGE_DECLARATIONS.coordinatorSettingsOverrides, validate: validateCoordinatorSettingsOverrides });
+      settings = await openWalletSettings(root, requireSettingsNetwork);
       protocol = await openCoordinatorProtocolStorageStores(root);
       const ownedSettings = settings; const ownedProtocol = protocol;
       return {
         commit() {
           if (!platformArtifactsMatch(binding)) throw storageUnavailableError("Platform storage candidate became stale");
-          coordinatorSettingsOverridesSnapshot?.close(); configureConnectStorageRepository({
-            ...ownedProtocol,
+          walletSettings?.close(); configureConnectStorageRepository({
+            ...ownedProtocol, settings: ownedSettings.service,
             // 缺省值按钱包网络查询；首次需要缺省时才解析（平台存储装配可能早于钱包就绪）。
             network: () => requireSettingsNetwork(),
           });
-          coordinatorSettingsOverridesSnapshot = ownedSettings; coordinatorProtocolStores = ownedProtocol;
+          walletSettings = ownedSettings; coordinatorProtocolStores = ownedProtocol;
           coordinatorPlatformArtifactsBinding = binding;
         },
         dispose() { closeCoordinatorProtocolStorageStores(ownedProtocol); ownedSettings.close(); },
@@ -426,7 +428,12 @@ const vaultWorkerKeys = createVaultWorkerKeys({
 
 /** Root 安装令牌；不能用 walletGeneration 代替，因为重置后可能复用世代值。 */
 
-let coordinatorSettingsOverridesSnapshot: SnapshotStore<CoordinatorSettingsOverrides> | undefined;
+let walletSettings: WalletSettings | undefined;
+function currentSettings(): WalletSettings {
+  if (!walletSettings) throw storageUnavailableError("Settings storage is unavailable");
+  return walletSettings;
+}
+const settingsService = () => currentSettings().service;
 /** 当前用户原始设置（Overrides），仅保存明确设置的字段；旧快照不读取。 */
 let coordinatorSettingsOverrides: CoordinatorSettingsOverrides = {};
 /** 平台缓存句柄与模块句柄一样受会话代际约束；不能跨锁定/解锁复用。 */
@@ -531,7 +538,7 @@ async function openCoordinatorProtocolStorageStores(root: PlatformRootStore): Pr
 interface CurrentPlatformStorageBinding {
   root?: StoragePrivateRootStore;
   rootToken?: object;
-  settingsSnapshot?: SnapshotStore<CoordinatorSettingsOverrides>;
+  settingsBinding?: WalletSettings;
   protocol?: CoordinatorProtocolStorageStores;
   runtime?: StorageRuntimeController & { dispose?: () => void };
 }
@@ -540,7 +547,7 @@ function captureCurrentPlatformStorageBinding(): CurrentPlatformStorageBinding {
   return {
     root: storageWorkerRoot.root,
     rootToken: storageWorkerRoot.token,
-    settingsSnapshot: coordinatorSettingsOverridesSnapshot,
+    settingsBinding: walletSettings,
     protocol: coordinatorProtocolStores,
     runtime: storageWorkerRoot.controller as (StorageRuntimeController & { dispose?: () => void }) | undefined,
   };
@@ -563,7 +570,7 @@ function replaceCoordinatorMeta(network: BsvNetwork, next: CoordinatorRuntimeSet
 
 function disposeCurrentPlatformStorageBinding(binding: CurrentPlatformStorageBinding): void {
   try { binding.runtime?.dispose?.(); } catch { /* best effort */ }
-  binding.settingsSnapshot?.close();
+  binding.settingsBinding?.close();
   closeCoordinatorProtocolStorageStores(binding.protocol);
 }
 
@@ -579,7 +586,7 @@ function discardCurrentPlatformStorageBinding(): void {
   disposeCurrentPlatformStorageBinding(binding);
   storageWorkerRoot.root = undefined;
   storageWorkerRoot.token = undefined;
-  coordinatorSettingsOverridesSnapshot = undefined;
+  walletSettings = undefined;
   coordinatorSettingsOverrides = {};
   coordinatorSettingsNetwork = undefined;
   coordinatorSettingsReady = false;
@@ -590,11 +597,12 @@ function discardCurrentPlatformStorageBinding(): void {
 }
 
 async function loadCoordinatorMeta(): Promise<void> {
-  const [stored] = await Promise.all([
-    coordinatorSettingsOverridesSnapshot?.read(),
-  ]);
-  // 硬切换：旧快照不读取；新体系从未设置开始，缺失字段按统一缺省值回退。
-  coordinatorSettingsOverrides = stored?.value ? structuredClone(stored.value) : {};
+  const stored = await walletSettings?.service.overrides(["vault.autoLockTimeoutMs", "background.taskIntervals", "chainFee.main", "chainFee.test"]);
+  coordinatorSettingsOverrides = validateCoordinatorSettingsOverrides({
+    autoLockTimeoutMs: stored?.["vault.autoLockTimeoutMs"],
+    taskIntervals: stored?.["background.taskIntervals"],
+    chainFeePolicies: { main: stored?.["chainFee.main"], test: stored?.["chainFee.test"] },
+  });
   // 钱包网络显式解析：已解锁身份优先，否则读钱包文件；无钱包时不计算生效值。
   const network = await resolveSettingsNetwork();
   if (!network) return;
@@ -616,38 +624,35 @@ async function loadCoordinatorMeta(): Promise<void> {
   coordinatorState.autoLockTimeoutMs = coordinatorMeta.autoLockTimeoutMs;
 }
 
-async function writeCoordinatorSnapshot<T>(
-  store: SnapshotStore<T> | undefined,
-  value: StorageSnapshotJsonCompatible<T>,
-  auditOperation: FinalIoAuditOperation,
-): Promise<void> {
-  if (!store) throw new Error("Coordinator storage has not been bootstrapped");
-  if (testPersistCoordinatorSnapshotFailure) {
-    testPersistCoordinatorSnapshotFailure = false;
-    throw new Error("injected coordinator snapshot persist failure");
-  }
-  await withCoordinatorFinalIoLease("write", undefined, async () => {
-    const current = await store.read();
-    await store.write(value, { ifRevision: current?.revision ?? 0 });
-    const metrics = testCoordinatorSnapshotMetrics.get(auditOperation)
-      ?? { revision: 0, writes: 0 };
-    testCoordinatorSnapshotMetrics.set(auditOperation, {
-      revision: (current?.revision ?? 0) + 1,
-      writes: metrics.writes + 1,
-    });
-  }, { auditOperation });
+function coordinatorFields(settings: CoordinatorSettingsOverrides) {
+  return {
+    "vault.autoLockTimeoutMs": settings.autoLockTimeoutMs,
+    "background.taskIntervals": settings.taskIntervals,
+    "chainFee.main": settings.chainFeePolicies?.main,
+    "chainFee.test": settings.chainFeePolicies?.test,
+  };
 }
-
-// Coordinator commands are serialized. Publish a candidate only after its CAS succeeds.
 async function updateCoordinatorOverrides(change: (candidate: CoordinatorSettingsOverrides) => void): Promise<void> {
-  const store = coordinatorSettingsOverridesSnapshot;
-  const epoch = coordinatorState.sessionEpoch;
+  const store = currentSettings();
+  const before = coordinatorFields(coordinatorSettingsOverrides);
   const candidate = structuredClone(coordinatorSettingsOverrides);
   change(candidate);
-  await writeCoordinatorSnapshot(store, candidate, "coordinator.settings.persist");
-  if (epoch !== coordinatorState.sessionEpoch || store !== coordinatorSettingsOverridesSnapshot) {
-    throw new Error("Settings write became stale");
+  const after = coordinatorFields(candidate);
+  const keys = (Object.keys(after) as (keyof typeof after)[]).filter(k => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+  if (keys.length) {
+    await withCoordinatorFinalIoLease("write", undefined, async () => {
+      if (testPersistCoordinatorSnapshotFailure) {
+        testPersistCoordinatorSnapshotFailure = false;
+        throw new Error("injected coordinator snapshot persist failure");
+      }
+      const revision = keys.every(k => after[k] === undefined)
+        ? await store.service.clear(keys)
+        : await store.service.patch(Object.fromEntries(keys.map(k => [k, after[k]])));
+      const previous = testCoordinatorSnapshotMetrics.get("coordinator.settings.persist");
+      testCoordinatorSnapshotMetrics.set("coordinator.settings.persist", { revision, writes: (previous?.writes ?? 0) + 1 });
+    }, { auditOperation: "coordinator.settings.persist" });
   }
+  if (store !== walletSettings) throw new Error("Settings write became stale");
   coordinatorSettingsOverrides = candidate;
 }
 
@@ -1035,6 +1040,7 @@ function bitfsStore(purpose: "settings" | "journal"): BorrowedModuleFileStore {
   return bitfsBindings.store(purpose);
 }
 
+let testSettingsService: import("@keymaster/contracts").SettingsService | undefined;
 let testMsfileRuntimeOverride: MsFileServiceImpl | undefined;
 type MsFileRuntimeStores = import("@keymaster/plugin-msfile/worker").MsFileWorkerStores;
 const msfileWorkerRequests = createMsFileWorkerRequests({
@@ -1243,9 +1249,13 @@ async function ensureMsfileRuntime(expectedInstanceId?: string, boundStores?: Ms
   let stores = boundStores;
   if (!stores && testDomainUnitReadiness && coordinatorState.activePublicKeyHex) stores = {
     ownerPublicKeyHex: coordinatorState.activePublicKeyHex.trim().toLowerCase(),
+    settingsService: () => {
+      if (!testSettingsService) throw new Error("MSFile fixture requires Settings service");
+      return testSettingsService;
+    },
     settings: createWorkerModuleFileStore("msfile", ""), appSettings: workerStorageClients.moduleFiles("msfile", "app-settings"),
   };
-  const runtime = await msfileWorkerLifecycle.ensure(stores && { ...stores, bitfsSettings: () => bitfsStore("settings") }, assertScopeActive);
+  const runtime = await msfileWorkerLifecycle.ensure(stores, assertScopeActive);
   const unit = activateCoordinatorOwnerWorkerUnit("msfile.coordinator-worker", expectedInstanceId);
   coordinatorWorkerUnitRegistry.ready(unit.unitId, unit.instanceId);
   return runtime;
@@ -1264,10 +1274,9 @@ function emitSatState(event: import("@keymaster/contracts").CoordinatorSatEvent)
   publishTopicEvent("sat.events", next);
 }
 
-async function ensureSatRuntime(expectedInstanceId?: string, storage?: BorrowedModuleFileStore, assertScopeActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
+async function ensureSatRuntime(expectedInstanceId?: string, settings?: import("@keymaster/contracts").SettingsService, assertScopeActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
   assertCoordinatorUnitConstructible("sat-subscription.coordinator-worker");
-  const files = storage ?? (testDomainUnitReadiness ? createWorkerModuleFileStore("sat-subscription", "") : undefined);
-  const runtime = await satWorkerLifecycle.ensure(files, assertScopeActive);
+  const runtime = await satWorkerLifecycle.ensure(settings ?? (testDomainUnitReadiness ? testSettingsService ?? settingsService() : undefined), assertScopeActive);
   const unit = activateCoordinatorOwnerWorkerUnit("sat-subscription.coordinator-worker", expectedInstanceId);
   coordinatorWorkerUnitRegistry.ready(unit.unitId, unit.instanceId);
   return runtime;
@@ -2490,6 +2499,7 @@ async function buildTopicBaselines(
         status: (coordinatorState.vaultStatus === "unlocked" ? "unconfigured" : "unavailable") as import("@keymaster/contracts").MsFileServiceStatus,
         supplierGeneration: 0, globalSettings: null,
         ...baselineConcurrency,
+        buyerMaxFullBlockPriceSatoshis: getMsFileBuyerDefaults(baselineNetwork).maxFullBlockPriceSatoshis,
         sellerSettings: { ...baselineSeller, supportedArbiterPublicKeys: [] },
         sellerRuntimeStatus: coordinatorState.vaultStatus === "unlocked" ? "waiting-dependency" as const : "waiting-unlock" as const,
         pendingApprovals: []
@@ -2649,6 +2659,7 @@ const bitfsBridge = createFileBridge("bitfs", currentMsfileSellerNetwork);
 const windowP2pExecutorTransport = createWindowP2pMsFileTransport(msfileBridge);
 
 const executeFileControl = createMsfileControl({
+  settingsService,
   defaultCollectorEnabled: () => getSettingsDefaults(requireSettingsNetwork()).msfile.collectorEnabled,
   defaultCollectorEndpoint: () => serviceBaseUrl(bitfsNetwork(), "collector") + "/",
   session: networkSession,
@@ -2941,7 +2952,6 @@ function closeWalletRuntime(reason: string): Promise<void> {
 // 10. Ordinary P2PKH data-source selection and transaction broadcast RPC
 // ============================================================
 
-/** 当前 owner 的 p2pkh setting.json 是否已载入运行时镜像。 */
 
 let testFailNextP2pkhSettingWrite = false;
 
@@ -2954,7 +2964,7 @@ function currentWalletFeeRate(): number {
 const p2pkhWorkerSettings = createWorkerP2pkhSettings({
   admission: { available: isCoordinatorProductRegistered, blocked: coordinatorProductBlockedResponse },
   network: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork,
-  storage: () => createWorkerModuleFileStore("p2pkh", ""),
+  settings: settingsService,
   session: () => ({ sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   projection: coordinatorMeta,
   beforeWrite: () => {
@@ -3220,6 +3230,9 @@ const CONNECT_PRIVATE_EXPOSURES = [
 const MARKET_PRIVATE_EXPOSURES = [
   MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS,
 ] as const;
+const SETTINGS_PRIVATE_EXPOSURES = [
+  SETTINGS_PRIVATE_COMMAND, SETTINGS_PRIVATE_EVENTS,
+] as const;
 
 /** 当前 owner/session 世代中可向 Window 暴露的 Coordinator 服务。 */
 function coordinatorSessionServicesReady(): boolean {
@@ -3254,7 +3267,7 @@ function coordinatorSessionGrantId(state: CoordinatorPeerState, capabilityId: st
  * 下一次 ready 才建立新 group。这样旧 proxy 即使仍在页面中也不能跨越
  * session epoch 或 walletState generation。
  *
- * 三组独立暴露：核心会话面失败时整体失败；Connect/Market 私有面按各自
+ * 四组独立暴露：核心会话面失败时整体失败；Connect/Market/Settings 私有面按各自
  * 就绪情况分别暴露，一组缺失（如 Connect 加载失败）不阻止另一组，
  * Market 设置页仍可读取「Connect 不可用」。
  */
@@ -3262,6 +3275,7 @@ function coordinatorSessionGrantId(state: CoordinatorPeerState, capabilityId: st
 const SESSION_OPTIONAL_EXPOSURE_GROUPS = [
   ["connect", CONNECT_PRIVATE_EXPOSURES],
   ["market", MARKET_PRIVATE_EXPOSURES],
+  ["settings", SETTINGS_PRIVATE_EXPOSURES],
 ] as const;
 
 function exposeSessionGroups(state: CoordinatorPeerState): { revoke(): void } {
@@ -3574,6 +3588,7 @@ function configureCoordinatorPeer(peer: PeerController): void {
 /** Worker transport plugin：所有跨 realm 命令只从这里进入领域代码。 */
 // 外观在锁定页也可用。业务文件由 Storage 在已绑定身份根内打开。
 const appearance = createAppearanceHandler(
+  settingsService,
   () => storageWorkerRoot.ready && !storageWorkerRoot.failed ? storageWorkerRoot.root : undefined,
   (kind, signal, execute) => withCoordinatorFinalIoLease(kind, signal, execute, {
     allowLocalLock: true, auditOperation: "storage.appearance",
@@ -3652,6 +3667,7 @@ function runFileControl(operation: "read" | "write", signal: AbortSignal, execut
 // 只传已有宿主端口。单元的创建、契约核验与顺序由 WebLoom 生成。
 const coordinatorRuntimePlugins = createWorkerPlugins({
   apps: undefined,
+  settings: currentSettings,
   protocol: { authorize: authorizeSession, runChainBroadcast, closeWallet: closeWalletRuntime },
   vault: vaultWorkerRuntime,
   storage: {
@@ -3694,14 +3710,14 @@ export function coordinatorHostOptions() {
   return {
     id: "keymaster-coordinator",
     plugins: [coordinatorTransportPlugin, ...coordinatorRuntimePlugins],
-    privateCapabilities: [...storagePrivateCapabilities(), ...connectPrivateCapabilities(), ...marketPrivateCapabilities()],
+    privateCapabilities: [...storagePrivateCapabilities(), ...connectPrivateCapabilities(), ...marketPrivateCapabilities(), ...settingsPrivateCapabilities()],
     expose: [
       COORDINATOR_RPC_CAPABILITY,
       COORDINATOR_TOPIC_STREAM_CAPABILITY,
       PRIVATE_APPEARANCE,
     ],
     peerExposureAllowlist: [
-      CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS,
+      CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS, SETTINGS_PRIVATE_COMMAND, SETTINGS_PRIVATE_EVENTS,
       STORAGE_PRIVATE_BROWSE_CAPABILITY,
       COORDINATOR_OWNER_STORAGE_RPC_CAPABILITY,
       COORDINATOR_CRYPTO_RPC_CAPABILITY,
@@ -4086,6 +4102,8 @@ export function coordinatorTestingPorts(): CoordinatorTestingPorts {
     set testFailNextP2pkhSettingWrite(value: typeof testFailNextP2pkhSettingWrite) { testFailNextP2pkhSettingWrite = value; },
     get testHarnessActivationSecret() { return testHarnessActivationSecret; },
     set testHarnessActivationSecret(value: typeof testHarnessActivationSecret) { testHarnessActivationSecret = value; },
+    get testSettingsService() { return testSettingsService; },
+    set testSettingsService(value: typeof testSettingsService) { testSettingsService = value; },
     get testMsfileRuntimeOverride() { return testMsfileRuntimeOverride; },
     set testMsfileRuntimeOverride(value: typeof testMsfileRuntimeOverride) { testMsfileRuntimeOverride = value; },
     get testP2pkhBroadcastProvider() { return testP2pkhBroadcastProvider; },
@@ -4220,6 +4238,7 @@ export interface CoordinatorTestingPorts {
   testDomainUnitReadiness: boolean;
   testFailNextP2pkhSettingWrite: boolean;
   testHarnessActivationSecret: string | undefined;
+  testSettingsService: typeof testSettingsService;
   testMsfileRuntimeOverride: MsFileServiceImpl | undefined;
   testP2pkhBroadcastProvider: P2pkhTransactionBroadcastProvider | undefined;
   testP2pkhUnspentAllProvider: ((network: "main" | "test", address: string) => Promise<WocUtxoResponse[]>) | undefined;

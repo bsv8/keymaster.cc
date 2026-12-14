@@ -30,6 +30,7 @@ export function createMsfileControl(deps: {
   ensureService(): Promise<MsFileServiceImpl>;
   files(): BorrowedModuleFileStore;
   crypto(owner: string): ReturnType<CollectorHostDeps["crypto"]>;
+  settingsService(): import("@keymaster/contracts").SettingsService;
   defaultCollectorEnabled(): boolean;
   defaultCollectorEndpoint(): string;
   diagnosticsEnabled(): boolean;
@@ -112,6 +113,7 @@ export function createMsfileControl(deps: {
         return current.vaultStatus === "unlocked" && current.activePublicKeyHex?.trim().toLowerCase() === owner
           && current.sessionEpoch === epoch;
       },
+      settings: deps.settingsService(),
       defaultEnabled: deps.defaultCollectorEnabled(),
       defaultEndpoint: deps.defaultCollectorEndpoint(),
       diagnostics: deps.diagnosticsEnabled(),

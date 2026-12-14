@@ -1,3 +1,4 @@
+import { SETTINGS_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { assemblePlugin } from "webloom-framework";
 import contract from "../public/worker.js";
 import { VAULT_WALLET_STATE_CAPABILITY, requireUnlockedWalletIdentity, serviceBaseUrl, getMarketDefaults, type BsvNetwork, STORAGE_FILE_CLIENTS_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, MANUAL_SOURCE_ID, DEFAULT_MARKET_SOURCE_ID, traceDev, type AppSourceChangeResult, type ConnectAppSourceBatch, type AppSourceChange } from "@keymaster/contracts";
@@ -26,7 +27,7 @@ export default function createMarketWorkerPlugin(_input: undefined) {
     const wallet = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
     const network = (): BsvNetwork => requireUnlockedWalletIdentity(wallet.snapshot()).bsvNetwork;
     const files = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
-    const repository = openMarketRepository(files, network);
+    const repository = openMarketRepository(files, network, ctx.capability(SETTINGS_SERVICE_CAPABILITY));
     // setup 可能早于钱包就绪：初始占位不含任何市场缺省（不得猜测 main），
     // 首次就绪时载入持久化记录，无记录才按显式网络重建缺省。
     const defaultMarketState = (): MarketStateDocument => ({

@@ -549,6 +549,76 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
     ]
   },
   {
+    "id": "settings",
+    "name": "Settings",
+    "units": [
+      {
+        "id": "settings.window",
+        "runtime": "window-main",
+        "scopeKind": "root",
+        "provides": [],
+        "privateProvides": [],
+        "dependencies": [],
+        "permissions": [],
+        "storages": []
+      },
+      {
+        "id": "settings.coordinator-worker",
+        "runtime": "shared-worker",
+        "scopeKind": "storage",
+        "provides": [
+          {
+            "kind": "local",
+            "id": "settings.service",
+            "version": "1"
+          }
+        ],
+        "privateProvides": [
+          {
+            "kind": "rpc",
+            "id": "settings.private.command",
+            "version": "1"
+          },
+          {
+            "kind": "stream",
+            "id": "settings.private.events",
+            "version": "1"
+          }
+        ],
+        "dependencies": [
+          {
+            "capability": {
+              "kind": "local",
+              "id": "vault.wallet-state",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "按当前解锁身份网络查询设置缺省值"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "storage.file-clients",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "Settings 普通覆盖集中存储"
+          }
+        ],
+        "permissions": [],
+        "storages": [
+          {
+            "moduleId": "settings",
+            "purposeId": "",
+            "authority": "built-in-module",
+            "model": "files",
+            "schemaVersion": 1
+          }
+        ]
+      }
+    ]
+  },
+  {
     "id": "msfile",
     "name": "MSFile",
     "units": [
@@ -760,6 +830,15 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "shared-worker",
             "reason": "文件服务所属钱包身份"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "settings.service",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "MSFile 价格限制经 Settings 统一读写"
           }
         ],
         "permissions": [],
@@ -1232,11 +1311,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
-              "id": "storage.file-clients",
+              "id": "settings.service",
               "version": "1"
             },
             "sourceRuntime": "shared-worker",
-            "reason": "供应商状态的受限文件客户端"
+            "reason": "供应商配置与收发选择"
           },
           {
             "capability": {
@@ -1249,15 +1328,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           }
         ],
         "permissions": [],
-        "storages": [
-          {
-            "moduleId": "sat-subscription",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "storages": []
       }
     ]
   },
@@ -1429,6 +1500,15 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           }
         ],
         "dependencies": [
+          {
+            "capability": {
+              "kind": "local",
+              "id": "settings.service",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "钱包用户偏好"
+          },
           {
             "capability": {
               "kind": "local",
@@ -2274,6 +2354,15 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           }
         ],
         "dependencies": [
+          {
+            "capability": {
+              "kind": "local",
+              "id": "settings.service",
+              "version": "1"
+            },
+            "sourceRuntime": "shared-worker",
+            "reason": "钱包用户偏好"
+          },
           {
             "capability": {
               "kind": "local",

@@ -20,7 +20,7 @@ function isDocument(value: unknown): value is MarketStateDocument {
 }
 function conflict(): Error { return Object.assign(new Error("Market document revision conflict"), { code: "storage_conflict" }); }
 /** Market 自有存储：market-state.json 整文件 CAS，与 Connect 目录隔离。缺省市场按显式网络查询。 */
-export function openMarketRepository(store: BorrowedModuleFileStore, network: () => BsvNetwork): MarketRepository {
+export function openMarketRepository(store: BorrowedModuleFileStore, network: () => BsvNetwork, settings: import("@keymaster/contracts").SettingsService): MarketRepository {
   const path = "market-state.json";
   let writeTail: Promise<void> = Promise.resolve();
   async function read() {
@@ -28,7 +28,7 @@ export function openMarketRepository(store: BorrowedModuleFileStore, network: ()
     if (!file) return null;
     const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes));
     if (data?.data && typeof data.data === "object") {
-      const { customMarkets = [] } = data.data;
+      const customMarkets = await settings.get("market.customMarkets");
       if (!Array.isArray(customMarkets) || customMarkets.some(item => !item || item.builtIn)) throw new Error("Invalid custom markets");
       data.data.markets = [...empty(network()).markets, ...customMarkets];
       delete data.data.customMarkets;
@@ -40,25 +40,21 @@ export function openMarketRepository(store: BorrowedModuleFileStore, network: ()
   }
   function update(change: (doc: MarketStateDocument) => void, options: { ifRevision?: number } = {}): Promise<number> {
     const operation = writeTail.then(async () => {
-      for (let attempt = 0; attempt < 8; attempt++) {
-        const current = await read();
-        // 无持久化记录时从网络显式缺省起步；setup 可能早于钱包就绪，首次写入时才查询网络。
-        const base = current ? current.document : empty(network());
-        if (options.ifRevision !== undefined && (!current || current.revision !== options.ifRevision)) throw conflict();
-        change(base);
-        const revision = (current?.revision ?? 0) + 1;
-        const { markets, ...business } = base;
-        const customMarkets = markets.filter(item => !item.builtIn);
-        const data = customMarkets.length ? { ...business, customMarkets } : business;
-        const bytes = new TextEncoder().encode(JSON.stringify({ version: 1, revision, data }));
-        try {
-          await store.put(path, bytes, { contentType: "application/json", ...(current?.fileRevision === undefined ? { ifNoneMatch: true as const } : { ifRevision: current.fileRevision }) });
-          return revision;
-        } catch (error) {
-          if (options.ifRevision !== undefined || attempt === 7 || (error as { code?: string }).code !== "storage_conflict") throw error;
-        }
+      const current = await read();
+      // 无持久化记录时从网络显式缺省起步；setup 可能早于钱包就绪，首次写入时才查询网络。
+      const base = current ? current.document : empty(network());
+      if (options.ifRevision !== undefined && (!current || current.revision !== options.ifRevision)) throw conflict();
+      const before = JSON.stringify(base.markets.filter(m => !m.builtIn));
+      change(base);
+      const revision = (current?.revision ?? 0) + 1;
+      const { markets, ...business } = base;
+      const customMarkets = markets.filter(item => !item.builtIn);
+      const bytes = new TextEncoder().encode(JSON.stringify({ version: 1, revision, data: business }));
+      await store.put(path, bytes, { contentType: "application/json", ...(current?.fileRevision === undefined ? { ifNoneMatch: true as const } : { ifRevision: current.fileRevision }) });
+      if (JSON.stringify(customMarkets) !== before) {
+        await settings.set("market.customMarkets", customMarkets);
       }
-      throw conflict();
+      return revision;
     });
     writeTail = operation.then(() => undefined, () => undefined);
     return operation;

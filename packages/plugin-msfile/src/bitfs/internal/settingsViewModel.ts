@@ -129,7 +129,7 @@ export function useBitfsSettingsForm({ service, network }: { service: BitfsWindo
       initialSellerRef.current = { ...nextSnapshot.sellerSettings, supportedArbiterPublicKeys: editableKeys };
       setSellerDraft(initialSellerRef.current);
       setSellerArbitersDraft(editableKeys.join("\n"));
-      const buyerSettings = await service.getBitfsBuyerSettings?.() ?? { ...buyerDefaults };
+      const buyerSettings = await service.getBitfsBuyerSettings();
       initialBuyerRef.current = { ...buyerSettings };
       setBitfsBuyerDraft({
         ...buyerSettings,
@@ -199,10 +199,6 @@ export function useBitfsSettingsForm({ service, network }: { service: BitfsWindo
     });
     if (!candidate) {
       setError(t("msfile.settings.buyerInvalid"));
-      return;
-    }
-    if (!service.updateBitfsBuyerSettings) {
-      setError(t("msfile.settings.buyerUnavailable"));
       return;
     }
     const initial = initialBuyerRef.current;

@@ -25,6 +25,7 @@ import type {
   MsFileReadSeedInput,
   MsFileSellerRuntimeStatus,
   MsFileSellerSettings,
+  MsFileSatoshiAmount,
   MsFileServiceStatus,
   MsFileSettingsSnapshot,
   MsFileStatInput,
@@ -33,7 +34,7 @@ import type {
   MsFileSupplierProbeResult,
   MsFileCoordinatorControl,
 } from "@keymaster/contracts";
-import { MSFILE_LOCAL_SOURCE_ID, msFileDefaultSellerSettings, msFileReadConcurrencyDefaults, normalizeMsFileReadConcurrencySettings, type BsvNetwork } from "@keymaster/contracts";
+import { MSFILE_LOCAL_SOURCE_ID, msFileDefaultSellerSettings, msFileReadConcurrencyDefaults, getMsFileBuyerDefaults, normalizeMsFileReadConcurrencySettings, type BsvNetwork } from "@keymaster/contracts";
 import type { MsFileFileService } from "@keymaster/contracts";
 import { MsFileServiceError } from "./msfileErrors.js";
 
@@ -50,6 +51,8 @@ type StateEvent = {
   globalSeedReadConcurrency: number;
   globalBlockReadConcurrency: number;
   globalStatConcurrency: number;
+  /** BitFS 买方调度价格（Settings 统一管理）；用于多 Tab 展示同一用户意图。 */
+  buyerMaxFullBlockPriceSatoshis: MsFileSatoshiAmount;
   sellerSettings: MsFileSellerSettings;
   sellerRuntimeStatus: MsFileSellerRuntimeStatus;
   pendingApprovals: MsFilePendingApprovalView[];
@@ -91,6 +94,7 @@ function isSameStateEvent(a: StateEvent, b: StateEvent): boolean {
     && JSON.stringify(a.sellerSettings) === JSON.stringify(b.sellerSettings)
     && a.sellerRuntimeStatus === b.sellerRuntimeStatus
     && JSON.stringify(a.globalSettings) === JSON.stringify(b.globalSettings)
+    && a.buyerMaxFullBlockPriceSatoshis === b.buyerMaxFullBlockPriceSatoshis
     && JSON.stringify(a.pendingApprovals) === JSON.stringify(b.pendingApprovals);
 }
 
@@ -117,10 +121,12 @@ export class MsFileServiceProxy implements MsFileFileService {
       // 这些占位只用于首屏渲染，首次事件/读取到达后即被生效值覆盖，不参与任何业务计算。
       let concurrency: MsFileReadConcurrencySettings;
       let sellerSettings: MsFileSellerSettings;
+      let buyerMaxFullBlockPriceSatoshis: MsFileSatoshiAmount;
       try {
         const network = this.#network();
         concurrency = msFileReadConcurrencyDefaults(network);
         sellerSettings = { ...msFileDefaultSellerSettings(network), supportedArbiterPublicKeys: [] };
+        buyerMaxFullBlockPriceSatoshis = getMsFileBuyerDefaults(network).maxFullBlockPriceSatoshis;
       } catch {
         concurrency = { mediaBlockReadConcurrency: 0, globalSeedReadConcurrency: 0, globalBlockReadConcurrency: 0, globalStatConcurrency: 0 };
         sellerSettings = {
@@ -134,6 +140,7 @@ export class MsFileServiceProxy implements MsFileFileService {
           maxConcurrentSales: 0,
           minRefundDelayBlocks: 0,
         };
+        buyerMaxFullBlockPriceSatoshis = "0";
       }
       this.#current = {
         topic: "msfile.state",
@@ -142,6 +149,7 @@ export class MsFileServiceProxy implements MsFileFileService {
         supplierGeneration: 0,
         globalSettings: null,
         ...concurrency,
+        buyerMaxFullBlockPriceSatoshis,
         sellerSettings,
         sellerRuntimeStatus: "waiting-unlock",
         pendingApprovals: [],

@@ -1,8 +1,8 @@
 import { defineWorkerRequestRoute, getWocDefaults } from "@keymaster/contracts";
-import type { BorrowedModuleFileStore, CoordinatorClientRequest, CoordinatorResponse, WocService } from "@keymaster/contracts";
-import { createP2pkhFileRepository } from "./storage/p2pkhFileRepository.js";
+import type { SettingsService, CoordinatorClientRequest, CoordinatorResponse, WocService } from "@keymaster/contracts";
+
 export interface WorkerSettingsDependencies {
-  storage(): BorrowedModuleFileStore;
+  settings(): SettingsService;
   network(): "main" | "test";
   session(): { sessionEpoch: string; activePublicKeyHex?: string };
   projection: { p2pkhProviderConfigs?: Record<string, Record<string, unknown>> };
@@ -13,12 +13,9 @@ export interface WorkerSettingsDependencies {
   admission?: { available(productId: string): boolean; blocked(requestId: string, productId: string): CoordinatorResponse };
 }
 
-/** P2PKH owns persistence, validation and publication of its settings.硬切换：仅用 user-setting.json 覆盖，旧 setting.json 不读取。 */
 export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
   let p2pkhSettingOwner: string | undefined;
   let revision = 0;
-  const repository = () => createP2pkhFileRepository(deps.storage());
-  /** 从 user-setting.json 载入运行时镜像；同 owner 只载入一次。缺失即未设置，按统一缺省回退。 */
   async function loadP2pkhSettingForOwner(ownerPublicKeyHex: string | undefined): Promise<void> {
     const owner = ownerPublicKeyHex?.trim().toLowerCase();
     if (!owner) {
@@ -28,20 +25,10 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     if (p2pkhSettingOwner === owner) return;
     const generation = revision;
     const epoch = deps.session().sessionEpoch;
-    try {
-      const overrides = await repository().readUserSetting();
-      if (generation !== revision || deps.session().sessionEpoch !== epoch || deps.session().activePublicKeyHex?.toLowerCase() !== owner) throw new Error("P2PKH settings load became stale");
-      // 镜像仅保留明确设置的 RPS 覆盖；缺席即未设置，读取时按统一缺省回退。
-      if (overrides.providerConfigs?.woc?.requestsPerSecond !== undefined) {
-        deps.projection.p2pkhProviderConfigs = { woc: { requestsPerSecond: overrides.providerConfigs.woc.requestsPerSecond } };
-      } else {
-        deps.projection.p2pkhProviderConfigs = {};
-      }
-      p2pkhSettingOwner = owner;
-    } catch (error) {
-      // 读取失败不能把用户设置清成默认；保持当前镜像并允许后续重试。损坏按缺失处理，不阻塞钱包。
-      console.warn("[p2pkh] load user-setting.json failed", error instanceof Error ? error.message : String(error));
-    }
+    const rps = (await deps.settings().overrides(["woc.requestsPerSecond"]))["woc.requestsPerSecond"];
+    if (generation !== revision || deps.session().sessionEpoch !== epoch || deps.session().activePublicKeyHex?.toLowerCase() !== owner) throw new Error("P2PKH settings load became stale");
+    deps.projection.p2pkhProviderConfigs = rps === undefined ? {} : { woc: { requestsPerSecond: rps } };
+    p2pkhSettingOwner = owner;
   }
 
   /** 锁屏 / 切 owner：运行时不保留上一个 owner 的偏好与内存快照。 */
@@ -52,7 +39,6 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     deps.clearSnapshots();
   }
 
-  /** 读-改-写 user-setting.json；failure 时调用方不得更新内存镜像。仅保存明确设置的 RPS。 */
   async function writeP2pkhSettingFile(patch: {
     providerConfigs?: Record<string, Record<string, unknown>>;
   }): Promise<void> {
@@ -61,15 +47,9 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     const generation = revision;
     const epoch = deps.session().sessionEpoch;
     const assertFresh = () => { if (generation !== revision || deps.session().sessionEpoch !== epoch) throw new Error("P2PKH settings write became stale"); };
-    const store = repository();
-    const current = await store.readUserSetting();
-    assertFresh();
-    const nextRps = (patch.providerConfigs?.woc as Record<string, unknown> | undefined)?.requestsPerSecond ?? current.providerConfigs?.woc?.requestsPerSecond;
-    if (nextRps !== undefined && (!Number.isSafeInteger(nextRps) || (nextRps as number) <= 0)) {
-      throw new Error("P2PKH WOC requestsPerSecond is invalid");
-    }
-    const next: import("./storage/p2pkhFileFormats.js").P2pkhUserSettingOverrides = nextRps === undefined ? {} : { providerConfigs: { woc: { requestsPerSecond: nextRps as number } } };
-    await store.writeUserSetting(next);
+    const rps = patch.providerConfigs?.woc?.requestsPerSecond;
+    if (typeof rps !== "number" || !Number.isSafeInteger(rps) || rps <= 0) throw new Error("Invalid WOC requestsPerSecond");
+    await deps.settings().set("woc.requestsPerSecond", rps);
     assertFresh();
   }
 
@@ -141,7 +121,7 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     const unifiedRps = getWocDefaults(network).requestsPerSecond;
     const previousWocConfig = woc?.getConfig();
     try {
-      await repository().writeUserSetting({});
+      await deps.settings().clear(["woc.requestsPerSecond"]);
       if (woc && previousWocConfig) {
         woc.updateConfig({ requestsPerSecond: unifiedRps });
       }
