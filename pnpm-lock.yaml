@@ -395,11 +395,11 @@ importers:
         specifier: 5.1.6
         version: 5.1.6
       keymaster-bitfs:
-        specifier: 0.3.3
-        version: 0.3.3(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1)))
+        specifier: 0.3.4
+        version: 0.3.4(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1)))
       keymaster-trade-scheduler:
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.4.2
+        version: 0.4.2
       masterseed:
         specifier: 1.1.0
         version: 1.1.0
@@ -2173,8 +2173,8 @@ packages:
   keyhold@2.1.0:
     resolution: {integrity: sha512-MsphUUVSp9VcpNuO5m7Ug4kd1yhUSr8HUBgZ22EzM0PwwzA1SU8fbf0omgy2apBW7yiVY5yX/7ITd2ow5BDvSQ==}
 
-  keymaster-bitfs@0.3.3:
-    resolution: {integrity: sha512-1mBeVMpiuPzTFdJy6uJFOhisrqKNyTfv60KYrCEV6W9dXc/YQj343L7X2igBUjAEPO32ITVpwvJriG+D4IaTKg==}
+  keymaster-bitfs@0.3.4:
+    resolution: {integrity: sha512-Rf8vC836aeRpB4MPG81lFjWFE43veepIUY2NFfTyTrp9Q9tCpT5ojCnbgKFcjAEYa7GEHRr5lkW78CPMSOnCZg==}
     hasBin: true
 
   keymaster-connect@0.6.0:
@@ -2192,8 +2192,8 @@ packages:
     resolution: {integrity: sha512-/74xS1It1qMd2M6atx9gwCefhjHhXWjHUgV4MX018JuKEe6LcwNj6ryHxXeozqf3PpnK7CzXMyh1Whbm9kGVVQ==}
     engines: {node: '>=18.0.0'}
 
-  keymaster-trade-scheduler@0.4.1:
-    resolution: {integrity: sha512-l+gr1rZM43BNB9M6eO3DIg0Zs/gjst47G5tHPyoOu4YeJASkHZFMhll0BJmIUKUZjcCj/P6P9z7tpUyuHHWxEQ==}
+  keymaster-trade-scheduler@0.4.2:
+    resolution: {integrity: sha512-LiiL1umSjYIbm/5f+bJy2H57sWkguUhKKw8V2l8+0WVEDn0JsPjmMDjVwz3acnjzFzAKGDMb9SFw63x4gJngOQ==}
 
   keymaster-utxo-manager@0.7.0:
     resolution: {integrity: sha512-/AhOUaiwybJ33Ao+TFvgJtaiCIU08jO9lfNNyRV3dGCIlprQ6Qe91mKlBVXQFGZwW7MIBXPk6VoCnCCL1E9Ohg==}
@@ -4930,7 +4930,7 @@ snapshots:
     dependencies:
       '@noble/curves': 2.2.0
 
-  keymaster-bitfs@0.3.3(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1))):
+  keymaster-bitfs@0.3.4(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1))):
     dependencies:
       '@bsv/sdk': 2.0.5
       '@chainsafe/libp2p-noise': 17.0.0
@@ -4945,7 +4945,7 @@ snapshots:
       bitfs-protocol: 0.7.1(react-native-webrtc@124.0.8(react-native@0.87.0(@babel/core@7.29.7)(@types/react@18.3.31)(react@18.3.1)))
       bsv8-channel-protocol: 0.6.0
       cborg: 5.1.6
-      keymaster-trade-scheduler: 0.4.1
+      keymaster-trade-scheduler: 0.4.2
       keymaster-utxo-manager: 0.7.0
       libp2p: 3.5.1
       masterseed: 1.1.0
@@ -4970,7 +4970,7 @@ snapshots:
     dependencies:
       '@bsv/sdk': 2.1.7
 
-  keymaster-trade-scheduler@0.4.1: {}
+  keymaster-trade-scheduler@0.4.2: {}
 
   keymaster-utxo-manager@0.7.0: {}
 
