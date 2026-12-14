@@ -18,6 +18,7 @@ const settingsBusiness: import("@keymaster/contracts").PluginBusinessContributio
       id: "settings.appearance",
       label: appearanceLabel,
       order: 10,
+      icon: "Palette",
       entry: { path: "/settings/appearance", routeId: "settings.appearance.page" }
     }, {
       id: "settings.plugins",
