@@ -155,7 +155,7 @@ export class DevLogTransport {
   }
 
   /** Send one batch. Safe to call from pagehide; never throws. */
-  async flush(): Promise<void> {
+  async flush(keepalive = false): Promise<void> {
     if (this.disposed || this.sending) return;
     if (this.retryTimer !== undefined) return;
     const batch = this.inFlight ?? this.takeBatch();
@@ -164,7 +164,7 @@ export class DevLogTransport {
     this.sending = true;
     let result: "ok" | "retry" | "drop";
     try {
-      result = await this.send(batch);
+      result = await this.send(batch, keepalive);
     } finally {
       this.sending = false;
     }
@@ -230,7 +230,7 @@ export class DevLogTransport {
     return { batchId: createEventId(), events, bytes, attempts: 0 };
   }
 
-  private async send(batch: Batch): Promise<"ok" | "retry" | "drop"> {
+  private async send(batch: Batch, keepalive: boolean): Promise<"ok" | "retry" | "drop"> {
     const payload: LogBatch = {
       version: DEV_LOG_PROTOCOL_VERSION,
       runId: this.runtime.runId,
@@ -263,14 +263,16 @@ export class DevLogTransport {
         headers: { "content-type": "application/json" },
         body,
         credentials: "same-origin",
-        // `keepalive` is a Window unload aid; some worker implementations reject
-        // it. Workers use the normal batched request instead.
-        keepalive: typeof window !== "undefined",
+        // Chromium limits outstanding keepalive bytes. Reserve them for lifecycle flushes.
+        keepalive: keepalive && typeof window !== "undefined",
         signal: controller.signal,
       });
+      // Release the response pipe promptly, even when the page keeps running for hours.
+      await response.arrayBuffer().catch(() => undefined);
       if (response.ok) return "ok";
       this.failedRequests += 1;
       this.lastError = `collector HTTP ${response.status}`;
+      console.warn("[dev-logging] collector HTTP", response.status, batch.bytes);
       if (response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500) {
         return "retry";
       }
@@ -278,19 +280,17 @@ export class DevLogTransport {
     } catch (error) {
       this.failedRequests += 1;
       this.lastError = error instanceof Error ? error.message : String(error);
+      console.warn("[dev-logging] send failed", error instanceof Error ? error.name : "unknown", batch.bytes);
       return "retry";
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  /**
-   * Best-effort final flush for pagehide/visibilitychange. The normal batched
-   * request already uses keepalive, so an in-flight request can survive unload.
-   */
+  /** Best-effort flush when a page is hidden or unloaded. */
   flushNow(): void {
     if (this.disposed) return;
-    void this.flush();
+    void this.flush(true);
   }
 
   dispose(): void {

@@ -366,7 +366,7 @@ export interface MsFileBitfsBuyerSettings {
   maxConcurrentDownloads: number;
   /** 新费用池退款等待的区块数；开池时加到真实链高度，池内付款保持该到期高度。 */
   refundDelayBlocks: number;
-  /** 静态文件买方单次请求的块数上限（1–64）。 */
+  /** 静态文件每个新费用池规划的正文块数（1–64）。 */
   poolBlocks: number;
   /** StreamSeed 节点买方单次请求的块数上限（1–64）。 */
   streamSeedPoolBlocks: number;
@@ -390,7 +390,6 @@ export function msFileBitfsBuyerSettingsDefault(network: BsvNetwork): MsFileBitf
 /** BitFS 买方并发范围；任务数有界，避免报价洪峰同时占用资金和连接。 */
 export const MSFILE_BITFS_BUYER_LIMITS = Object.freeze({
   maxConcurrentDownloads: 16,
-  /** 单次请求的块数上限，与卖方协议上限一致。 */
   poolBlocks: 64,
   /** 下载策略器总席位上限。 */
   schedulerTotalSeats: 16,

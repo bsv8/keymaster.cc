@@ -202,8 +202,8 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
     if (value.type === "bitfs-webrtc-buyer-offer") {
       const bitfsWebRtc = this.bitfsWebRtc;
       if (!bitfsWebRtc) throw new Error("MSFile lane WebRTC runtime is not attached");
-      const downloadSignal = await this.buyer?.registerOffer(value);
-      if (!downloadSignal) throw new Error("BitFS 下载需求已停止");
+      const buyer = this.buyer;
+      if (!buyer) throw new Error("BitFS 下载需求已停止");
       return bitfsWebRtc.acceptOffer({
         sessionId: value.sessionId,
         requestMessageId: value.requestMessageId,
@@ -211,7 +211,8 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
         peerPublicKeyHex: value.publicKeyHex,
         offerSdp: value.offerSdp,
         ownerSessionEpoch: this.bitfsOwnerSessionEpoch(),
-        signal: AbortSignal.any([signal, downloadSignal]),
+        signal,
+        register: () => buyer.registerOffer(value),
       });
     }
     if (value.type === "bitfs-webrtc-signal") {

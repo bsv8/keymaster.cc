@@ -197,6 +197,7 @@ export interface BitfsWebRtcStreamRuntimeOptions {
 
 export class BitfsWebRtcStreamRuntime {
   private readonly sessions = new Map<string, SessionEntry>();
+  private readonly registering = new Map<string, Deferred<void>>();
   private readonly connectionOwners = new Map<BitfsConnection, SessionEntry>();
   private readonly retiredConnections = new WeakSet<object>();
   private readonly connectionIdOwners = new Map<string, SessionEntry>();
@@ -322,9 +323,27 @@ export class BitfsWebRtcStreamRuntime {
     peerPublicKeyHex: string;
     offerSdp: string;
     ownerSessionEpoch: string;
-    signal?: AbortSignal;
+    signal: AbortSignal;
+    register: () => Promise<AbortSignal | undefined>;
   }): Promise<{ accepted: true }> {
-    return this.acceptOfferInternal(input, "bitfs");
+    // 目的地落盘期间 ICE 可能先到。只等会话登记，等待连接就绪会反过来阻塞 ICE。
+    const { sessionId, register, ...offer } = input;
+    if (this.registering.has(sessionId) || this.sessions.has(sessionId)) throw new Error("BitFS WebRTC session id already exists");
+    const registered = deferred<void>();
+    this.registering.set(sessionId, registered);
+    const release = () => {
+      if (this.registering.get(sessionId) === registered) this.registering.delete(sessionId);
+      registered.resolve();
+    };
+    try {
+      const downloadSignal = await register();
+      if (!downloadSignal) throw new Error("BitFS 下载需求已停止");
+      return await this.acceptOfferInternal({
+        ...offer, sessionId, signal: AbortSignal.any([offer.signal, downloadSignal]),
+      }, "bitfs", release);
+    } finally {
+      release();
+    }
   }
 
   /** 接受 StreamSeed 控制 offer；ready 只代表控制 handler 已接入，不等待 BitFS 首流。 */
@@ -348,7 +367,7 @@ export class BitfsWebRtcStreamRuntime {
     offerSdp: string;
     ownerSessionEpoch: string;
     signal?: AbortSignal;
-  }, protocol: "bitfs" | "streamseed-control"): Promise<{ accepted: true }> {
+  }, protocol: "bitfs" | "streamseed-control", onRegistered?: () => void): Promise<{ accepted: true }> {
     this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
     if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
     if (typeof input.offerSdp !== "string" || input.offerSdp.length === 0 || input.offerSdp.length > 256_000) {
@@ -364,6 +383,7 @@ export class BitfsWebRtcStreamRuntime {
     try {
       if (entry.controller.signal.aborted) throw normalizeError(entry.controller.signal.reason, "The operation was aborted", "AbortError");
       this.options.interconnect.deliver(this.toEnvelope(entry, { type: "offer", sdp: input.offerSdp }));
+      onRegistered?.();
       if (protocol === "streamseed-control") {
         // Acknowledge registration so the Worker can deliver trickle ICE.
         void this.waitReady(entry, input.signal).catch(async error => {
@@ -390,6 +410,8 @@ export class BitfsWebRtcStreamRuntime {
     signal: Record<string, unknown>;
     ownerSessionEpoch: string;
   }): Promise<void> {
+    const pending = this.registering.get(input.sessionId);
+    if (pending) await pending.promise;
     const entry = this.sessions.get(input.sessionId);
     if (!entry || entry.closed) throw new Error("BitFS WebRTC session is not open");
     this.assertEntryRelation(entry, input.requestMessageId, input.webrtcSessionId, input.peerPublicKeyHex, input.ownerSessionEpoch);
@@ -437,6 +459,8 @@ export class BitfsWebRtcStreamRuntime {
     if (this.disposePromise) return await this.disposePromise;
     if (this.disposed) return;
     this.disposed = true;
+    for (const pending of this.registering.values()) pending.resolve();
+    this.registering.clear();
     try { this.unsubscribeConnection(); } catch { }
     this.abortAllPending("BitFS WebRTC runtime disposed");
     const entries = [...this.sessions.values()];

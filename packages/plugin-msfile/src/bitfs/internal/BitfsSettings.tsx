@@ -216,7 +216,7 @@ function BitfsSettingsFormView({ vm }: { vm: ReturnType<typeof useBitfsSettingsF
             />
           </div>
           <div className="msfile-settings__field">
-            <label htmlFor="msfile-buyer-poolBlocks">{t("msfile.settings.bitfsBuyer.poolBlocks", { defaultValue: "静态文件每批最多购买的块数（1–64）" })}</label>
+            <label htmlFor="msfile-buyer-poolBlocks">{t("msfile.settings.bitfsBuyer.poolBlocks", { defaultValue: "静态文件每个费用池规划的块数（1–64）" })}</label>
             <input
               id="msfile-buyer-poolBlocks"
               className="msfile-settings__control"

@@ -25,6 +25,7 @@ import { createStreamSeedControlSigner } from "./sdk.js";
 import { parseStreamSeedNodeNotification } from "./streamSeedNotification.js";
 import { bytesToHex, decodeControl, verifyControl } from "streamseed";
 import type { WorkerFundingDependencies, createWorkerFundingRuntime } from "./workerFundingRuntime.js";
+import type { BitfsEvidenceName, BitfsSessionJournal, BitfsSessionRecord } from "./sessionJournal.js";
 import { completeBuyerOpening, parse, parsePaymentState, verifyArbitratedPayment, verifyBuyerCompletedClose, transactionID } from "bitfs-protocol";
 import { peerIdFromPublicKeyBytes } from "bitcoin-libp2p/identity";
 import { newSessionID, parseMessageID, parseSessionID } from "bsv8-channel-protocol";
@@ -557,6 +558,89 @@ async function finishPurchaseTask(owner: string, seed: string, sessionId: string
 
 /** 采购开始时重验实际字节。历史付款标记只能证明曾经买过，不能证明仍在本地。 */
 /** 从持久 journal 与专款账本重建 `/msfile/storage` 的未完成购买任务列表。 */
+// Only the task list can reuse amounts. Settlement and recovery always verify independently.
+const verifiedPayments = new Map<string, {
+  revision: number;
+  names: BitfsEvidenceName[];
+  inputs: Map<BitfsEvidenceName, Uint8Array | undefined>;
+  paidSatoshis: bigint;
+  poolStateFeeSatoshis: bigint;
+}>();
+
+async function snapshotPayment(journal: BitfsSessionJournal, session: BitfsSessionRecord, closed: boolean) {
+  const key = JSON.stringify([demandMonitorScope(), deps.network(), session.sessionId]);
+  const previous = closed && verifiedPayments.get(key);
+  if (previous && previous.revision === session.revision && previous.names.length === session.evidence.length
+    && previous.names.every((name, i) => name === session.evidence[i])) {
+    let unchanged = true;
+    for (const [name, bytes] of previous.inputs) {
+      const current = await journal.getEvidence(session.sessionId, name);
+      if (current?.length !== bytes?.length || bytes?.some((byte, i) => byte !== current?.[i])) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return previous;
+  }
+  const inputs = new Map<BitfsEvidenceName, Uint8Array | undefined>();
+  const sessions: BitfsSessionJournal = closed ? {
+    ...journal,
+    async getEvidence(id, name) {
+      const bytes = await journal.getEvidence(id, name);
+      inputs.set(name, bytes?.slice());
+      return bytes;
+    },
+  } : journal;
+  let paidSatoshis = 0n;
+  let poolStateFeeSatoshis = 0n;
+  const openingRawKind2 = await sessions.getEvidence(session.sessionId, "kind2-opening-request");
+  const openingRawKind3 = await sessions.getEvidence(session.sessionId, "kind3-opening-response");
+  const fundingRaw = await sessions.getEvidence(session.sessionId, "funding-transaction");
+  if (openingRawKind2 && openingRawKind3 && fundingRaw) {
+    const completedOpening = await completeBuyerOpening({ rawKind2: openingRawKind2, rawKind3: new Uint8Array(), fundingTransactionRaw: fundingRaw }, openingRawKind3);
+    const localState = await readBitfsBuyerLocalPaymentState({
+      sessions,
+      session,
+      completedOpening: completedOpening.pool,
+      includeLegacyPaymentEvidence: true,
+    });
+    const closeRaw = await sessions.getEvidence(session.sessionId, "close-transaction");
+    const bindingRaw = await sessions.getEvidence(session.sessionId, "kind12-close-binding");
+    if (bindingRaw) {
+      const binding = parseBitfsBuyerCloseBinding(bindingRaw);
+      if (binding.paymentSequence !== localState.paymentSequence
+        || binding.sellerAmountSatoshis !== localState.sellerAmountSatoshis.toString(10)
+        || binding.authorizationIdHex !== (localState.authorizationIdHex ?? null)) {
+        throw new Error("BitFS 任务关池绑定与当前付款状态不一致");
+      }
+    }
+    if (closeRaw) {
+      await verifyBuyerCompletedClose({ pool: localState.pool, closeRaw });
+      if (bindingRaw) {
+        const binding = parseBitfsBuyerCloseBinding(bindingRaw);
+        await assertBitfsBuyerCloseBinding({
+          pool: localState.pool,
+          closeTransactionRaw: closeRaw,
+          paymentSequence: binding.paymentSequence,
+          sellerAmountSatoshis: BigInt(binding.sellerAmountSatoshis),
+        });
+      }
+      const state = await parsePaymentState(closeRaw, completedOpening.pool.opening);
+      paidSatoshis = state.sellerAmountSatoshis;
+      const distributed = state.buyerAmountSatoshis + state.sellerAmountSatoshis;
+      poolStateFeeSatoshis = state.poolOutputSatoshis > distributed ? state.poolOutputSatoshis - distributed : 0n;
+    } else if (localState.source !== "initial") {
+      paidSatoshis = localState.sellerAmountSatoshis;
+    }
+  }
+  const amounts = { paidSatoshis, poolStateFeeSatoshis };
+  if (closed && inputs.get("close-transaction") && key === JSON.stringify([demandMonitorScope(), deps.network(), session.sessionId])) {
+    if (verifiedPayments.size >= 128) verifiedPayments.delete(verifiedPayments.keys().next().value!);
+    verifiedPayments.set(key, { revision: session.revision, names: session.evidence.slice(), inputs, ...amounts });
+  }
+  return amounts;
+}
+
 async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/contracts").MsFileBitfsTaskSnapshot[]> {
   const owner = deps.session().activePublicKeyHex?.trim().toLowerCase();
   if (!owner || deps.session().vaultStatus !== "unlocked") throw new Error("Vault 已锁定，不能读取 BitFS 购买任务");
@@ -670,48 +754,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
         .reduce((sum, utxo) => sum + BigInt(utxo.valueSatoshis), 0n);
     }
 
-    let paidSatoshis = 0n;
-    let poolStateFeeSatoshis = 0n;
-    const openingRawKind2 = await sessions.getEvidence(session.sessionId, "kind2-opening-request");
-    const openingRawKind3 = await sessions.getEvidence(session.sessionId, "kind3-opening-response");
-    const fundingRaw = await sessions.getEvidence(session.sessionId, "funding-transaction");
-    if (openingRawKind2 && openingRawKind3 && fundingRaw) {
-      const completedOpening = await completeBuyerOpening({ rawKind2: openingRawKind2, rawKind3: new Uint8Array(), fundingTransactionRaw: fundingRaw }, openingRawKind3);
-      const localState = await readBitfsBuyerLocalPaymentState({
-        sessions,
-        session,
-        completedOpening: completedOpening.pool,
-        includeLegacyPaymentEvidence: true,
-      });
-      const closeRaw = await sessions.getEvidence(session.sessionId, "close-transaction");
-      const bindingRaw = await sessions.getEvidence(session.sessionId, "kind12-close-binding");
-      if (bindingRaw) {
-        const binding = parseBitfsBuyerCloseBinding(bindingRaw);
-        if (binding.paymentSequence !== localState.paymentSequence
-          || binding.sellerAmountSatoshis !== localState.sellerAmountSatoshis.toString(10)
-          || binding.authorizationIdHex !== (localState.authorizationIdHex ?? null)) {
-          throw new Error("BitFS 任务关池绑定与当前付款状态不一致");
-        }
-      }
-      if (closeRaw) {
-        await verifyBuyerCompletedClose({ pool: localState.pool, closeRaw });
-        if (bindingRaw) {
-          const binding = parseBitfsBuyerCloseBinding(bindingRaw);
-          await assertBitfsBuyerCloseBinding({
-            pool: localState.pool,
-            closeTransactionRaw: closeRaw,
-            paymentSequence: binding.paymentSequence,
-            sellerAmountSatoshis: BigInt(binding.sellerAmountSatoshis),
-          });
-        }
-        const state = await parsePaymentState(closeRaw, completedOpening.pool.opening);
-        paidSatoshis = state.sellerAmountSatoshis;
-        const distributed = state.buyerAmountSatoshis + state.sellerAmountSatoshis;
-        poolStateFeeSatoshis = state.poolOutputSatoshis > distributed ? state.poolOutputSatoshis - distributed : 0n;
-      } else if (localState.source !== "initial") {
-        paidSatoshis = localState.sellerAmountSatoshis;
-      }
-    }
+    const { paidSatoshis, poolStateFeeSatoshis } = await snapshotPayment(sessions, session, pool?.state === "closed");
 
     let fundingFeeSatoshis = 0n;
     const fundingPlan = account.transactions.find((item) => item.purpose === "opening" && item.poolId === session.sessionId);
@@ -2772,6 +2815,7 @@ function disconnectWindowTransport(leaseId: string): void {
 }
 
 function clearBuyerState(): void {
+  verifiedPayments.clear();
   stopBuyerRouting();
   msfileBitfsWebRtcSellerLinks.clear();
   msfileStreamSeedControlLinks.clear();
