@@ -78,32 +78,24 @@ export function VaultResetWalletModal({ open, vault, onClose }: VaultResetWallet
             {t("common.action.cancel", { defaultValue: "取消" })}
           </Button>
           <Button variant="danger" onClick={() => void submit()} loading={busy} loadingLabel={t("common.status.loading")} disabled={!canSubmit}>
-            {t("vault.resetWallet.submit", { defaultValue: "永久删除本地钱包数据" })}
+            {t("vault.resetWallet.submit", { defaultValue: "永久删除" })}
           </Button>
         </>
       }
     >
       <div className="vault-reset-wallet-modal__danger" role="alert">
         <p>
-          {t("vault.resetWallet.danger", {
-            defaultValue:
-              "重置将永久删除钱包密钥、联系人、消息、设置、插件数据和应用授权。MSFile 系统文件区和应用文件区都会保留。"
-          })}
+          <strong className="vault-reset-wallet-modal__danger-key">{t("vault.resetWallet.dangerKey", { defaultValue: "警告：不可撤销！" })}</strong> {t("vault.resetWallet.danger", { defaultValue: "本地钱包将被永久删除；无 KeyHold 备份，密钥永久丢失，无法恢复。" })}
         </p>
         <p>
           {t("vault.resetWallet.scope", {
             defaultValue:
-              "这不会撤销链上交易或服务端已经接受的操作；那类结果按对应业务的恢复规则处理。旧的备份文件（KeyHold 导出）不会自动失效。"
-          })}
-        </p>
-        <p>
-          {t("vault.resetWallet.replace", {
-            defaultValue: "之后可以重新创建一把新 Key，或导入已有私钥；新钱包仍可管理保留的文件。"
+              "不影响链上交易与已导出的 KeyHold 备份；MSFile 文件保留，之后可新建或导入钱包。"
           })}
         </p>
       </div>
       <TextInput
-        label={t("vault.resetWallet.confirmPrompt", { defaultValue: "输入当前钱包名称以确认：" })}
+        label={t("vault.resetWallet.confirmPrompt", { defaultValue: "输入“{{name}}”以确认：", name: label })}
         value={confirmation}
         onChange={(e) => setConfirmation(e.currentTarget.value)}
         required

@@ -9,8 +9,8 @@
 //     不得将合并后的生效对象整体回写。
 //
 // 来源：
-//   工程仓 `ops/keymaster-settings/keymaster-settings.json` 为唯一维护源，
-//   通过 `ops/keymaster-settings/sync.mjs` 同步到本文件同目录副本与 CLI 副本。
+//   同目录的 `keymaster-settings.json` 为唯一维护源，
+//   通过 `ops/keymaster-settings/sync.mjs` 同步到 CLI 副本。
 //   顶层按 `main` / `test` 完整分开保存，即使当前值相同也各存一份，
 //   便于将来网络缺省值分化时无需重构源结构。
 //   例外：`display`（外观、语言）是浏览器/标签页作用域，与钱包网络无关，
@@ -128,6 +128,8 @@ export function assertValidSettingsDefaults(input: unknown = defaults): void {
   const appearance = requireRecord(display.appearance, "display.appearance");
   requireString(appearance.mode, "display.appearance.mode");
   requireString(appearance.accent, "display.appearance.accent");
+  const advanced = requireRecord(display.advanced, "display.advanced");
+  if (typeof advanced.visible !== "boolean") throw new Error("display.advanced.visible 必须为布尔值");
   const language = requireRecord(display.language, "display.language");
   requireString(language.mode, "display.language.mode");
   requireString(language.language, "display.language.language");
@@ -223,6 +225,11 @@ export function getConnectDefaults(network: SettingsNetwork): { applicationOpenM
 /** 外观缺省与钱包网络无关；禁止传递网络。 */
 export function getAppearanceDefaults(): { mode: string; accent: string } {
   return copy(defaults.display.appearance);
+}
+
+/** 高级设置可见性缺省与钱包网络无关；禁止传递网络。 */
+export function getAdvancedDefaults(): { visible: boolean } {
+  return copy(defaults.display.advanced);
 }
 
 /** 语言缺省与钱包网络无关；禁止传递网络。 */

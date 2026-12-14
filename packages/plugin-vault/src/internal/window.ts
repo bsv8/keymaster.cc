@@ -1,4 +1,4 @@
-import { VAULT_ENTRY_CAPABILITY } from "@keymaster/contracts";
+import { PAGE_ADVANCED_SETTINGS, VAULT_ENTRY_CAPABILITY } from "@keymaster/contracts";
 import { observeOptionalCapability } from "@keymaster/runtime";
 import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
@@ -256,10 +256,10 @@ const vaultResources: I18nPluginResources = {
 
       "vault.route.unlock": "Unlock wallet",
       "vault.route.create": "New wallet",
-      "vault.route.currentKey": "Wallet key",
+      "vault.route.currentKey": "General",
       "vault.route.autoLock": "Auto lock",
       "vault.crumb.settings": "Settings",
-      "vault.crumb.currentKey": "Wallet key",
+      "vault.crumb.currentKey": "General",
       "vault.crumb.autoLock": "Auto lock",
       "vault.command.lock": "Lock wallet",
       "vault.unlock.title": "Unlock wallet",
@@ -275,7 +275,7 @@ const vaultResources: I18nPluginResources = {
       "vault.create.err.mismatch": "Passwords do not match",
       "vault.create.err.failed": "Create failed",
       "vault.unlock.err.failed": "Unlock failed",
-      "vault.currentKey.title": "Wallet key",
+      "vault.currentKey.title": "General",
       "vault.currentKey.description": "This browser keeps exactly one wallet key. Replacing it requires resetting the wallet, which deletes all local wallet data.",
       "vault.currentKey.locked.hint": "The wallet is locked. Unlock it to manage the key.",
       "vault.currentKey.identity.label": "Current key",
@@ -290,6 +290,10 @@ const vaultResources: I18nPluginResources = {
       "vault.settings.restore.confirm": "Reset wallet, appearance and language settings? Custom services and AI provider credentials will be cleared. Wallet keys, transactions, files and conversations will be kept.",
       "vault.settings.restore.done": "Settings reset",
       "vault.settings.action.rename": "Rename",
+      "vault.settings.advanced.title": "Advanced settings",
+      "vault.settings.advanced.description": "Show storage and plugin settings in the sidebar.",
+      "vault.settings.advanced.toggle": "Show advanced settings",
+      "vault.settings.advanced.err.failed": "Failed to save advanced settings",
       "vault.settings.action.changePassword": "Change password",
       "vault.settings.action.resetWallet": "Reset wallet",
       "vault.settings.rename.title": "Rename key",
@@ -313,11 +317,11 @@ const vaultResources: I18nPluginResources = {
       "vault.changePassword.err.mismatch": "The new passwords do not match",
       "vault.changePassword.err.failed": "Change password failed",
       "vault.resetWallet.title": "Reset wallet",
-      "vault.resetWallet.submit": "Permanently delete local wallet data",
-      "vault.resetWallet.danger": "Reset permanently deletes wallet keys, contacts, messages, settings, plugin data and app authorizations. MSFile keeps system and app files.",
-      "vault.resetWallet.scope": "It does not undo on-chain transactions or operations a server has already accepted; those follow their own recovery rules. Existing KeyHold export files stay valid on their own.",
-      "vault.resetWallet.replace": "Afterwards you can create a new key or import an existing private key. The new wallet can manage the retained files.",
-      "vault.resetWallet.confirmPrompt": "Type the current wallet name to confirm:",
+      "vault.resetWallet.submit": "Permanently delete",
+      "vault.resetWallet.dangerKey": "Warning: cannot be undone!",
+      "vault.resetWallet.danger": "Local wallet data will be permanently deleted. Without a KeyHold backup, the key is lost forever.",
+      "vault.resetWallet.scope": "On-chain transactions and exported KeyHold backups are unaffected. MSFile files are kept; you can create or import a wallet afterwards.",
+      "vault.resetWallet.confirmPrompt": "Type “{{name}}” to confirm:",
       "vault.resetWallet.err.failed": "Reset failed",
       "vault.autolock.page.title": "Auto lock",
       "vault.autolock.page.description": "Lock the wallet automatically after inactivity. Changes take effect immediately.",
@@ -537,10 +541,10 @@ const vaultResources: I18nPluginResources = {
 
       "vault.route.unlock": "解锁钱包",
       "vault.route.create": "创建钱包",
-      "vault.route.currentKey": "钱包 Key",
+      "vault.route.currentKey": "通用",
       "vault.route.autoLock": "自动锁屏",
       "vault.crumb.settings": "设置",
-      "vault.crumb.currentKey": "钱包 Key",
+      "vault.crumb.currentKey": "通用",
       "vault.crumb.autoLock": "自动锁屏",
       "vault.command.lock": "锁定钱包",
       "vault.unlock.title": "解锁钱包",
@@ -556,7 +560,7 @@ const vaultResources: I18nPluginResources = {
       "vault.create.err.mismatch": "两次密码不一致",
       "vault.create.err.failed": "创建失败",
       "vault.unlock.err.failed": "解锁失败",
-      "vault.currentKey.title": "钱包 Key",
+      "vault.currentKey.title": "通用",
       "vault.currentKey.description": "本浏览器只保存一把钱包 Key。更换身份需要先重置钱包，那会删除全部本地钱包数据。",
       "vault.currentKey.locked.hint": "钱包当前处于锁定状态，解锁后可管理 Key。",
       "vault.currentKey.identity.label": "当前 Key",
@@ -571,6 +575,10 @@ const vaultResources: I18nPluginResources = {
       "vault.settings.restore.confirm": "确认恢复钱包、外观和语言的初始设置？自定义服务和 AI 供应商凭据将清除。钱包密钥、交易、文件和会话保留。",
       "vault.settings.restore.done": "已恢复全部初始设置",
       "vault.settings.action.rename": "重命名",
+      "vault.settings.advanced.title": "高级设置",
+      "vault.settings.advanced.description": "在侧栏显示存储与插件设置。",
+      "vault.settings.advanced.toggle": "显示高级设置",
+      "vault.settings.advanced.err.failed": "高级设置保存失败",
       "vault.settings.action.changePassword": "修改密码",
       "vault.settings.action.resetWallet": "重置钱包",
       "vault.settings.rename.title": "重命名 Key",
@@ -594,11 +602,11 @@ const vaultResources: I18nPluginResources = {
       "vault.changePassword.err.mismatch": "两次新密码不一致",
       "vault.changePassword.err.failed": "修改密码失败",
       "vault.resetWallet.title": "重置钱包",
-      "vault.resetWallet.submit": "永久删除本地钱包数据",
-      "vault.resetWallet.danger": "重置将永久删除钱包密钥、联系人、消息、设置、插件数据和应用授权。MSFile 系统文件区和应用文件区都会保留。",
-      "vault.resetWallet.scope": "这不会撤销链上交易或服务端已经接受的操作；那类结果按对应业务的恢复规则处理。已有的 KeyHold 导出文件不会因此失效。",
-      "vault.resetWallet.replace": "之后可以重新创建一把新 Key，或导入已有私钥；新钱包仍可管理保留的文件。",
-      "vault.resetWallet.confirmPrompt": "输入当前钱包名称以确认：",
+      "vault.resetWallet.submit": "永久删除",
+      "vault.resetWallet.dangerKey": "警告：不可撤销！",
+      "vault.resetWallet.danger": "本地钱包将被永久删除；无 KeyHold 备份，密钥永久丢失，无法恢复。",
+      "vault.resetWallet.scope": "不影响链上交易与已导出的 KeyHold 备份；MSFile 文件保留，之后可新建或导入钱包。",
+      "vault.resetWallet.confirmPrompt": "输入“{{name}}”以确认：",
       "vault.resetWallet.err.failed": "重置失败",
       "vault.autolock.page.title": "自动锁屏",
       "vault.autolock.page.description": "无操作一段时间后自动锁屏，修改立即生效。",
@@ -736,23 +744,30 @@ const vaultPluginDefinition = {
       pages.register({ ...views.vaultScreenGuard, label: "Screen", render: location => createElement(ScreenMask, { children: location.children }) });
       const Unlock = bindVaultUi(ctx, VaultUnlockPage, service, importers);
       const Create = bindVaultUi(ctx, VaultCreatePage, service, importers);
-      const CurrentKey = bindVaultUi(ctx, () => createElement(CurrentKeySettingsPage, { resetSettings: ctx.extension.resetWalletSettings }), service, importers);
+      const CurrentKey = bindVaultUi(ctx, () => createElement(CurrentKeySettingsPage, {
+        resetSettings: ctx.extension.resetWalletSettings,
+        advancedSettings: {
+          subscribe: listener => ctx.capability(PAGE_ADVANCED_SETTINGS).subscribe(listener),
+          visible: () => ctx.capability(PAGE_ADVANCED_SETTINGS).visible(),
+          setVisible: (visible: boolean) => ctx.capability(PAGE_ADVANCED_SETTINGS).setVisible(visible),
+        },
+      }), service, importers);
       const AutoLock = bindVaultUi(ctx, AutoLockSettingsPage, service, importers);
       for (const [view, label, Component] of [
         [views.vaultUnlock, { key: "vault.route.unlock", fallback: "Unlock wallet" }, Unlock],
         [views.vaultCreate, { key: "vault.route.create", fallback: "New wallet" }, Create],
-        [views.vaultCurrentKey, { key: "vault.route.currentKey", fallback: "Wallet key" }, CurrentKey],
+        [views.vaultGeneral, { key: "vault.route.currentKey", fallback: "General" }, CurrentKey],
         [views.vaultAutoLock, { key: "vault.route.autoLock", fallback: "Auto lock" }, AutoLock],
       ] as const) pages.register({ ...view, label, render: () => createElement(Component) });
 
       const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
       business.registerFeature("vault", "settings", {
-        id: "settings.current-key",
-        label: { key: "vault.route.currentKey", fallback: "Wallet key" },
+        id: "settings.general",
+        label: { key: "vault.route.currentKey", fallback: "General" },
         description: { key: "vault.currentKey.description", fallback: "Manage the single wallet key kept in this browser." },
-        order: 12,
+        order: 5,
         icon: "ShieldCheck",
-        entry: { path: "/settings/current-key", routeId: "vault.current-key" }
+        entry: { path: "/settings/general", routeId: "vault.general" }
       });
       business.registerFeature("vault", "settings", {
         id: "settings.auto-lock",
@@ -766,12 +781,12 @@ const vaultPluginDefinition = {
       // 面包屑第一段固定为不可点击的「设置」分类节点。
       const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
       breadcrumbs.register({
-        id: "breadcrumb.vault.current-key",
+        id: "breadcrumb.vault.general",
         order: 0,
-        match: (path) => path === "/settings/current-key",
+        match: (path) => path === "/settings/general",
         resolve: () => [
           { label: { key: "vault.crumb.settings", fallback: "Settings" } },
-          { label: { key: "vault.crumb.currentKey", fallback: "Wallet key" } }
+          { label: { key: "vault.crumb.currentKey", fallback: "General" } }
         ]
       });
       breadcrumbs.register({

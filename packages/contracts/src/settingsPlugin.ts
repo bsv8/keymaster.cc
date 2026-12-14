@@ -42,6 +42,7 @@ export type SettingsValueMap = GroupKeys<"msfile.priceLimits"> & GroupKeys<"msfi
   "satSubscription.configuration": Record<string, unknown>;
   "display.appearance.mode": string;
   "display.appearance.accent": string;
+  "display.advanced.visible": boolean;
 };
 export type SettingsKey = keyof SettingsValueMap;
 
@@ -66,6 +67,7 @@ function catalog(network: BsvNetwork): SettingsValueMap {
     "connect.applicationOpenMode": d.connect.applicationOpenMode,
     "connect.domainServices": [], "market.customMarkets": [], "satSubscription.configuration": {},
     "display.appearance.mode": appearance.mode, "display.appearance.accent": appearance.accent,
+    "display.advanced.visible": getDisplayDefaults().advanced.visible,
   } as SettingsValueMap;
 }
 const catalogs = new Map<BsvNetwork, SettingsValueMap>();
@@ -252,8 +254,25 @@ export type Appearance = {
 export interface DisplaySettings {
   read(): Promise<Appearance>;
   patch(changes: Appearance): Promise<void>;
+  /** 高级设置入口是否显示；返回当前生效值。 */
+  readAdvanced(): Promise<boolean>;
+  patchAdvanced(visible: boolean): Promise<void>;
 }
 export const DISPLAY_SETTINGS = defineApi<DisplaySettings>({
   id: "settings.display", version: "1",
-  methods: { read: { allow: ["page"] }, patch: { allow: ["page"] } },
+  methods: {
+    read: { allow: ["page"] }, patch: { allow: ["page"] },
+    readAdvanced: { allow: ["page"] }, patchAdvanced: { allow: ["page"] },
+  },
+});
+
+/** Page 持有高级设置可见状态（经显示设置落盘）；Vault 通用页经此读写，侧栏立即响应。 */
+export interface PageAdvancedSettings {
+  visible(): boolean;
+  subscribe(listener: () => void): () => void;
+  setVisible(visible: boolean): Promise<void>;
+}
+export const PAGE_ADVANCED_SETTINGS = defineApi<PageAdvancedSettings>({
+  id: "page.advanced-settings", version: "1",
+  methods: { subscribe: { allow: ["vault"] }, visible: { allow: ["vault"] }, setVisible: { allow: ["vault"] } },
 });

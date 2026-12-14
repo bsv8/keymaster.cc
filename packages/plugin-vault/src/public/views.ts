@@ -6,6 +6,6 @@ export const views = {
   vaultScreenGuard: definePageView("vault.screen-guard", { kind: "frame", slot: "screen-guard" }),
   vaultUnlock: definePageView("vault.unlock", { kind: "page", path: "/vault/unlock" }),
   vaultCreate: definePageView("vault.create", { kind: "page", path: "/vault/create" }),
-  vaultCurrentKey: definePageView("vault.current-key", { kind: "page", path: "/settings/current-key" }),
+  vaultGeneral: definePageView("vault.general", { kind: "page", path: "/settings/general" }),
   vaultAutoLock: definePageView("vault.auto-lock", { kind: "page", path: "/settings/auto-lock" }),
 } as const;

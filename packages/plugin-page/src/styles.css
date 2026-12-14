@@ -196,7 +196,7 @@
 .muted { color: var(--text-dim); }
 
 /* ---------- System settings hook groups ----------
- * 与 /settings/current-key 对齐：容器 gap 20 / max-width 1080，
+ * 与 /settings/general 对齐：容器 gap 20 / max-width 1080，
  * 每个分组框为 surface 底 + 边框 + 圆角 + 20px 内边距。 */
 .system-settings-page__groups { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
 .system-settings-page__group {
@@ -216,7 +216,7 @@
 .system-settings-page__description { margin: -6px 0 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
 
 /* ---------- System status modules ----------
- * 与 /settings/current-key 对齐：容器 gap 20 / max-width 1080。 */
+ * 与 /settings/general 对齐：容器 gap 20 / max-width 1080。 */
 .system-status-page { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
 .system-status-page__modules { display: flex; flex-direction: column; gap: 20px; }
 .system-status-page__module { background: var(--surface); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); padding: 20px; }
@@ -224,7 +224,7 @@
 .system-status-page__module-header h2 { margin: 0; font-size: 16px; }
 .system-status-page__module-header p, .system-status-page__empty { margin: 6px 0 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
 /* ---------- BSV Chain settings ----------
- * 与 /settings/current-key 对齐：容器 + 按 P2PKH / WOC 语义分组的多个框。 */
+ * 与 /settings/general 对齐：容器 + 按 P2PKH / WOC 语义分组的多个框。 */
 .bsv-chain-page { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
 .bsv-chain-page__sections { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .bsv-chain-page__section { display: flex; flex-direction: column; gap: 16px; min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); padding: 20px; }
@@ -278,7 +278,7 @@
 
 /* ---------- Language settings page ----------
  * 硬切换 003：/settings/language 的独立详情页布局。
- * 与 /settings/current-key 对齐：容器 gap 20 / max-width 1080，
+ * 与 /settings/general 对齐：容器 gap 20 / max-width 1080，
  * 语言选项独立成一个分组框。
  */
 .settings-language-page {
@@ -353,7 +353,7 @@
 
 .plugin-manager { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
 
-/* 与 /settings/current-key 对齐：诊断区与依赖图按语义分成独立分组框。 */
+/* 与 /settings/general 对齐：诊断区与依赖图按语义分成独立分组框。 */
 .plugin-manager__group {
   display: flex;
   flex-direction: column;

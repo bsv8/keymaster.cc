@@ -12,6 +12,7 @@ const definition = {
     const command = () => ctx.privateCapability(SETTINGS_PRIVATE_COMMAND);
     const mode = "display.appearance.mode";
     const accent = "display.appearance.accent";
+    const advanced = "display.advanced.visible";
     ctx.provide(DISPLAY_SETTINGS, {
       async read() {
         const { snapshot } = await command().call({ type: "snapshot" }, { signal: ctx.scope.signal });
@@ -32,6 +33,15 @@ const definition = {
         }
         if (!Object.keys(fields).length) throw new Error("Invalid display settings");
         await command().call({ type: "patch", changes: fields }, { signal: ctx.scope.signal });
+      },
+      async readAdvanced() {
+        const { value } = await command().call({ type: "get", key: advanced }, { signal: ctx.scope.signal });
+        if (typeof value !== "boolean") throw new Error("Invalid advanced settings visibility");
+        return value;
+      },
+      async patchAdvanced(visible: boolean) {
+        if (typeof visible !== "boolean") throw new Error("Invalid advanced settings visibility");
+        await command().call({ type: "patch", changes: { [advanced]: visible } }, { signal: ctx.scope.signal });
       },
     });
     ctx.extension.registerSettingsReset?.(async () => {

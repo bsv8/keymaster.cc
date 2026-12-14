@@ -7,7 +7,7 @@
 //   - 首屏在 React 挂载前就同步应用一次，避免 FOUC（白屏闪一下再变深色）。
 
 import { traceDev } from "@keymaster/contracts";
-import { getAppearanceDefaults } from "@keymaster/contracts";
+import { getAdvancedDefaults, getAppearanceDefaults } from "@keymaster/contracts";
 import { ACCENT_IDS, THEME_MODES, type Appearance, type DisplaySettings } from "@keymaster/contracts";
 
 export { ACCENT_IDS, THEME_MODES };
@@ -47,18 +47,21 @@ interface Store {
   mode: ThemeMode;
   theme: ThemeName;
   accent: AccentId;
+  advancedVisible: boolean;
 }
 
 const store: Store = {
   mode: getAppearanceDefaults().mode as Store["mode"],
   theme: "light",
   accent: getAppearanceDefaults().accent as Store["accent"],
+  advancedVisible: getAdvancedDefaults().visible,
 };
 
 let settings: DisplaySettings | undefined;
 let revision = 0;
 let modeRevision = 0;
 let accentRevision = 0;
+let advancedRevision = 0;
 let initialized = false;
 
 const listeners = new Set<() => void>();
@@ -116,6 +119,35 @@ export function bindAppearance(next: DisplaySettings | undefined): void {
     applyTheme(store.theme);
     emit();
   }).catch(error => traceDev("keymaster.page.appearance", "read-failed", () => ({ error })));
+  if (typeof next.readAdvanced === "function") {
+    void next.readAdvanced().then(saved => {
+      if (binding !== revision) return;
+      if (advancedRevision < binding) {
+        store.advancedVisible = saved;
+        emit();
+      }
+    }).catch(error => traceDev("keymaster.page.appearance", "advanced-read-failed", () => ({ error })));
+  }
+}
+
+export function getAdvancedVisible(): boolean {
+  return store.advancedVisible;
+}
+
+export async function setAdvancedVisible(visible: boolean): Promise<void> {
+  if (store.advancedVisible === visible) return;
+  if (!settings) throw new Error("Display settings unavailable");
+  const binding = revision;
+  try {
+    await settings.patchAdvanced(visible);
+  } catch (error) {
+    traceDev("keymaster.page.appearance", "advanced-save-failed", () => ({ error }));
+    throw error;
+  }
+  if (binding !== revision) return;
+  advancedRevision = binding;
+  store.advancedVisible = visible;
+  emit();
 }
 
 export function getMode(): ThemeMode {
@@ -159,6 +191,7 @@ export function resetAppearance(): void {
   const defaults = getAppearanceDefaults();
   store.mode = defaults.mode as typeof store.mode;
   store.accent = defaults.accent as typeof store.accent;
+  store.advancedVisible = getAdvancedDefaults().visible;
   store.theme = computeTheme(store.mode);
   applyTheme(store.theme);
   emit();

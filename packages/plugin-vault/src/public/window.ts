@@ -1,4 +1,4 @@
-import { VAULT_ENTRY_CAPABILITY } from "@keymaster/contracts";
+import { PAGE_ADVANCED_SETTINGS, VAULT_ENTRY_CAPABILITY } from "@keymaster/contracts";
 import { resourcePorts } from "./resources.js";
 import { views } from "./views.js";
 import {
@@ -15,7 +15,7 @@ import {
   VAULT_SERVICE_CAPABILITY as VAULT_CAPABILITY,
   VAULT_WALLET_STATE_CAPABILITY,
 } from "@keymaster/contracts";
-import { definePluginContract } from "webloom-framework";
+import { apiDependency, definePluginContract } from "webloom-framework";
 
 export default definePluginContract({
   id: "vault",
@@ -46,5 +46,6 @@ export default definePluginContract({
     { capability: I18N_SERVICE_CAPABILITY, sourceRuntime: "window-main", reason: "Vault UI 文案" },
     { capability: BUSINESS_REGISTRY_CAPABILITY, optional: true, sourceRuntime: "window-main", reason: "vault settings navigation" },
     { capability: BREADCRUMB_REGISTRY_CAPABILITY, optional: true, sourceRuntime: "window-main", reason: "vault breadcrumbs" },
+    { ...apiDependency(PAGE_ADVANCED_SETTINGS, "subscribe", "visible", "setVisible"), optional: true, sourceRuntime: "window-main", reason: "通用页高级设置开关" },
   ],
 });

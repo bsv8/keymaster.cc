@@ -13,7 +13,7 @@
   flex-direction: column;
   gap: 16px;
 }
-/* 设置页容器与 /settings/current-key 对齐：gap 20 / max-width 1080，仅限设置页，避免影响市场列表等非设置页。 */
+/* 设置页容器与 /settings/general 对齐：gap 20 / max-width 1080，仅限设置页，避免影响市场列表等非设置页。 */
 .apps-page.domain-services-page,
 .apps-page.apps-market[data-testid="market-settings-page"] {
   gap: 20px;
@@ -218,10 +218,10 @@
 }
 
 /* 市场与 App 详情使用内容卡片，操作保持紧凑。
- * /settings/market 与 /settings/current-key 对齐：仅限 data-testid="market-settings-page"，
+ * /settings/market 与 /settings/general 对齐：仅限 data-testid="market-settings-page"，
  * 同步 / 新增 / 手工按语义分成独立分组框，不影响市场列表等非设置页。 */
 .apps-market[data-testid="market-settings-page"] { max-width: 1080px; margin: 0 auto; }
-/* ---------- 应用显示设置：与 /settings/current-key 对齐的分组框 ---------- */
+/* ---------- 应用显示设置：与 /settings/general 对齐的分组框 ---------- */
 .application-display-settings { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1080px; }
 .application-display-settings__groups { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .application-display-settings__group {
@@ -236,7 +236,7 @@
 }
 .application-display-settings__group > h2 { margin: 0; font-size: 16px; }
 .application-display-settings__group > p { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
-/* ---------- 域名服务设置：与 /settings/current-key 对齐的分组框 ---------- */
+/* ---------- 域名服务设置：与 /settings/general 对齐的分组框 ---------- */
 .domain-services-page { max-width: 1080px; }
 .domain-services-page__group {
   display: flex;

@@ -60,7 +60,7 @@ const storageResources: I18nPluginResources = {
       "storage.activity.readIdle": "Storage reads idle", "storage.activity.writeIdle": "Storage writes idle",
       "storage.browse.business.label": "Local storage",
       "storage.browse.crumb.browse": "Local storage",
-      "storage.browse.crumb.settings": "Settings",
+      "storage.browse.crumb.settings": "Advanced settings",
       "storage.browse.title": "Local storage",
       "storage.browse.description": "Read-only view of the files this wallet stores in this browser.",
       "storage.browse.refresh": "Refresh",
@@ -147,7 +147,7 @@ const storageResources: I18nPluginResources = {
       "storage.activity.readIdle": "存储读取空闲", "storage.activity.writeIdle": "存储写入空闲",
       "storage.browse.business.label": "本地存储",
       "storage.browse.crumb.browse": "本地存储",
-      "storage.browse.crumb.settings": "设置",
+      "storage.browse.crumb.settings": "高级设置",
       "storage.browse.title": "本地存储",
       "storage.browse.description": "只读查看本钱包保存在当前浏览器中的文件。",
       "storage.browse.refresh": "刷新",
@@ -270,9 +270,9 @@ const storagePlatformPluginDefinition = {
       pages.view.register({ ...views.storagePersistence, order: 0,
         label: { key: "storage.status.title", fallback: "Local storage" }, render: () => privateContents(IndexedDbPersistenceBar),
       });
-      // 「设置」域由 Page 拥有，各产品把自己的设置页注册成它的 feature；存储浏览器
-      // 同样如此。此前本插件自建 domain，侧边栏因此多出一个与「设置」并列的一级
-      // 分组，而面包屑、本页注释与 docs/存储.md 说的都是「设置 → 存储」。
+      // 「高级设置」域由 Page 拥有，各产品把自己的高级设置页注册成它的 feature；存储浏览器
+      // 同样如此（开关未开时侧栏不显示）。此前本插件自建 domain，侧边栏因此多出一个
+      // 与「设置」并列的一级分组，而面包屑、本页注释与 docs/存储.md 说的都是「高级设置 → 存储」。
       //
       // 这里只改导航归属，不改权限：全钱包浏览能力仍只在本包的私有跨单元契约里
       // 声明，普通插件与 Connect App 照样拿不到。
@@ -280,7 +280,7 @@ const storagePlatformPluginDefinition = {
       // 注意 `entry.routeId` 指向上方注册的 page id（storage.browse），与这里的
       // feature id 是两套身份；feature id 用 settings.* 前缀与其它设置项保持一致。
       const business = ctx.capability(BUSINESS_REGISTRY_CAPABILITY);
-      business.registerFeature(ctx.pluginId, "settings", {
+      business.registerFeature(ctx.pluginId, "advanced", {
         id: "settings.storagebrowse",
         label: { key: "storage.browse.business.label", fallback: "Local storage" },
         order: 60,
@@ -288,7 +288,7 @@ const storagePlatformPluginDefinition = {
         entry: {
           path: "/settings/storage",
           routeId: "storage.browse",
-          visibleWhen: ({ unlocked }) => unlocked,
+          visibleWhen: ({ unlocked, advanced }) => unlocked && advanced,
         },
       });
       const breadcrumbs = ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY);
@@ -297,9 +297,9 @@ const storagePlatformPluginDefinition = {
         order: 6,
         match: (path) => path === "/settings/storage",
         resolve: () => [
-          // 第一段与 /settings/plugins 保持一致：不可点击的“设置”分类节点，
+          // 第一段与 /settings/plugins 保持一致：不可点击的“高级设置”分类节点，
           // 因此不产生一个指向已不存在的 /settings 聚合页的链接。
-          { label: { key: "storage.browse.crumb.settings", fallback: "Settings" } },
+          { label: { key: "storage.browse.crumb.settings", fallback: "Advanced settings" } },
           { label: { key: "storage.browse.crumb.browse", fallback: "Storage" } },
         ],
       });

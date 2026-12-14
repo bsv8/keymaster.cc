@@ -4,7 +4,7 @@ import type { I18nText } from "./i18n.js";
 export interface FeatureEntry {
   path: string;
   routeId: string;
-  visibleWhen?: (ctx: { unlocked: boolean }) => boolean;
+  visibleWhen?: (ctx: { unlocked: boolean; advanced: boolean }) => boolean;
   activeWhen?: (path: string) => boolean;
 }
 export interface BusinessFeature {

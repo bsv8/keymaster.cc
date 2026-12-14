@@ -16,6 +16,7 @@ export const settingsResources: I18nPluginResources = {
       "settings.appearance.accent.purple": "Grape purple",
       "settings.route.plugins": "Plugins",
       "settings.business.domain": "Settings",
+      "settings.advanced.domain": "Advanced settings",
       "settings.business.plugins": "Plugin settings",
       "settings.systemStatus.title": "Broadcast gateway",
       "settings.systemStatus.description": "Manage broadcast gateway suppliers and service status.",
@@ -100,6 +101,7 @@ export const settingsResources: I18nPluginResources = {
     "zh-CN": {
       "settings.route.plugins": "插件",
       "settings.business.domain": "设置",
+      "settings.advanced.domain": "高级设置",
       "settings.business.plugins": "插件设置",
       "settings.systemStatus.title": "广播网关",
       "settings.systemStatus.description": "管理广播网关供应商与服务状态。",

@@ -322,6 +322,66 @@
 .current-key-page .vault-key-actions h2 { margin: 0 0 14px; font-size: 16px; }
 .current-key-page .vault-key-actions__row { display: flex; flex-wrap: wrap; gap: 8px; }
 
+.vault-advanced-settings__description { margin: 0 0 14px; color: var(--text-dim); font-size: 13px; line-height: 1.6; }
+
+.vault-advanced-settings__switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.vault-advanced-settings__switch input[type="checkbox"] {
+  position: absolute;
+  width: 51px;
+  height: 31px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.vault-advanced-settings__switch-track {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 51px;
+  height: 31px;
+  padding: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+  transition: background-color .2s ease;
+}
+
+.vault-advanced-settings__switch-thumb {
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%), 0 0 1px rgb(0 0 0 / 15%);
+  transition: transform .2s ease;
+}
+
+.vault-advanced-settings__switch input[type="checkbox"]:checked + .vault-advanced-settings__switch-track { background: var(--primary); }
+
+.vault-advanced-settings__switch input[type="checkbox"]:checked + .vault-advanced-settings__switch-track .vault-advanced-settings__switch-thumb { transform: translateX(20px); }
+
+.vault-advanced-settings__switch input[type="checkbox"]:focus-visible + .vault-advanced-settings__switch-track {
+  outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.vault-advanced-settings__switch input[type="checkbox"]:disabled { cursor: not-allowed; }
+
+.vault-advanced-settings__switch:has(input[type="checkbox"]:disabled) { cursor: not-allowed; opacity: .55; }
+
+@media (prefers-reduced-motion: reduce) {
+  .vault-advanced-settings__switch-track,
+  .vault-advanced-settings__switch-thumb { transition: none; }
+}
+
 .signature-history {
   min-width: 0;
   overflow: hidden;
@@ -427,6 +487,51 @@
   font-size: 15px;
 }
 
+.current-key-export-card__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.current-key-export-card__name strong { min-width: 0; }
+
+.current-key-export-card__rename {
+  position: relative;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.current-key-export-card__rename.ui-button { padding: 3px 6px; }
+
+.current-key-export-card__rename::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s ease, visibility 0.12s ease;
+  z-index: 20;
+}
+
+.current-key-export-card__rename:hover::after,
+.current-key-export-card__rename:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+
 .current-key-export-card__identity code {
   color: var(--text-dim);
   font-size: 12px;
@@ -475,6 +580,8 @@
   color: var(--danger);
   font-size: 12px;
 }
+
+.vault-reset-wallet-modal__danger-key { color: var(--danger); }
 
 @media (max-width: 640px) {
   .current-key-export-card {

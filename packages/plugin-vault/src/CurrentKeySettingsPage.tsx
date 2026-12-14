@@ -11,10 +11,12 @@ import { useInternalVault } from "./VaultInternalContext.js";
 // 替换身份的唯一路径是"重置钱包后重新创建或导入"，而重置会删掉全部本地
 // 钱包数据，所以必须由一个明确的破坏性确认框把关，不能混在普通操作里。
 
-import { useEffect, useState } from "react";
+import type { PageAdvancedSettings } from "@keymaster/contracts";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button, Modal, PageHeader, TextInput } from "@keymaster/ui";
 import { usePluginI18n } from "@keymaster/runtime";
 import { usePluginCapability } from "webloom-framework/react";
+import { Pencil } from "lucide-react";
 import {
   VAULT_SERVICE_CAPABILITY,
   formatShortPublicKey,
@@ -24,7 +26,7 @@ import { VaultChangePasswordModal } from "./VaultChangePasswordModal.js";
 import { VaultKeyHoldExportModal } from "./VaultKeyHoldExportModal.js";
 import { VaultResetWalletModal } from "./VaultResetWalletModal.js";
 
-export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () => Promise<void> }) {
+export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { resetSettings?: () => Promise<void>; advancedSettings: PageAdvancedSettings }) {
   const [restoring, setRestoring] = useState(false);
   const [restored, setRestored] = useState(false);
   const vault = useInternalVault();
@@ -37,7 +39,21 @@ export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () =
   const [exporting, setExporting] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const advancedVisible = useSyncExternalStore(advancedSettings.subscribe, advancedSettings.visible);
+  const [savingAdvanced, setSavingAdvanced] = useState(false);
+  const [advancedError, setAdvancedError] = useState<string | null>(null);
 
+  async function toggleAdvanced(visible: boolean) {
+    setSavingAdvanced(true);
+    setAdvancedError(null);
+    try {
+      await advancedSettings.setVisible(visible);
+    } catch {
+      setAdvancedError(t("vault.settings.advanced.err.failed", { defaultValue: "高级设置保存失败" }));
+    } finally {
+      setSavingAdvanced(false);
+    }
+  }
 
   useEffect(() => vault.subscribeWalletState(setSnapshot), [vault]);
 
@@ -79,7 +95,7 @@ export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () =
     return (
       <div className="vault-page current-key-page">
         <PageHeader
-          title={t("vault.currentKey.title", { defaultValue: "钱包 Key" })}
+          title={t("vault.currentKey.title", { defaultValue: "通用" })}
           description={t("vault.currentKey.description", {
             defaultValue: "本 Origin 只保存一把钱包 Key。解锁后可管理它的名称、密码和加密导出。"
           })}
@@ -96,7 +112,7 @@ export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () =
   return (
     <div className="vault-page current-key-page">
       <PageHeader
-        title={t("vault.currentKey.title", { defaultValue: "钱包 Key" })}
+        title={t("vault.currentKey.title", { defaultValue: "通用" })}
         description={t("vault.currentKey.description", {
           defaultValue: "本 Origin 只保存一把钱包 Key。替换身份需要先重置钱包，那会删除全部本地钱包数据。"
         })}
@@ -105,7 +121,19 @@ export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () =
       {<section className="current-key-export-card" aria-labelledby="current-key-export-title">
         <div className="current-key-export-card__identity">
           <span>{t("vault.currentKey.identity.label", { defaultValue: "当前 Key" })}</span>
-          <strong>{currentLabel || t("vault.settings.empty.label", { defaultValue: "未命名" })}</strong>
+          <div className="current-key-export-card__name">
+            <strong>{currentLabel || t("vault.settings.empty.label", { defaultValue: "未命名" })}</strong>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="current-key-export-card__rename"
+              aria-label={t("vault.settings.action.rename", { defaultValue: "重命名" })}
+              data-tooltip={t("vault.settings.action.rename", { defaultValue: "重命名" })}
+              onClick={() => { setLabel(currentLabel ?? ""); setRenaming(true); }}
+            >
+              <Pencil size={12} aria-hidden />
+            </Button>
+          </div>
           <code title={publicKeyHex}>{formatShortPublicKey(publicKeyHex)}</code>
         </div>
         <div className="current-key-export-card__content">
@@ -131,10 +159,10 @@ export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () =
 
       {resetSettings && <section className="vault-key-actions">
         <h2>{t("vault.settings.restore.title", { defaultValue: "钱包设置" })}</h2>
-        <Button variant="ghost" disabled={restoring} onClick={async () => {
+        <Button variant="ghost" disabled={restoring || savingAdvanced} onClick={async () => {
           if (!window.confirm(t("vault.settings.restore.confirm", { defaultValue: "确认恢复钱包、外观和语言的初始设置？自定义服务和 AI 供应商凭据将清除。钱包密钥、交易、文件和会话保留。" }))) return;
           setError(null); setRestored(false); setRestoring(true);
-          try { await resetSettings(); setRestored(true); }
+          try { await resetSettings(); setAdvancedError(null); setRestored(true); }
           catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
           finally { setRestoring(false); }
         }}>{t("vault.settings.restore.action", { defaultValue: "恢复全部初始设置" })}</Button>
@@ -144,12 +172,6 @@ export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () =
         <h2>{t("vault.settings.actions.title", { defaultValue: "Key 操作" })}</h2>
         {error ? <p className="vault-page__error" role="alert">{error}</p> : null}
         <div className="vault-key-actions__row">
-          <Button
-            variant="ghost"
-            onClick={() => { setLabel(currentLabel ?? ""); setRenaming(true); }}
-          >
-            {t("vault.settings.action.rename", { defaultValue: "重命名" })}
-          </Button>
           {<Button variant="ghost" onClick={() => setChangingPassword(true)}>
             {t("vault.settings.action.changePassword", { defaultValue: "修改密码" })}
           </Button>}
@@ -157,6 +179,17 @@ export function CurrentKeySettingsPage({ resetSettings }: { resetSettings?: () =
             {t("vault.settings.action.resetWallet", { defaultValue: "重置钱包" })}
           </Button>
         </div>
+      </section>
+
+      <section className="vault-key-actions vault-advanced-settings" aria-labelledby="vault-advanced-settings-title">
+        <h2 id="vault-advanced-settings-title">{t("vault.settings.advanced.title", { defaultValue: "高级设置" })}</h2>
+        <p className="vault-advanced-settings__description">{t("vault.settings.advanced.description", { defaultValue: "在侧栏显示存储与插件设置。" })}</p>
+        {advancedError ? <p className="vault-page__error" role="alert">{advancedError}</p> : null}
+        <label className="vault-advanced-settings__switch">
+          <input type="checkbox" role="switch" checked={advancedVisible} disabled={restoring || savingAdvanced} onChange={event => void toggleAdvanced(event.currentTarget.checked)} />
+          <span className="vault-advanced-settings__switch-track" aria-hidden="true"><span className="vault-advanced-settings__switch-thumb" /></span>
+          <span>{t("vault.settings.advanced.toggle", { defaultValue: "显示高级设置" })}</span>
+        </label>
       </section>
 
 

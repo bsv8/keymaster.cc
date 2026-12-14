@@ -27,13 +27,37 @@
         "kind": "local",
         "id": "page.ui.renderer",
         "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "page.advanced-settings",
+        "version": "1",
+        "methods": {
+          "subscribe": {
+            "allow": [
+              "vault"
+            ]
+          },
+          "visible": {
+            "allow": [
+              "vault"
+            ]
+          },
+          "setVisible": {
+            "allow": [
+              "vault"
+            ]
+          }
+        }
       }
     ],
     "dependencies": [
       {
         "methods": [
           "read",
-          "patch"
+          "patch",
+          "readAdvanced",
+          "patchAdvanced"
         ],
         "sourceRuntime": "window-main",
         "reason": "解锁后加载和保存外观设置",
@@ -425,6 +449,21 @@
           "id": "breadcrumb.registry",
           "version": "1"
         }
+      },
+      {
+        "methods": [
+          "subscribe",
+          "visible",
+          "setVisible"
+        ],
+        "optional": true,
+        "sourceRuntime": "window-main",
+        "reason": "通用页高级设置开关",
+        "capability": {
+          "kind": "local",
+          "id": "page.advanced-settings",
+          "version": "1"
+        }
       }
     ],
     "permissions": [],
@@ -475,10 +514,10 @@
         "path": "/vault/create"
       },
       {
-        "id": "vault.current-key",
-        "description": "page /settings/current-key",
+        "id": "vault.general",
+        "description": "page /settings/general",
         "kind": "page",
-        "path": "/settings/current-key"
+        "path": "/settings/general"
       },
       {
         "id": "vault.auto-lock",
@@ -538,6 +577,16 @@
             ]
           },
           "patch": {
+            "allow": [
+              "page"
+            ]
+          },
+          "readAdvanced": {
+            "allow": [
+              "page"
+            ]
+          },
+          "patchAdvanced": {
             "allow": [
               "page"
             ]

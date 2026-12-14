@@ -6,7 +6,7 @@
   max-width: 1080px;
 }
 
-/* 与 /settings/current-key 对齐：外层仅做分组容器，不再是一个大框；
+/* 与 /settings/general 对齐：外层仅做分组容器，不再是一个大框；
  * 每个语义设置独立成一个分组框。 */
 .background-settings {
   display: flex;

@@ -36,6 +36,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           },
           {
             "kind": "local",
+            "id": "page.advanced-settings",
+            "version": "1"
+          },
+          {
+            "kind": "local",
             "id": "view.page.shell",
             "version": "1"
           },
@@ -77,7 +82,9 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "reason": "解锁后加载和保存外观设置",
             "methods": [
               "read",
-              "patch"
+              "patch",
+              "readAdvanced",
+              "patchAdvanced"
             ]
           },
           {
@@ -386,7 +393,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           },
           {
             "kind": "local",
-            "id": "view.vault.current-key",
+            "id": "view.vault.general",
             "version": "1"
           },
           {
@@ -472,6 +479,21 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "sourceRuntime": "window-main",
             "reason": "vault breadcrumbs",
             "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "page.advanced-settings",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "通用页高级设置开关",
+            "optional": true,
+            "methods": [
+              "subscribe",
+              "visible",
+              "setVisible"
+            ]
           },
           {
             "capability": {

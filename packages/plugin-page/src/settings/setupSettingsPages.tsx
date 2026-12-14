@@ -21,17 +21,22 @@ const settingsBusiness: import("@keymaster/contracts").PluginBusinessContributio
       icon: "Palette",
       entry: { path: "/settings/appearance", routeId: "settings.appearance.page" }
     }, {
-      id: "settings.plugins",
-      label: { key: "settings.business.plugins", fallback: "Plugin settings" },
-      order: 40,
-      icon: "Puzzle",
-      entry: { path: "/settings/plugins", routeId: "settings.plugins.page" }
-    }, {
       id: "settings.system-status",
       label: { key: "settings.systemStatus.title", fallback: "Broadcast gateway" },
       order: 50,
       icon: "Activity",
       entry: { path: "/settings/system-status", routeId: "settings.system-status.page" }
+    }]
+  }, {
+    id: "advanced",
+    label: { key: "settings.advanced.domain", fallback: "Advanced settings" },
+    order: 910,
+    features: [{
+      id: "settings.plugins",
+      label: { key: "settings.business.plugins", fallback: "Plugin settings" },
+      order: 40,
+      icon: "Puzzle",
+      entry: { path: "/settings/plugins", routeId: "settings.plugins.page", visibleWhen: ({ advanced }) => advanced }
     }]
   }]
 };
@@ -80,8 +85,8 @@ export function setupSettingsPages(ctx: PluginContext) {
       order: 5,
       match: (path) => path === "/settings/plugins",
       resolve: () => [
-        // 第一段：不可点击"设置"分类节点（无 path）。
-        { label: { key: "settings.crumb.settings", fallback: "Settings" } },
+        // 第一段：不可点击"高级设置"分类节点（无 path）。
+        { label: { key: "settings.advanced.domain", fallback: "Advanced settings" } },
         { label: { key: "settings.crumb.plugins", fallback: "Plugins" } }
       ]
     });

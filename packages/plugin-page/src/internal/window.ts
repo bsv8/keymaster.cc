@@ -2,8 +2,8 @@ import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
 import windowContract from "../public/window.js";
-import { DISPLAY_SETTINGS } from "@keymaster/contracts";
-import { bindAppearance, resetAppearance } from "../theme/themeStore.js";
+import { DISPLAY_SETTINGS, PAGE_ADVANCED_SETTINGS } from "@keymaster/contracts";
+import { bindAppearance, getAdvancedVisible, resetAppearance, setAdvancedVisible, subscribe } from "../theme/themeStore.js";
 import { bsvChainResources } from "../settings/bsvChainResources.js";
 import { HomePage } from "../HomePage.js";
 import { homeResources } from "../homeResources.js";
@@ -60,6 +60,11 @@ const pageSetup: PluginSetup = ctx => {
   business.register("page", { id: "assets", label: { key: "assets.domain.label", fallback: "Wallet" }, order: 20, features: [] });
   bindAppearance(ctx.capability(DISPLAY_SETTINGS));
   ctx.scope.onRevoke(() => bindAppearance(undefined));
+  ctx.provide(PAGE_ADVANCED_SETTINGS, {
+    visible: getAdvancedVisible,
+    subscribe,
+    setVisible: setAdvancedVisible,
+  });
   ctx.extension.registerSettingsReset?.(async () => {
     resetAppearance();
     await ctx.capability(I18N_SERVICE_CAPABILITY).setAuto();
