@@ -153,16 +153,32 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
   const destinations = purchaseDestinations(journal);
   const starting = new Map<string, string | undefined>();
   const live = new Map<string, { signal: AbortSignal; app?: string }>();
-  const mismatch = () => new Error("BitFS 任务属于其他文件区");
+  const mismatch = () => new Error("BitFS 任务属于其他发起方");
   async function checkTask(seed: string, id: string, app: string) {
     if (await destinations.forTask(identity().owner, seed, id) !== app) throw mismatch();
   }
-  async function start(seed: string, manual: boolean, app?: string, resume = false) {
+  /**
+   * 发布需求/开始采购前的系统仓命中判断：命中完整文件直接返回可用文件，
+   * 不广播、不伪造新任务或付款记录。查询失败向上抛错，绝不误判为未命中。
+   * 已有进行中任务时不短路，仍显示原任务进度（由正常流程处理）。
+   */
+  async function localHitSnapshot(seed: string): Promise<MsFileBitfsDemandSnapshot | undefined> {
+    const local = await content.stat(seed, lifecycle);
+    if (!local) return undefined;
+    const tasks = await createBitfsPurchaseTasks(journal, identity().owner, seed).list();
+    if (tasks.some(task => task.state === "active")) return undefined;
+    return { seedHashHex: seed, requestMessageId: null, expiresAtMs: null, quotes: [], completedPurchase: { localFile: local } };
+  }
+  async function start(seed: string, app?: string, resume = false) {
     if (starting.has(seed)) throw new Error("BitFS 需求正在发布");
     starting.set(seed, app);
     try {
       failures.delete(seed);
-      const snapshot = resume ? await buyer.resume(seed) : await buyer.download(seed, manual);
+      if (!resume) {
+        const hit = await localHitSnapshot(seed);
+        if (hit) return hit;
+      }
+      const snapshot = resume ? await buyer.resume(seed) : await buyer.download(seed, false);
       return await show(snapshot, undefined, app);
     } finally {
       starting.delete(seed);
@@ -213,17 +229,16 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       const { seedHashHex, sessionId, blockHashes, manifest } = verified;
       const details = () => ({ seedHashHex, sessionId, blockCount: blockHashes.length, fileSizeBytes: manifest.fileSizeBytes });
       traceDev("keymaster.bitfs.buyer-window", "store.start", details);
+      // 购买方从原任务恢复：应用任务记应用公钥，钱包任务记任务所属钱包公钥。
       const app = await destinations.forTask(identity().owner, seedHashHex, sessionId);
       await content.commit({
         seedHashHex, seedBytes: verified.seedBytes,
         fileName: manifest.recommendedFilename, mediaType: manifest.mediaType ?? "application/octet-stream", signal,
+        sourcePublicKeyHex: app ?? identity().owner,
         readBlock: (_index, hash) => verified.readBlock(hash),
-      }, app);
+      });
       traceDev("keymaster.bitfs.buyer-window", "store.finish", details);
-      if (app) return;
-      void coordinator.msfileControl({ type: "bitfs.file.stored", seedHashHex })
-        .then(result => traceDev("keymaster.bitfs.buyer-window", "storage-notify", () => ({ seedHashHex, sessionId, status: result.status })))
-        .catch(error => traceDev("keymaster.bitfs.buyer-window", "storage-notify.failed", () => ({ seedHashHex, sessionId, error })));
+      // 卖方索引维护由文件仓提交层变更通知统一驱动（系统仓与应用仓一致），此处不再单独发送。
     },
     onStopped: (seedHashHex, committed) => traceDev("keymaster.bitfs.buyer-window", "download.stopped", () => ({ seedHashHex, committed })),
     onError(seed, error) {
@@ -251,7 +266,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
     const held = (!taskId || active !== undefined) && locks?.held?.some(lock => lock.name === bitfsDownloadLockName(current.owner, seed)) === true;
     // 下载运行时在任务结束后撤掉报价。完成状态来自持久任务和当前本地内容。
     if (!held && !active && latest?.state === "ended" && latest.endReason === "completed") {
-      const localFile = await content.stat(seed, lifecycle, await destinations.read(seed, latest.demandId));
+      const localFile = await content.stat(seed, lifecycle);
       traceDev("keymaster.bitfs.buyer-window", "completion.read", () => ({
         seedHashHex: seed, taskId: latest.taskId, localStatus: localFile?.status ?? "absent",
       }));
@@ -362,8 +377,8 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
         throw error;
       });
     },
-    publishBitfsDemand: (seed: string, manual = false, app?: string) => start(seed, manual, app),
-    resumeBitfsDownload: (seed: string) => start(seed, false, undefined, true),
+    publishBitfsDemand: (seed: string, app?: string) => start(seed, app),
+    resumeBitfsDownload: (seed: string) => start(seed, undefined, true),
     deleteBitfsDownload: buyer.deleteDownload,
     getBitfsDemand: async (seed: string, taskId?: string, app?: string) => {
       const observed = await buyer.getDownload(seed);
@@ -373,6 +388,8 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
     },
     startBitfsPurchase: async (seed: string, sessionId: string, max?: string, requireNew?: boolean, app?: string) => {
       if (app && live.get(seed)?.app !== app) throw mismatch();
+      const hit = await localHitSnapshot(seed);
+      if (hit) return hit;
       return show(await buyer.startPurchase(seed, sessionId, max, requireNew), undefined, app);
     },
     cancelBitfsDemand: buyer.withdrawDemand,

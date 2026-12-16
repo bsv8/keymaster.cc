@@ -658,11 +658,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           },
           {
             "kind": "local",
-            "id": "view.msfile.home.file",
-            "version": "1"
-          },
-          {
-            "kind": "local",
             "id": "view.msfile.bucket.storage",
             "version": "1"
           },
@@ -708,7 +703,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "注册首页文件获取投影和本地文件设置入口"
+            "reason": "注册本浏览器文件和本地文件设置入口"
           },
           {
             "capability": {
@@ -717,7 +712,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "window-main",
-            "reason": "active key 变化时取消首页文件任务"
+            "reason": "active key 变化时取消文件获取任务"
           },
           {
             "capability": {
@@ -755,6 +750,26 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "注册 MSFile 文件入口"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "bitfs.window-service",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "文件页种子页签复用 BitFS 询价与购买",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "bitfs.management",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "种子页签购买进度读取任务摘要",
+            "optional": true
           },
           {
             "capability": {

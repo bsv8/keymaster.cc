@@ -136,13 +136,13 @@ export function deriveBitfsPoolLockingScript(input: {
 
 /** 把 SDK 稳定错误码映射成 MSFile 稳定错误码。 */
 export function mapBitfsErrorCode(error: unknown): import("@keymaster/contracts").MsFileErrorCode {
-  if (!(error instanceof WireError)) return "msfile_supplier_error";
+  if (!(error instanceof WireError)) return "msfile_transport_error";
   switch (error.code) {
     case "canceled": return "msfile_media_cancelled";
     case "expired":
     case "not_matured":
     case "state_conflict":
-    case "insufficient_balance": return "msfile_supplier_error";
+    case "insufficient_balance": return "msfile_transport_error";
     case "signer_unavailable":
     case "unauthorized": return "msfile_unavailable";
     case "malformed_wire":

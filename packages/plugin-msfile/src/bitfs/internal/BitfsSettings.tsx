@@ -13,7 +13,7 @@ function BitfsSettingsView({ vm }: { vm: ReturnType<typeof useBitfsSettings> }) 
       <PageHeader
         title={t("bitfs.settings.title", { defaultValue: "BitFS" })}
         description={t("bitfs.settings.description", {
-          defaultValue: "Configure selling prices and automatic buying for BitFS files."
+          defaultValue: "Configure selling prices and buying for BitFS files."
         })}
       />
       {service && walletNetwork ? <BitfsSettingsForm key={walletNetwork} service={service} network={walletNetwork} /> : (
@@ -61,7 +61,7 @@ function BitfsSettingsFormView({ vm }: { vm: ReturnType<typeof useBitfsSettingsF
         <header className="msfile-settings__section-header">
           <div>
             <h2 id="msfile-selling-title">{t("msfile.settings.section.seller", { defaultValue: "出售本地文件" })}</h2>
-            <p>{t("msfile.settings.section.seller.desc", { defaultValue: "设置 BitFS 本地文件的售价和交易条件。" })}</p>
+            <p>{t("msfile.settings.section.seller.desc", { defaultValue: "设置 BitFS 本地文件的售价和交易条件。系统仓与单文件价格在「本浏览器文件」页设置。" })}</p>
           </div>
           <span className={`msfile-settings__status is-${sellerStatus}`}>
             {t(`msfile.settings.seller.status.${sellerStatus}`, {
@@ -178,23 +178,15 @@ function BitfsSettingsFormView({ vm }: { vm: ReturnType<typeof useBitfsSettingsF
       <section className="msfile-settings__section" id="msfile-buying" aria-labelledby="msfile-buying-title">
         <header className="msfile-settings__section-header">
           <div>
-            <h2 id="msfile-buying-title">{t("msfile.settings.bitfsBuyer.title", { defaultValue: "BitFS 买方自动购买" })}</h2>
+            <h2 id="msfile-buying-title">{t("msfile.settings.bitfsBuyer.title", { defaultValue: "BitFS 买方设置" })}</h2>
             <p>
-              {t("msfile.settings.bitfsBuyer.hint", { defaultValue: "自动购买默认关闭。启用后只在完整 Block 单价不高于下方上限时自动开始；该上限按单块计算，不限制文件总价。强制下载仍由每个文件任务单独决定；单文件卖家数决定同时参与传输的费用池数量。" })}
+              {t("msfile.settings.bitfsBuyer.hint", { defaultValue: "下方上限是新建任务价格杆的系统缺省值，按单块计算，不限制文件总价。每次下载由任务单独点击购买开始，强制下载上限仍按任务设置；单文件卖家数决定同时参与传输的费用池数量。" })}
             </p>
           </div>
         </header>
         <div className="msfile-settings__form-grid">
-          <label className="msfile-settings__checkbox is-wide">
-            <input
-              type="checkbox"
-              checked={bitfsBuyerDraft.buyerAutoPurchaseEnabled}
-              onChange={(event) => editBuyer("buyerAutoPurchaseEnabled", event.target.checked)}
-            />
-            <span>{t("msfile.settings.bitfsBuyer.enabled", { defaultValue: "允许合格报价自动开始购买" })}</span>
-          </label>
           <div className="msfile-settings__field">
-            <label htmlFor="msfile-buyer-maxBlockPrice">{t("msfile.settings.bitfsBuyer.maxBlockPrice", { defaultValue: "自动购买完整 Block 最高价（聪）" })}</label>
+            <label htmlFor="msfile-buyer-maxBlockPrice">{t("msfile.settings.bitfsBuyer.maxBlockPrice", { defaultValue: "完整 Block 缺省最高价（聪）" })}</label>
             <input
               id="msfile-buyer-maxBlockPrice"
               className="msfile-settings__control"

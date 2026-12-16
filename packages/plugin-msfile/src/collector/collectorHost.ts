@@ -5,6 +5,7 @@ import type { ActiveKeyCrypto, BorrowedModuleFileStore } from "@keymaster/contra
 import { CollectorService } from "./collectorService.js";
 
 export interface CollectorHostDeps {
+  volume: import("@keymaster/contracts").MsFileVolume;
   /** owner 文件句柄（msfiles 根）。 */
   files: BorrowedModuleFileStore;
   /** owner 的 Vault 签名能力。 */
@@ -26,6 +27,7 @@ export function collectorForOwner(owner: string, epoch: string, deps: CollectorH
   if (current && current.epoch === epoch) return current.service;
   current?.service.stop();
   const service = new CollectorService({
+    volume: deps.volume,
     settings: deps.settings,
     defaultEnabled: deps.defaultEnabled,
     defaultEndpoint: deps.defaultEndpoint,
@@ -39,10 +41,10 @@ export function collectorForOwner(owner: string, epoch: string, deps: CollectorH
   return service;
 }
 
-/** 停止指定 owner 的采集服务（测试与显式清理用）。 */
-export function stopCollectorForOwner(owner: string): void {
+/** 旧实例迟到的清理不能停止新世代的服务。 */
+export function stopCollectorForOwner(owner: string, expected?: CollectorService): void {
   const current = instances.get(owner);
-  if (current) {
+  if (current && (!expected || expected === current.service)) {
     current.service.stop();
     instances.delete(owner);
   }

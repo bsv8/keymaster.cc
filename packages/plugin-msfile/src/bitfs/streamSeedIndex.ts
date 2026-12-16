@@ -1,11 +1,11 @@
 // StreamSeed 卖方派生索引。
 //
-// Journal 记录只是定位线索；build/refresh 每次都通过 readMsFileSeed 完整读取
+// Journal 记录只是定位线索；build/refresh 每次都通过内容完整读取
 // Program/Node 的所有 Block，并调用 StreamSeed SDK 验证 exact 字节。索引损坏
 // 或内容缺失只会撤销对应可售状态，不会沿用 meta 或上次验证结论。
 
 import { bytesToHex } from "streamseed";
-import { isMsFileSeedStoreError, listMsFileSeeds } from "../storage/msfileSeedStore.js";
+import { isMsFileSeedStoreError } from "../storage/msfileSeedStore.js";
 import type {
   StreamSeedConflictRecord,
   StreamSeedFollowRecord,

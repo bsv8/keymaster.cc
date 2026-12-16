@@ -41,20 +41,13 @@ export interface WocSettingsDefaults {
   requestsPerSecond: number;
 }
 
-export interface MsFilePriceLimits {
-  seedMaxPriceSatoshis: string;
-  blockMaxPriceSatoshis: string;
-}
-
 export interface MsFileReadConcurrencyDefaults {
   mediaBlockReadConcurrency: number;
   globalSeedReadConcurrency: number;
   globalBlockReadConcurrency: number;
-  globalStatConcurrency: number;
 }
 
 export interface MsFileBuyerDefaults {
-  buyerAutoPurchaseEnabled: boolean;
   maxFullBlockPriceSatoshis: string;
   maxConcurrentDownloads: number;
   refundDelayBlocks: number;
@@ -146,7 +139,6 @@ export function assertValidSettingsDefaults(input: unknown = defaults): void {
     requireNumber(woc.requestsPerSecond, `${network}.woc.requestsPerSecond`);
     const msfile = requireRecord(section.msfile, `${network}.msfile`);
     if (typeof msfile.collectorEnabled !== "boolean") throw new Error(`${network}.msfile.collectorEnabled 必须为布尔值`);
-    requireRecord(msfile.priceLimits, `${network}.msfile.priceLimits`);
     requireRecord(msfile.readConcurrency, `${network}.msfile.readConcurrency`);
     requireRecord(msfile.buyer, `${network}.msfile.buyer`);
     requireRecord(msfile.scheduler, `${network}.msfile.scheduler`);
@@ -188,10 +180,6 @@ export function getChainFeeDefaults(network: SettingsNetwork): ChainFeeSettingsD
 
 export function getWocDefaults(network: SettingsNetwork): WocSettingsDefaults {
   return copy(requireNetwork(network).woc);
-}
-
-export function getMsFilePriceLimits(network: SettingsNetwork): MsFilePriceLimits {
-  return copy(requireNetwork(network).msfile.priceLimits);
 }
 
 export function getMsFileReadConcurrencyDefaults(network: SettingsNetwork): MsFileReadConcurrencyDefaults {

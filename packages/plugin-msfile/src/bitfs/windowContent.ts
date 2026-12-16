@@ -5,6 +5,8 @@ export interface BitfsWindowContentCommit {
   seedHashHex: string;
   fileName: string;
   mediaType: string;
+  /** 购买方公钥（由调用方从原请求/任务恢复）。 */
+  sourcePublicKeyHex: string;
 }
 
 export async function prepareBitfsWindowContent(
@@ -13,13 +15,13 @@ export async function prepareBitfsWindowContent(
   input: BitfsWindowContentCommit,
   signal?: AbortSignal,
 ): Promise<void> {
-  const { seedHashHex, fileName, mediaType } = input;
+  const { seedHashHex, fileName, mediaType, sourcePublicKeyHex } = input;
   const prefix = stagingPrefix(seedHashHex);
   const seed = await store.get(`${prefix}/seed.bin`, { signal });
   if (!seed) throw new Error("BitFS 入库缺少已验收 Seed");
 
   await content.commit({
-    seedHashHex, fileName, mediaType, seedBytes: seed.bytes, signal,
+    seedHashHex, fileName, mediaType, seedBytes: seed.bytes, signal, sourcePublicKeyHex,
     async readBlock(_index, hash, blockSignal) {
       const block = await store.get(`${prefix}/blocks/${hash}.bin`, { signal: blockSignal });
       if (!block) throw new Error(`BitFS 入库缺少已验收 Block：${hash}`);

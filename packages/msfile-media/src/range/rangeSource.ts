@@ -8,7 +8,6 @@
 
 import {
   isValidMsFileHashHex,
-  isValidMsFileSupplierPublicKeyHex,
   isValidMsFileSourceId,
   MSFILE_BLOCK_SIZE_BYTES,
   MSFILE_DIGEST_SIZE_BYTES,
@@ -52,12 +51,12 @@ export interface MsFileRangeSourceSnapshot {
   activeRequestCount: number;
   /** 当前仍有消费者的 in-flight Block 数量，不是已完成缓存数量。 */
   inFlightBlockCount: number;
-  /** 当前实际进入 supplier reader 的并发数。 */
+  /** 当前实际进入 Block reader 的并发数。 */
   activeReadCount: number;
   /** 当前媒体 Session 固定采用的 Block Read 并发上限。 */
   maxConcurrentReads: number;
-  /** 从 supplier 发起过的 Block Read 总数；只用于当前 session 诊断。 */
-  supplierReadCount: number;
+  /** 从 reader 发起过的 Block Read 总数；只用于当前 session 诊断。 */
+  blockReadCount: number;
   /** 已完成完整性校验的 Block 次数；只保留计数，不保留 Block 字节。 */
   verifiedBlockCount: number;
   /** 已确认的白名单媒体类型；缺失表示还没有完成 MIME 收敛。 */
@@ -182,15 +181,13 @@ export class MsFileRangeSource {
   private blockSizes: number[] = [];
   private activeRequestCount = 0;
   private activeReadCount = 0;
-  private supplierReadCount = 0;
+  private blockReadCount = 0;
   private verifiedBlockCount = 0;
   private mediaType: string | undefined;
   private container: MsFileNativeMediaContainer | undefined;
 
   constructor(input: MsFileVodSourceInput, options: MsFileRangeSourceOptions) {
-    const validSource = input.sourceId !== undefined
-      ? input.supplierPublicKeyHex === undefined && isValidMsFileSourceId(input.sourceId)
-      : isValidMsFileSupplierPublicKeyHex(input.supplierPublicKeyHex);
+    const validSource = isValidMsFileSourceId(input.sourceId);
     if (!isValidMsFileHashHex(input.seedHashHex) || !validSource) {
       throw new MsFileMediaError("msfile_media_configuration");
     }
@@ -233,7 +230,7 @@ export class MsFileRangeSource {
       inFlightBlockCount: this.flights.size,
       activeReadCount: this.activeReadCount,
       maxConcurrentReads: this.maxConcurrentReads,
-      supplierReadCount: this.supplierReadCount,
+      blockReadCount: this.blockReadCount,
       verifiedBlockCount: this.verifiedBlockCount,
       mediaType: this.mediaType,
       container: this.container,
@@ -395,7 +392,7 @@ export class MsFileRangeSource {
     const startedAt = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
     try {
       return await this.withPermit(async () => {
-        this.supplierReadCount += 1;
+        this.blockReadCount += 1;
         this.debug("range.block.read", { blockIndex, inflightHit: false });
         this.emit();
         try {

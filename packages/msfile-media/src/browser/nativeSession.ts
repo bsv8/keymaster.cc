@@ -52,7 +52,6 @@ export interface CreateMsFileNativeMediaSessionOptions {
   /** 创建该媒体 Session 时采用的全局限制，仅写入 Debug 上下文。调用方必须显式传入生效值。 */
   globalSeedReadConcurrency: number;
   globalBlockReadConcurrency: number;
-  globalStatConcurrency: number;
 }
 
 const MAX_DEBUG_RECENT_ENTRIES = 300;
@@ -150,7 +149,6 @@ export class MsFileNativeMediaSession implements MsFileMediaSession {
       mediaBlockReadConcurrency: options.mediaBlockReadConcurrency,
       globalSeedReadConcurrency: options.globalSeedReadConcurrency,
       globalBlockReadConcurrency: options.globalBlockReadConcurrency,
-      globalStatConcurrency: options.globalStatConcurrency,
     });
     if (!concurrency) throw new MsFileMediaError("msfile_media_configuration");
     const host = options.rangeHost ?? getMsFileRangeHost();
@@ -178,7 +176,6 @@ export class MsFileNativeMediaSession implements MsFileMediaSession {
       maxConcurrentReads: concurrency.mediaBlockReadConcurrency,
       globalSeedReadConcurrency: concurrency.globalSeedReadConcurrency,
       globalBlockReadConcurrency: concurrency.globalBlockReadConcurrency,
-      globalStatConcurrency: concurrency.globalStatConcurrency,
     });
   }
 
@@ -200,7 +197,7 @@ export class MsFileNativeMediaSession implements MsFileMediaSession {
       activeRequestCount: source.activeRequestCount,
       inFlightBlockCount: source.inFlightBlockCount,
       verifiedBlockCount: source.verifiedBlockCount,
-      readBlockCount: source.supplierReadCount,
+      readBlockCount: source.blockReadCount,
       error: this.error,
       debug: {
         enabled: this.debugEnabled,

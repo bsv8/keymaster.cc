@@ -52,5 +52,6 @@ export function createBitfsWindowService(
     startBitfsPurchase: scoped((seed: string, sessionId: string, price?: string) => buyer.startBitfsPurchase(seed, sessionId, price)),
     cancelBitfsPurchase: scoped((seed: string, _sessionId: string) => buyer.cancelBitfsPurchase(seed)),
     cancelBitfsDemand: scoped(buyer.cancelBitfsDemand),
+    setDownloadPrice: scoped((seed: string, taskId: string, price: string) => buyer.setDownloadPrice(seed, taskId, price, signal)),
   });
 }

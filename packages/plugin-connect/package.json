@@ -11,7 +11,7 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "keymaster-connect": "0.6.0",
+    "keymaster-connect": "0.7.0",
     "@bsv/sdk": "^1.6.12",
     "@keymaster/plugin-sat-subscription": "workspace:*",
     "@keymaster/contracts": "*",

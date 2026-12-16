@@ -1,6 +1,6 @@
 // Window P2P 基础系统插件的唯一 Host、executor lease 和 TypedSigner bridge。
 //
-// MSFile、SatSubscription 等业务只注册 lane；本文件不保存业务状态，也不
+// BitFS、SatSubscription 等业务只注册 lane；本文件不保存业务状态，也不
 // 暴露私钥或通用签名入口。
 
 import { webRTCDirect } from "@libp2p/webrtc";
@@ -32,7 +32,7 @@ function errorText(error: unknown): string {
 function serializeExecutorError(error: unknown): WindowP2pExecutorError {
   if (error && typeof error === "object") {
     const value = error as { domain?: unknown; code?: unknown; message?: unknown; sentBoundary?: unknown };
-    const domain = value.domain === "window-p2p" || value.domain === "sat-transport" || value.domain === "msfile-transport"
+    const domain = value.domain === "window-p2p" || value.domain === "sat-transport"
       ? value.domain
       : undefined;
     const sentBoundary = value.sentBoundary === "not-sent" || value.sentBoundary === "unknown" ? value.sentBoundary : undefined;

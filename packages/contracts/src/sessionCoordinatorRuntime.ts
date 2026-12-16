@@ -20,7 +20,7 @@ import type {
   MsFileCollectorStatus,
   MsFileSettingsSnapshot, MsFileBitfsBuyerSettings, MsFileReadConcurrencySettings, MsFileBitfsDemandSnapshot,
   MsFileArbitrationConnectionStatus, MsFileArbitrationTask, MsFileDemandMonitorSnapshot, MsFileBitfsTaskSnapshot, MsFileBitfsFundingPoolSnapshot,
-  MsFileSupplierProbeResult, MsFileAppAuthorizationView, MsFileServiceStatus, MsFileStatResult, MsFileReadResult,
+  MsFileAppAuthorizationView, MsFileServiceStatus, MsFileStatResult, MsFileReadResult,
   MsFileStreamSeedProgramSnapshot, MsFileStreamSeedReadResult,
 } from "./msfile.js";
 import type { CoordinatorMsFileStateEvent } from "./sessionCoordinator.js";
@@ -73,9 +73,8 @@ export type CoordinatorMsFileControlResultFor<C extends CoordinatorMsFileControl
   C extends { type: "bitfs.arbitration.test" } ? MsFileArbitrationConnectionStatus :
   C extends { type: "bitfs.arbitration.list" } ? MsFileArbitrationTask[] : C extends { type: "bitfs.demands.monitor" } ? MsFileDemandMonitorSnapshot :
   C extends { type: "bitfs.purchase.tasks.list" } ? MsFileBitfsTaskSnapshot[] : C extends { type: "bitfs.funding.pools.list" } ? MsFileBitfsFundingPoolSnapshot[] :
-  C extends { type: "supplier.probe" } ? MsFileSupplierProbeResult : C extends { type: "app-authorizations.list" } ? MsFileAppAuthorizationView[] :
-  C extends { type: "approvals.pending" } ? CoordinatorMsFileStateEvent["pendingApprovals"] :
-  C extends { type: "collector.config.get" } ? MsFileCollectorConfig : C extends { type: "collector.status" } ? MsFileCollectorStatus : C extends { type: "collector.health" } ? MsFileCollectorHealthResult : null;
+  C extends { type: "app-authorizations.list" } ? MsFileAppAuthorizationView[] :
+  C extends { type: "collector.config.get" } ? MsFileCollectorConfig : C extends { type: "collector.status" } ? MsFileCollectorStatus : C extends { type: "collector.health" } ? MsFileCollectorHealthResult : C extends { type: "settings.sellerSystemPrices.get" } ? { seedPriceSatoshis: string; fullBlockPriceSatoshis: string } | null : C extends { type: "settings.sellerFilePrices.get" } ? import("./msfile.js").MsFileSellerFilePrices : null;
   // 采集上报控制面结果：查询返回快照，变更返回 null。
   // Collector control results: queries return snapshots, mutations return null.
 export type CoordinatorMsFileCollectorResultFor<C extends CoordinatorMsFileControl> =
@@ -213,20 +212,17 @@ function ownerResult(data: CoordinatorOwnerStorageData, value: unknown): unknown
   }
 }
 function ownerDataResponse(value: unknown): unknown { return copy(value); }
-const concurrencyFields = "mediaBlockReadConcurrency globalSeedReadConcurrency globalBlockReadConcurrency globalStatConcurrency";
+const concurrencyFields = "mediaBlockReadConcurrency globalSeedReadConcurrency globalBlockReadConcurrency";
 const price = (value: unknown) => fields(value, "seedMaxPriceSatoshis blockMaxPriceSatoshis");
 const sellerSettings = (value: unknown) => fields(value, "seedPriceSatoshis fullBlockPriceSatoshis maxBlocksPerBatch streamSeedMaxBlocksPerBatch quoteLifetimeSeconds paymentTimeoutSeconds maxConcurrentSales minRefundDelayBlocks", { supportedArbiterPublicKeys: copy });
-const buyerSettings = (value: unknown) => fields(value, "buyerAutoPurchaseEnabled maxFullBlockPriceSatoshis maxConcurrentDownloads refundDelayBlocks poolBlocks streamSeedPoolBlocks schedulerTotalSeats schedulerSeatsPerSeller schedulerFloatingSeats schedulerRequestTimeoutMs schedulerMode");
-const supplier = (value: unknown) => fields(value, "name supplierPublicKeyHex enabled builtin", { addresses: copy });
+const buyerSettings = (value: unknown) => fields(value, "maxFullBlockPriceSatoshis maxConcurrentDownloads refundDelayBlocks poolBlocks streamSeedPoolBlocks schedulerTotalSeats schedulerSeatsPerSeller schedulerFloatingSeats schedulerRequestTimeoutMs schedulerMode");
 const appKey = (value: unknown) => fields(value, "ownerPublicKeyHex publisherPublicKeyHex appId");
 const appPolicy = (value: unknown) => fields(value, "updatedAt", { key: appKey, override: price });
 const appAuthorization = (value: unknown) => fields(value, "appName firstSeenAt lastSeenAt", { key: appKey, policy: appPolicy });
-const pendingApproval = (value: unknown) => fields(value, "approvalId createdAt appName appId publisherHint supplierHint contentHashHint kind effectiveMaxPriceSatoshis");
-const msSettings = (value: unknown) => fields(value, `${concurrencyFields} supplierGeneration sellerRuntimeStatus`, {
-  globalSettings: price, suppliers: each(supplier), sellerSettings,
+const msSettings = (value: unknown) => fields(value, `${concurrencyFields} sellerRuntimeStatus`, {
+  sellerSettings,
   arbitrationServices: each(value => fields(value, "name publicKeyHex address")),
 });
-const probe = (value: unknown) => fields(value, "supplierPublicKeyHex peerId connected startedAt durationMs", { addresses: each(value => fields(value, "address ok errorCode")) });
 const quote = (value: unknown) => fields(value, "sessionId seedHashHex fileSizeBytes sellerPublicKeyHex seedPriceSatoshis fullBlockPriceSatoshis tailPriceSatoshis maxBlocksPerBatch quoteExpiresAtUnixSeconds recommendedFilename mediaType recentBytesPerSecond", { supportedArbiterPublicKeys: copy });
 const purchaseFields = "sessionId phase openingAmountSatoshis currentMaxFullBlockPriceSatoshis verifiedBlockCount verifiedBytes totalBlockCount message";
 const purchase = (value: unknown) => fields(value, purchaseFields);
@@ -246,6 +242,8 @@ function msControlResult(control: CoordinatorMsFileControl, value: unknown): unk
     case "collector.status": return fields(value, "enabled pendingCount inflight lastSuccessAt lastError", { endpoints: copy });
     case "collector.health": return fields(value, "ok httpStatus status error");
     case "settings.get": return msSettings(value);
+    case "settings.sellerSystemPrices.get": return value ? fields(value, "seedPriceSatoshis fullBlockPriceSatoshis") : null;
+    case "settings.sellerFilePrices.get": return copy(value);
     case "bitfs.settings.get": return fields(value, "sellerRuntimeStatus", { sellerSettings, arbitrationServices: each(endpoint => fields(endpoint, "name publicKeyHex address")) });
     case "bitfs.settings.buyer.get": return buyerSettings(value);
     case "settings.readConcurrency.get": return fields(value, concurrencyFields);
@@ -261,15 +259,13 @@ function msControlResult(control: CoordinatorMsFileControl, value: unknown): unk
     case "bitfs.demands.monitor": return demandMonitor(value);
     case "bitfs.funding.pools.list": return (value as unknown[]).map(fundingPool);
     case "bitfs.purchase.tasks.list": return (value as unknown[]).map(purchaseTask);
-    case "supplier.probe": return probe(value);
     case "app-authorizations.list": return (value as unknown[]).map(appAuthorization);
-    case "approvals.pending": return (value as unknown[]).map(pendingApproval);
     default: return null;
   }
 }
 function msStatSource(value: unknown): unknown {
   const source = value as Row;
-  const base = fields(source, "sourceId sourceKind supplierPublicKeyHex status");
+  const base = fields(source, "sourceId sourceKind status");
   if (source.status === "absent" || source.status === "network-error") return base;
   if (source.status === "discovering") return { ...base, retryAfterMs: source.retryAfterMs };
   return { ...base, ...fields(source, "recommendedFilename fileSizeBytes mediaType minSeedPriceSatoshis maxSeedPriceSatoshis minFullBlockPriceSatoshis maxFullBlockPriceSatoshis") };
@@ -406,7 +402,7 @@ function topicEvent(value: unknown): CoordinatorTopicEvent {
     case "worker.units": payload = fields(source, "authorityInstanceId workerUnitRevision", { units: each(workerUnit) }); break;
     case "asset.data-changed": payload = fields(source, "providerId publicKeyHex assetDataRevision", { kinds: copy, utxoSeqs: value => fields(value, "main test") }); break;
     case "storage.state": payload = fields(source, "storageRevision status walletGeneration", { authorityRecovery: recovery, summary: storageSummary, activity: value => fields(value, "reads writes") }); break;
-    case "msfile.state": payload = fields(source, `msfileRevision status supplierGeneration sellerRuntimeStatus buyerMaxFullBlockPriceSatoshis ${concurrencyFields}`, { globalSettings: price, sellerSettings, pendingApprovals: each(pendingApproval) }); break;
+    case "msfile.state": payload = fields(source, `msfileRevision status sellerRuntimeStatus buyerMaxFullBlockPriceSatoshis ${concurrencyFields}`, { sellerSettings }); break;
     case "sat.events": payload = fields(source, "satRevision", { event: value => fields(value, "type", { event: value => fields(value, "deliveryId ingressSupplierId channel requestIdHex receivedAtMs", { contentJson: copy }) }) }); break;
     case "channel.events": payload = fields(source, "channelRevision", { publicMessage: channelMessage, privateMessage: privateChannelMessage, subscriptionStatus, subscriptionStatuses: each(subscriptionStatus) }); break;
     case "chain.height": payload = fields(source, "chainHeightRevision", { chainHeight: value => fields(value, "height blockHash network available updatedAtMs revision") }); break;

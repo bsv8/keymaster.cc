@@ -241,8 +241,10 @@ export function createPluginCoordinatorFacade(client: SessionCoordinatorClient, 
         : [...networkMethods, "msfileGrant", "msfileData", "msfileCancel", "msfileSessionAbort"] as const;
       return Object.freeze({
         ...bindCoordinatorMethods<Omit<MsFileCoordinatorControl, "msfileControl">>(client, methods),
-        windowP2pExecutorAcquire: (owner: string, executorPort?: MessagePort) =>
-          client.windowP2pExecutorAcquire(owner, executorPort, pluginId),
+        // BitFS 单元按自身网络域获取 executor lease；MSFile 单元已无 window lane，
+        // 其 facade 保留通用 acquire（不注入网络域）。
+        ...(trade ? { windowP2pExecutorAcquire: (owner: string, executorPort?: MessagePort) =>
+          client.windowP2pExecutorAcquire(owner, executorPort, "bitfs") } : {}),
         msfileControl: (control: Parameters<SessionCoordinatorClient["msfileControl"]>[0], signal?: AbortSignal) => {
           if (isBitfsControl(control) !== trade) throw new Error(`Control command does not belong to ${pluginId}`);
           return client.msfileControl(control, signal);

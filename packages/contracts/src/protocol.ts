@@ -171,19 +171,15 @@ export type ProtocolErrorCode =
   | "storage_limit_exceeded"
   | "storage_provider_error"
   | "storage_identity_required"
-  // MSFile 稳定公开错误码（施工单 §6）。supplier wire error code 保留为
-  // 内部诊断，不把任意远端字符串直接变成公开 code。
+  // MSFile 稳定公开错误码（施工单 §6）。
   | "msfile_not_configured"
   | "msfile_unavailable"
   | "msfile_identity_required"
-  | "msfile_supplier_not_found"
-  | "msfile_supplier_disabled"
   | "msfile_invalid_hash"
   | "msfile_price_limit_exceeded"
   | "msfile_integrity_error"
   | "msfile_content_not_found"
   | "msfile_rate_limited"
-  | "msfile_supplier_error"
   | "msfile_transport_error"
   | "msfile_protocol_error"
   | "internal_error";

@@ -6,26 +6,22 @@ import { msfileErrorMessage } from "./msfileErrors.js";
 // packages/plugin-msfile/src/MsFileHomeFileWidget.tsx
 // 首页「通过 Seed 获取文件」模块。
 //
-// 组件只调用受信任的 `msfile.service`，不接触 K-V、Coordinator、transport 或
+// 组件只调用受信任的 `msfile.service`，不接触 K-V、Coordinator 或
 // Window executor。文件内容只保存在当前任务的内存引用中；新查询、取消、
-// active key / supplier generation 变化和卸载都会释放它以及所有 Blob URL。
+// active key 变化和卸载都会释放它以及所有 Blob URL。
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
-  MsFileGlobalPriceSettings,
   MsFileBitfsDemandSnapshot,
   MsFileReadResult,
   MsFileFileService,
   MsFileServiceStatus,
   MsFileSettingsSnapshot,
-  MsFileStatQuotedEntry,
   MsFileStatResult,
-  MsFileSupplierConfig,
   MsFileSourceStat,
 } from "@keymaster/contracts";
 import {
   isValidMsFileHashHex,
-  isValidMsFileSupplierPublicKeyHex,
   MSFILE_SERVICE_CAPABILITY,
 } from "@keymaster/contracts";
 import { useOptionalPluginCapability } from "webloom-framework/react";
@@ -68,7 +64,7 @@ type HomePhase =
   | "idle"
   | "validating"
   | "stat-loading"
-  | "supplier-selection"
+  | "local-miss"
   | "preview-decision"
   | "ready-to-download"
   | "seed-reading"
@@ -83,12 +79,9 @@ type HomePhase =
 interface HomeStatusResource {
   error?: HomeError;
   status: MsFileServiceStatus;
-  globalSettings: MsFileGlobalPriceSettings | null;
-  supplierGeneration: number;
   mediaBlockReadConcurrency: number;
   globalSeedReadConcurrency: number;
   globalBlockReadConcurrency: number;
-  globalStatConcurrency: number;
 }
 
 type HomeLifecycleResource = import("@keymaster/contracts").VaultLifecycleSnapshot;
@@ -105,13 +98,10 @@ interface HomeProgress {
   totalBytes: bigint;
 }
 
-type CandidateStat =
-  | Extract<MsFileSourceStat, { status: "available" }>
-  | Extract<MsFileSourceStat, { status: "quoted" }>;
+type CandidateStat = Extract<MsFileSourceStat, { status: "available" }>;
 
 interface FileSelection {
   sourceId: string;
-  supplierName: string;
   stat: CandidateStat;
   fileSizeBytes: bigint;
   mediaType: string;
@@ -119,9 +109,8 @@ interface FileSelection {
   previewDecision: MsFileHomePreviewDecision;
 }
 
-interface SupplierStatView {
+interface LocalStatView {
   entry: MsFileSourceStat;
-  supplierName: string;
   selection?: FileSelection;
 }
 
@@ -134,7 +123,7 @@ interface PreviewState {
 interface HomeState {
   phase: HomePhase;
   hash: string;
-  stats: SupplierStatView[];
+  stats: LocalStatView[];
   selected?: FileSelection;
   progress?: HomeProgress;
   preview?: PreviewState;
@@ -154,9 +143,8 @@ interface FetchTask {
   hash: string;
   activeKey: string;
   walletSessionToken?: string;
-  supplierGeneration: number;
   controller: AbortController;
-  stats: SupplierStatView[];
+  stats: LocalStatView[];
   selected?: FileSelection;
   plan?: FileBlockPlan;
   parts?: Uint8Array[];
@@ -179,10 +167,6 @@ function errorCodeOf(error: unknown): string | undefined {
   if (!error || typeof error !== "object" || !("code" in error)) return undefined;
   const code = error.code;
   return typeof code === "string" ? code : undefined;
-}
-
-function shortHex(value: string): string {
-  return `${value.slice(0, 10)}…${value.slice(-6)}`;
 }
 
 interface BitfsPriceRange {
@@ -227,12 +211,6 @@ function isBitfsPurchaseActive(purchase: MsFileBitfsDemandSnapshot["purchase"]):
   return Boolean(purchase && purchase.phase !== "completed" && purchase.phase !== "cancelled" && purchase.phase !== "refunded" && purchase.phase !== "failed" && purchase.phase !== "connection-closed");
 }
 
-function safeSupplierName(config: MsFileSupplierConfig | undefined): string {
-  if (!config || typeof config.name !== "string") return "Supplier";
-  const cleaned = config.name.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
-  return cleaned || "Supplier";
-}
-
 function formatBytes(bytes: bigint): string {
   if (bytes < 1024n) return `${bytes.toString()} B`;
   if (bytes <= BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -249,45 +227,28 @@ function isBusyPhase(phase: HomePhase): boolean {
     phase === "seed-reading" || phase === "block-reading" || phase === "assembling" || phase === "downloading";
 }
 
-function candidateOf(view: SupplierStatView): FileSelection | undefined {
+function candidateOf(view: LocalStatView): FileSelection | undefined {
   return view.selection;
 }
 
-function quoteFields(entry: Pick<MsFileStatQuotedEntry, "minSeedPriceSatoshis" | "maxSeedPriceSatoshis" | "minFullBlockPriceSatoshis" | "maxFullBlockPriceSatoshis">): readonly string[] {
-  return [
-    entry.minSeedPriceSatoshis,
-    entry.maxSeedPriceSatoshis,
-    entry.minFullBlockPriceSatoshis,
-    entry.maxFullBlockPriceSatoshis,
-  ];
-}
-
 /**
- * 把 service 的 Stat 结果转成一次获取快照。供应商返回的元数据不可信，
- * 因此候选的大小、报价、hash 和 MIME 都先做本地结构校验。
+ * 把 service 的 Stat 结果转成一次获取快照。本地返回的元数据须通过
+ * 结构校验后才成为候选，大小、hash 和 MIME 都先做本地结构校验。
  */
 function buildStatViews(
   result: MsFileStatResult,
-  settings: MsFileSettingsSnapshot | null,
   seedHashHex: string,
-): SupplierStatView[] {
+): LocalStatView[] {
   if (!result || result.seedHashHex !== seedHashHex || !Array.isArray(result.sources)) {
     throw new FileAssemblyError("invalid-block-response");
   }
-  const supplierByKey = new Map((settings?.suppliers ?? []).map((supplier) => [supplier.supplierPublicKeyHex, supplier]));
   return result.sources.map((entry) => {
-    if (!entry || typeof entry.sourceId !== "string") {
+    if (!entry || typeof entry.sourceId !== "string" || entry.sourceKind !== "local-bitfs") {
       throw new FileAssemblyError("invalid-block-response");
     }
-    if (entry.sourceKind === "remote-proxy" && !isValidMsFileSupplierPublicKeyHex(entry.supplierPublicKeyHex)) throw new FileAssemblyError("invalid-block-response");
-    const config = entry.sourceKind === "remote-proxy" ? supplierByKey.get(entry.supplierPublicKeyHex) : undefined;
-    const supplierName = entry.sourceKind === "local-bitfs" ? "本地文件" : safeSupplierName(config);
-    if (entry.status !== "available" && entry.status !== "quoted") {
-      if (entry.status === "discovering" && (!Number.isFinite(entry.retryAfterMs) || entry.retryAfterMs < 0)) {
-        throw new FileAssemblyError("invalid-block-response");
-      }
-      if (entry.status === "absent" || entry.status === "network-error" || entry.status === "discovering") {
-        return { entry, supplierName };
+    if (entry.status !== "available") {
+      if (entry.status === "absent" || entry.status === "network-error") {
+        return { entry };
       }
       throw new FileAssemblyError("invalid-block-response");
     }
@@ -295,19 +256,15 @@ function buildStatViews(
     const fileSizeBytes = parseMsFileUint64(entry.fileSizeBytes);
     const previewDecision = decideMsFileHomePreview(entry.mediaType, entry.fileSizeBytes);
     if (previewDecision.reason === "invalid-file-size") throw new FileAssemblyError("invalid-file-size");
-    if (entry.status === "quoted") {
-      for (const amount of quoteFields(entry)) parseMsFileUint64(amount);
-    }
     const selection: FileSelection = {
       sourceId: entry.sourceId,
-      supplierName,
       stat: entry,
       fileSizeBytes,
       mediaType: normalizeMsFileMediaType(entry.mediaType),
       filename: sanitizeMsFileFilename(entry.recommendedFilename, seedHashHex),
       previewDecision,
     };
-    return { entry, supplierName, selection };
+    return { entry, selection };
   });
 }
 
@@ -323,17 +280,13 @@ function createBlobUrl(parts: readonly Uint8Array[], mediaType: string): string 
 function displayErrorMessage(code: string, t: (key: string, values?: Record<string, string | number | boolean | null | undefined>) => string): string {
   switch (code) {
     case "msfile_invalid_hash": return t("msfile.home.errors.invalidHash", { defaultValue: "Seed Hash 必须是 64 位小写十六进制字符。" });
-    case "msfile_not_configured": return t("msfile.home.errors.notConfigured", { defaultValue: "MSFile 尚未完成配置，请先设置全局金额上限并启用供应商。" });
+    case "msfile_not_configured": return t("msfile.home.errors.notConfigured", { defaultValue: "本地文件仓尚未就绪，请稍后重试。" });
     case "msfile_unavailable": return t("msfile.home.errors.unavailable", { defaultValue: "MSFile 当前不可用，请稍后重试。" });
-    case "msfile_supplier_not_found":
-    case "msfile_supplier_disabled": return t("msfile.home.errors.supplierChanged", { defaultValue: "所选供应商已变化，请重新查询。" });
-    case "msfile_price_limit_exceeded": return t("msfile.home.errors.priceLimit", { defaultValue: "读取金额超过全局上限，请前往 MSFile 设置调整。首页不会临时提高额度。" });
     case "msfile_integrity_error": return t("msfile.home.errors.integrity", { defaultValue: "文件完整性校验失败，已丢弃全部内容。" });
-    case "msfile_content_not_found": return t("msfile.home.errors.contentNotFound", { defaultValue: "供应商没有找到请求的内容。" });
-    case "msfile_rate_limited": return t("msfile.home.errors.rateLimited", { defaultValue: "供应商暂时限制了请求，请稍后重试。" });
-    case "msfile_supplier_error": return t("msfile.home.errors.supplier", { defaultValue: "供应商暂时无法完成请求，请稍后重试。" });
-    case "msfile_protocol_error": return t("msfile.home.errors.protocol", { defaultValue: "供应商协议响应无效，文件未被使用。" });
-    case "msfile_transport_error": return t("msfile.home.errors.transport", { defaultValue: "供应商暂时不可用，请稍后重试。" });
+    case "msfile_content_not_found": return t("msfile.home.errors.contentNotFound", { defaultValue: "没有找到请求的内容。" });
+    case "msfile_rate_limited": return t("msfile.home.errors.rateLimited", { defaultValue: "请求暂时受限，请稍后重试。" });
+    case "msfile_protocol_error": return t("msfile.home.errors.protocol", { defaultValue: "文件内容响应无效，文件未被使用。" });
+    case "msfile_transport_error": return t("msfile.home.errors.transport", { defaultValue: "暂时不可用，请稍后重试。" });
     case "user_rejected": return t("msfile.home.errors.rejected", { defaultValue: "读取请求未获批准。" });
     case "msfile_download_error": return t("msfile.home.errors.download", { defaultValue: "浏览器无法创建下载文件。" });
     default: return t("msfile.home.errors.default", { defaultValue: "文件获取失败，请重试。" });
@@ -368,7 +321,7 @@ export function BitfsBuyPage() {
   return trade ? <MsFileHomeFileWidget trade={trade} /> : null;
 }
 
-export function MsFileHomeFileWidget({ initialSeedHash = "", trade }: { initialSeedHash?: string; trade?: BitfsWindowService } = {}) {
+export function MsFileHomeFileWidget({ initialSeedHash = "", trade, seedTab = false, onBusyChange, onPurchaseCompleted }: { initialSeedHash?: string; trade?: BitfsWindowService; seedTab?: boolean; onBusyChange?: (busy: boolean) => void; onPurchaseCompleted?: () => void } = {}) {
   const { t } = usePluginI18n();
   const service = useOptionalPluginCapability(MSFILE_SERVICE_CAPABILITY);
   if (!service) {
@@ -381,42 +334,40 @@ export function MsFileHomeFileWidget({ initialSeedHash = "", trade }: { initialS
       </section>
     );
   }
-  return <MsFileHomeFileWidgetContent service={service} initialSeedHash={initialSeedHash} trade={trade} />;
+  return <MsFileHomeFileWidgetContent service={service} initialSeedHash={initialSeedHash} trade={trade} seedTab={seedTab} onBusyChange={onBusyChange} onPurchaseCompleted={onPurchaseCompleted} />;
 }
 
-function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { service: MsFileFileService; initialSeedHash: string; trade?: BitfsWindowService }) {
+function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade, seedTab, onBusyChange, onPurchaseCompleted }: { service: MsFileFileService; initialSeedHash: string; trade?: BitfsWindowService; seedTab: boolean; onBusyChange?: (busy: boolean) => void; onPurchaseCompleted?: () => void }) {
   const { t } = usePluginI18n();
   const reader = useMsFileResources();
-  const vault = useResourceViewSelector<import("@keymaster/contracts").VaultStatus, import("@keymaster/contracts").VaultStatus>(reader, trade ? "bitfs.ui.vault-status" : "msfile.ui.vault-status", [], snapshot => snapshot.data ?? "locked");
+  // 种子页签借用同一交易能力，但页面归属与资源仍属 MSFile 文件页；
+  // 只有独立购买页使用 BitFS 资源命名空间与购买页标题。
+  const buyPresentation = Boolean(trade) && !seedTab;
+  const vault = useResourceViewSelector<import("@keymaster/contracts").VaultStatus, import("@keymaster/contracts").VaultStatus>(reader, buyPresentation ? "bitfs.ui.vault-status" : "msfile.ui.vault-status", [], snapshot => snapshot.data ?? "locked");
   const widgetInstanceId = useId();
 
   // 状态和配置通过 Resource Store 感知，避免组件直接订阅 service / walletState。
   const statusResource = useResourceViewSelector<HomeStatusResource, HomeStatusResource>(
     reader,
-    trade ? "bitfs.status" : HOME_STATUS_RESOURCE_ID,
+    buyPresentation ? "bitfs.status" : HOME_STATUS_RESOURCE_ID,
     [],
     (snapshot) => snapshot.data ?? {
       status: service.status(),
-      globalSettings: null,
-      supplierGeneration: 0,
       // 资源首载完成前无生效值：零值表示无有效配置，不伪装成某网络缺省；
       // 仅用于首屏占位与重载触发，解锁后 service 读取会立即填入生效值。
       mediaBlockReadConcurrency: 0,
       globalSeedReadConcurrency: 0,
       globalBlockReadConcurrency: 0,
-      globalStatConcurrency: 0,
     },
-    (a, b) => a.status === b.status && a.supplierGeneration === b.supplierGeneration &&
+    (a, b) => a.status === b.status &&
       a.error?.code === b.error?.code && a.error?.message === b.error?.message &&
-      JSON.stringify(a.globalSettings) === JSON.stringify(b.globalSettings) &&
       a.mediaBlockReadConcurrency === b.mediaBlockReadConcurrency &&
       a.globalSeedReadConcurrency === b.globalSeedReadConcurrency &&
-      a.globalBlockReadConcurrency === b.globalBlockReadConcurrency &&
-      a.globalStatConcurrency === b.globalStatConcurrency,
+      a.globalBlockReadConcurrency === b.globalBlockReadConcurrency,
   );
   const lifecycle = useResourceViewSelector<HomeLifecycleResource, HomeLifecycleResource>(
     reader,
-    trade ? "bitfs.lifecycle" : HOME_LIFECYCLE_RESOURCE_ID,
+    buyPresentation ? "bitfs.lifecycle" : HOME_LIFECYCLE_RESOURCE_ID,
     [],
     (snapshot) => snapshot.data ?? { status: "booting", sessionEpoch: "boot", runGeneration: "boot", vaultLifecycleRevision: 0 },
     (a, b) => sameWalletSession(a, b),
@@ -448,20 +399,13 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
   }, [forcedPriceDraft, priceRange?.key, state.bitfsDemand?.currentMaxFullBlockPriceSatoshis, state.bitfsDemand?.purchase?.currentMaxFullBlockPriceSatoshis, state.hash]);
 
   const taskRef = useRef<FetchTask | null>(null);
+  const priceSyncTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const taskSequenceRef = useRef(0);
   const activeKeyRef = useRef<string | undefined>(lifecycle.activePublicKeyHex);
   const walletSessionTokenRef = useRef<string | undefined>(JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]));
-  // settings snapshot 是本次读取使用的配置真值；刷新期间切回 status
-  // resource 的当前世代，避免 SharedWorker 会话重建后世代归零时被
-  // `Math.max` 错误地保留为旧世代。
-  const supplierGeneration = settingsLoading || !settingsSnapshot
-    ? statusResource.supplierGeneration
-    : settingsSnapshot.supplierGeneration;
-  const supplierGenerationRef = useRef(supplierGeneration);
   const vaultRef = useRef(vault);
   activeKeyRef.current = lifecycle.activePublicKeyHex;
   walletSessionTokenRef.current = JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]);
-  supplierGenerationRef.current = supplierGeneration;
   vaultRef.current = vault;
 
   const revokeUrl = useCallback((url: string | undefined) => {
@@ -483,9 +427,9 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
   }, [revokeUrl]);
 
   const disposeTaskMediaSession = useCallback((task: FetchTask) => {
-    // task 被 lock、active key/supplier 变化、新查询或卸载淘汰时，不能只
+    // task 被 lock、active key 变化、新查询或卸载淘汰时，不能只
     // 等 React 下一轮 unmount；旧虚拟 URL 必须立即从页面 session registry
-    // 删除，避免在这个窗口内返回 503 或继续触发 supplier Read。
+    // 删除，避免在这个窗口内返回 503 或继续触发 Block 读取。
     disposeMsFileMediaSessionNow(`${widgetInstanceId}:${String(task.id)}`);
   }, [widgetInstanceId]);
 
@@ -504,7 +448,6 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
       !task.controller.signal.aborted &&
       task.activeKey === activeKeyRef.current &&
       task.walletSessionToken === walletSessionTokenRef.current &&
-      task.supplierGeneration === supplierGenerationRef.current &&
       vaultRef.current === "unlocked";
   }, []);
 
@@ -536,15 +479,13 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
   }, [
     service,
     statusResource.status,
-    statusResource.supplierGeneration,
     statusResource.mediaBlockReadConcurrency,
     statusResource.globalSeedReadConcurrency,
     statusResource.globalBlockReadConcurrency,
-    statusResource.globalStatConcurrency,
     vault,
   ]);
 
-  // active key / supplier generation / lock 是任务栅栏。effect 之外 isCurrent
+  // active key / lock 是任务栅栏。effect 之外 isCurrent
   // 也同步检查 ref，覆盖 React effect 尚未运行的微小窗口。
   useEffect(() => {
     const task = taskRef.current;
@@ -553,21 +494,19 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
       !lifecycle.activePublicKeyHex ||
       task.activeKey !== lifecycle.activePublicKeyHex ||
       task.walletSessionToken !== JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]) ||
-      task.supplierGeneration !== supplierGeneration ||
       statusResource.status === "unavailable";
     if (!invalid) return;
     const hash = task.hash;
     abandonTask();
     setState({ phase: "cancelled", hash, stats: [] });
-  }, [abandonTask, lifecycle.activePublicKeyHex, JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]), statusResource.status, supplierGeneration, vault]);
+  }, [abandonTask, lifecycle.activePublicKeyHex, JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]), statusResource.status, vault]);
 
   useEffect(() => () => abandonTask(), [abandonTask]);
 
-  const configurationState = useMemo<"loading" | "unavailable" | "unconfigured" | "ready">(() => {
+  const configurationState = useMemo<"loading" | "unavailable" | "ready">(() => {
     if (vault !== "unlocked") return "unavailable";
     if (statusResource.status === "unavailable" || settingsError) return "unavailable";
     if (settingsLoading || !settingsSnapshot) return "loading";
-    if (!settingsSnapshot.globalSettings || !settingsSnapshot.suppliers.some((supplier) => supplier.enabled)) return "unconfigured";
     return "ready";
   }, [settingsError, settingsLoading, settingsSnapshot, statusResource.status, vault]);
 
@@ -764,22 +703,23 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
     const applySnapshot = (snapshot: MsFileBitfsDemandSnapshot): boolean => {
       if (snapshot.completedPurchase) {
         const { taskId, localFile } = snapshot.completedPurchase;
-        const [local] = buildStatViews({ seedHashHex: task.hash, sources: [localFile] }, settingsSnapshot, task.hash);
+        const [local] = buildStatViews({ seedHashHex: task.hash, sources: [localFile] }, task.hash);
         if (local?.selection) {
           if (task.bitfsDemandPollTimer !== undefined) clearInterval(task.bitfsDemandPollTimer);
           task.bitfsDemandPollTimer = undefined;
-          const stats = [local, ...task.stats.filter(view => view.entry.sourceKind !== "local-bitfs")];
+          const stats = [local];
           task.stats = stats;
           setState(previous => ({
             ...previous, stats, notice: undefined, bitfsDemand: undefined, bitfsDemandError: undefined,
             bitfsPurchaseError: undefined, bitfsPurchaseCompleted: true,
           }));
           traceDev("keymaster.bitfs.buyer-window", "completion.display", () => ({
-            seedHashHex: task.hash, taskId, fileSizeBytes: localFile.fileSizeBytes,
+            seedHashHex: task.hash, taskId: taskId ?? "local", fileSizeBytes: localFile.fileSizeBytes,
           }));
           bitfsLog.contract("keymaster.bitfs:buyer.purchase.completed", () => ({
-            seedHashHex: task.hash, taskId, fileSizeBytes: localFile.fileSizeBytes,
-          }), { refs: { seedHashHex: task.hash, taskId } });
+            seedHashHex: task.hash, taskId: taskId ?? "local", fileSizeBytes: localFile.fileSizeBytes,
+          }), { refs: { seedHashHex: task.hash, taskId: taskId ?? "local" } });
+          onPurchaseCompleted?.();
           void beginSelected(task, local.selection);
           return true;
         }
@@ -838,7 +778,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
       }
     };
     void publish();
-  }, [beginSelected, isCurrent, makeError, settingsSnapshot, t, trade]);
+  }, [beginSelected, isCurrent, makeError, onPurchaseCompleted, settingsSnapshot, t, trade]);
 
   const startBitfsPurchase = useCallback(async (sessionId: string) => {
     const task = taskRef.current;
@@ -883,56 +823,57 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
       hash,
       activeKey,
       walletSessionToken: walletSessionTokenRef.current,
-      supplierGeneration: supplierGenerationRef.current,
       controller: new AbortController(),
       stats: [],
     };
     taskRef.current = task;
     setState({ phase: "stat-loading", hash, stats: [] });
     try {
-      const [result, existing] = await Promise.all([
-        service.stat({ seedHashHex: hash, signal: task.controller.signal }),
+      // 单仓语义：一次查询只访问系统仓，不枚举其他本地仓。购买页未命中由用户
+      // 显式发起 BitFS 广播；种子页签系统仓未命中自动广播询价并展示摘要，
+      // 拍板购买仍由用户点击触发。
+      const [existing, targetResult] = await Promise.all([
         trade?.getBitfsDemand?.(hash),
+        service.stat({ seedHashHex: hash, signal: task.controller.signal }),
       ]);
+      const result = { seedHashHex: hash, sources: targetResult.sources };
       if (!isCurrent(task)) return;
       const sources = existing?.completedPurchase
-        ? [existing.completedPurchase.localFile, ...result.sources.filter(entry => entry.sourceKind !== "local-bitfs")]
+        ? [existing.completedPurchase.localFile]
         : result.sources;
-      const views = buildStatViews({ ...result, sources }, settingsSnapshot, hash);
+      const views = buildStatViews({ ...result, sources }, hash);
       task.stats = views;
       const localAbsent = sources.some((entry) => entry.sourceKind === "local-bitfs" && entry.status === "absent");
       const localAvailable = sources.some((entry) => entry.sourceKind === "local-bitfs" && entry.status === "available");
       if (!localAvailable && existing && (existing.existingPurchaseSessionId || existing.downloadReadOnly || existing.interrupted)) {
-        setState({ phase: "supplier-selection", hash, stats: views, bitfsDemand: existing });
+        setState({ phase: "local-miss", hash, stats: views, bitfsDemand: existing });
         startBitfsDemand(task, existing);
         return;
       }
-      if (localAbsent && trade) startBitfsDemand(task);
       const candidates = views.map(candidateOf).filter((candidate): candidate is FileSelection => Boolean(candidate));
       if (candidates.length === 0) {
+        // 种子页签：系统仓明确未找到即自动发布询价广播（已有进行中任务已在
+        // 上方恢复分支处理，不会重复广播）；广播只收集报价，创建采购仍须用户
+        // 在摘要区点击购买。购买页保持显式点击发起广播。
+        if (seedTab && trade?.publishBitfsDemand && localAbsent) {
+          setState({ phase: "local-miss", hash, stats: views });
+          startBitfsDemand(task);
+          return;
+        }
         setState({
-          phase: "supplier-selection",
+          phase: "local-miss",
           hash,
           stats: views,
           notice: localAbsent && trade
-            ? t("msfile.home.bitfs.waiting", { defaultValue: "本地没有该文件，已发布 BitFS 需求；正在等待卖家报价。" })
-            : t("msfile.home.noCandidate", { defaultValue: "当前没有供应商可以提供这个文件。" }),
+            ? t("msfile.home.bitfs.localAbsent", { defaultValue: "本地没有该完整文件。查询不会自动发起采购；如需从 BitFS 市场购买，请显式点击下方按钮。" })
+            : t("msfile.home.noCandidate", { defaultValue: "本地没有该完整文件。" }),
         });
         return;
       }
-      if (candidates.length === 1) {
-        // 唯一候选会立即进入读取流程，但 Stat 结果仍要先写入状态，
-        // 这样用户可以看到真实的供应商状态，而不是只看到文件预览。
-        setState((previous) => ({ ...previous, stats: views }));
-        await beginSelected(task, candidates[0]!);
-      } else {
-        setState({
-          phase: "supplier-selection",
-          hash,
-          stats: views,
-          notice: t("msfile.home.chooseSupplier", { defaultValue: "请选择一个供应商；Seed 与所有 Block 将固定使用同一供应商。" }),
-        });
-      }
+      // 唯一候选（本地系统仓）立即进入读取流程；但 Stat 结果仍先写入状态，
+      // 这样用户可以看到真实的本地查询状态，而不是只看到文件预览。
+      setState((previous) => ({ ...previous, stats: views }));
+      await beginSelected(task, candidates[0]!);
     } catch (cause) {
       if (!isCurrent(task)) return;
       if (task.controller.signal.aborted || isAbortError(cause)) {
@@ -941,15 +882,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
         failTask(task, cause);
       }
     }
-  }, [abandonTask, beginSelected, configurationState, failTask, isCurrent, makeError, seedHashDraft, service, settingsSnapshot, startBitfsDemand, t, trade]);
-
-  const selectSupplier = useCallback((sourceId: string) => {
-    const task = taskRef.current;
-    if (!task || !isCurrent(task)) return;
-    const selection = task.stats.find((view) => view.entry.sourceId === sourceId)?.selection;
-    if (!selection) return;
-    void beginSelected(task, selection);
-  }, [beginSelected, isCurrent]);
+  }, [abandonTask, beginSelected, configurationState, failTask, isCurrent, makeError, seedHashDraft, seedTab, service, startBitfsDemand, t, trade]);
 
   const createDownloadUrl = useCallback((task: FetchTask): string | undefined => {
     if (task.downloadUrl) return task.downloadUrl;
@@ -1020,14 +953,35 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
     setState({ phase: "cancelled", hash, stats: [] });
   }, [abandonTask, state.hash, trade]);
 
-  const hasEnabledSupplier = settingsSnapshot?.suppliers.some((supplier) => supplier.enabled) ?? false;
+  // 价格杆：采购开始前只更新本页草稿（作为点购买时提交的上限）；采购进行中
+  // 防抖同步到后端策略器，实时改变此后准入与分配，不追溯已生效付款。
+  const handlePriceSliderChange = (tick: number) => {
+    if (!priceRange) return;
+    const value = bitfsPriceAtSliderTick(priceRange, tick).toString();
+    setForcedPriceDraft({ seedHashHex: state.hash, value, dirty: true });
+    const task = taskRef.current;
+    const demand = state.bitfsDemand;
+    const purchaseTaskId = demand?.existingPurchaseSessionId ?? demand?.taskId;
+    if (!task || !trade?.setDownloadPrice || !demand?.purchase || !isBitfsPurchaseActive(demand.purchase) || !purchaseTaskId) return;
+    if (priceSyncTimerRef.current !== undefined) clearTimeout(priceSyncTimerRef.current);
+    priceSyncTimerRef.current = setTimeout(() => {
+      priceSyncTimerRef.current = undefined;
+      if (!isCurrent(task)) return;
+      void trade.setDownloadPrice?.(task.hash, purchaseTaskId, value).catch((cause) => {
+        if (isCurrent(task)) setState((previous) => ({ ...previous, bitfsDemandError: makeError(cause).message }));
+      });
+    }, 250);
+  };
+
   const busy = isBusyPhase(state.phase);
+
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
   const canSubmit = vault === "unlocked" && Boolean(lifecycle.activePublicKeyHex);
   const mediaTaskId = taskRef.current?.id;
   const mediaTaskToken = mediaTaskId === undefined ? undefined : `${widgetInstanceId}:${String(mediaTaskId)}`;
   const hasTaskResult = Boolean(taskRef.current) && state.phase !== "failed" && state.phase !== "cancelled";
-  const candidateCount = state.stats.filter((view) => Boolean(view.selection)).length;
-  const hasRetryableStat = state.stats.some((view) => view.entry.status === "discovering" || view.entry.status === "network-error");
   const fileSummary = state.selected ?? state.stats.find(view => view.selection)?.selection;
   const summaryQuote = state.bitfsDemand?.quotes[0];
   const localResult = state.stats.find(view => view.entry.sourceKind === "local-bitfs")?.entry;
@@ -1037,8 +991,8 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
     <section className="msfile-home-file" aria-labelledby="msfile-home-file-title">
       <header className="msfile-home-file__header">
         <div>
-          <h3 id="msfile-home-file-title">{trade ? t("bitfs.buy.title", { defaultValue: "Buy a file" }) : t("msfile.home.title", { defaultValue: "获取文件" })}</h3>
-          <p>{trade ? t("bitfs.buy.description", { defaultValue: "Find sellers by Seed hash and compare signed quotes." }) : t("msfile.home.description", { defaultValue: "Read a file from the wallet or a configured supplier." })}</p>
+          <h3 id="msfile-home-file-title">{buyPresentation ? t("bitfs.buy.title", { defaultValue: "Buy a file" }) : t("msfile.home.title", { defaultValue: "获取文件" })}</h3>
+          <p>{buyPresentation ? t("bitfs.buy.description", { defaultValue: "Find sellers by Seed hash and compare signed quotes." }) : t("msfile.home.description", { defaultValue: "Read a file from the local wallet." })}</p>
         </div>
         {hasTaskResult ? <Button variant="ghost" size="sm" onClick={cancel}>{t("msfile.home.cancel", { defaultValue: "取消" })}</Button> : null}
       </header>
@@ -1078,16 +1032,6 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
           <AppLink to="/settings/msfile">{t("msfile.home.settings", { defaultValue: "打开本地文件设置" })}</AppLink>
         </div>
       ) : null}
-      {configurationState === "unconfigured" ? (
-        <div className="msfile-home-file__notice" role="status">
-          <p>{hasEnabledSupplier
-            ? t("msfile.home.config.priceMissing", { defaultValue: "请先保存全局 Seed/Block 金额上限。" })
-            : t("msfile.home.config.supplierMissing", { defaultValue: "请先启用至少一个供应商。" })}</p>
-          {trade && <p>{t("msfile.home.config.bitfsIndependent", { defaultValue: "BitFS 需求广播不依赖普通 MSFile 供应商；本地缺失时仍可收集 BitFS 报价。" })}</p>}
-          <AppLink to="/settings/msfile">{t("msfile.home.settings", { defaultValue: "打开本地文件设置" })}</AppLink>
-        </div>
-      ) : null}
-
       {state.error ? (
         <p className="msfile-home-file__error" role="alert">
           {state.error.message} <span className="msfile-home-file__diagnostic">{t("msfile.home.diagnostic", { defaultValue: "诊断代码" })}: <code>{state.error.code}</code></span>
@@ -1095,11 +1039,19 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
       ) : null}
       {state.bitfsPurchaseCompleted ? <p className="msfile-home-file__notice" role="status">{t("msfile.home.bitfs.purchaseCompleted")}</p> : null}
       {state.notice ? <p className="msfile-home-file__notice" role="status">{state.bitfsDemand?.existingPurchaseSessionId || state.bitfsDemand?.purchase ? t("msfile.purchase.taskCreated") : state.bitfsDemand?.quotes.length ? t("msfile.purchase.quotesReceived") : state.notice}</p> : null}
+      {trade && !seedTab && !state.bitfsDemand && state.phase === "local-miss" && state.stats.some(view => view.entry.sourceKind === "local-bitfs" && view.entry.status === "absent") ? (
+        <p className="msfile-home-file__notice">
+          <button type="button" onClick={() => {
+            const task = taskRef.current;
+            if (task && isCurrent(task)) startBitfsDemand(task);
+          }}>{t("msfile.home.bitfs.purchaseExplicit", { defaultValue: "通过 BitFS 发起购买" })}</button>
+        </p>
+      ) : null}
 
       {state.bitfsDemand || fileSummary ? (
         <section className="msfile-file-summary" aria-label={t("msfile.purchase.summary")}>
           <header className="msfile-section-heading"><div><span className="msfile-file-summary__eyebrow">{t("msfile.purchase.file")}</span><h3>{summaryQuote?.recommendedFilename ?? fileSummary?.filename ?? t("msfile.purchase.searching")}</h3></div><AppLink to="/bitfs/purchases">{t("msfile.purchase.history")}</AppLink></header>
-          <dl><div><dt>{t("msfile.purchase.size")}</dt><dd>{summaryQuote ? formatBytes(BigInt(summaryQuote.fileSizeBytes)) : fileSummary ? formatBytes(fileSummary.fileSizeBytes) : t("msfile.purchase.unknown")}</dd></div><div><dt>{t("msfile.purchase.blocks")}</dt><dd>{summaryQuote ? String((BigInt(summaryQuote.fileSizeBytes) + 262143n) / 262144n) : fileSummary ? String((fileSummary.fileSizeBytes + 262143n) / 262144n) : t("msfile.purchase.unknown")}</dd></div><div><dt>{t("msfile.purchase.localStatus")}</dt><dd>{localResult?.status === "available" ? t("msfile.purchase.available") : !localResult ? t("msfile.purchase.notChecked") : localResult.status === "discovering" ? t("msfile.purchase.checking") : t("msfile.purchase.noCompleteFile")}</dd></div></dl>
+          <dl><div><dt>{t("msfile.purchase.size")}</dt><dd>{summaryQuote ? formatBytes(BigInt(summaryQuote.fileSizeBytes)) : fileSummary ? formatBytes(fileSummary.fileSizeBytes) : t("msfile.purchase.unknown")}</dd></div><div><dt>{t("msfile.purchase.blocks")}</dt><dd>{summaryQuote ? String((BigInt(summaryQuote.fileSizeBytes) + 262143n) / 262144n) : fileSummary ? String((fileSummary.fileSizeBytes + 262143n) / 262144n) : t("msfile.purchase.unknown")}</dd></div><div><dt>{t("msfile.purchase.localStatus")}</dt><dd>{localResult?.status === "available" ? t("msfile.purchase.available") : !localResult ? t("msfile.purchase.notChecked") : t("msfile.purchase.noCompleteFile")}</dd></div></dl>
           <details><summary>{t("msfile.purchase.identifier")}</summary><code>{state.hash}</code></details>
         </section>
       ) : null}
@@ -1118,7 +1070,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
           <label htmlFor="msfile-home-bitfs-price-limit">{t("msfile.purchase.priceLimit")} <strong>{forcedPriceLimit} sats</strong></label>
           <input id="msfile-home-bitfs-price-limit" aria-label={t("msfile.purchase.filePriceLimit")} type="range" min={0} max={1000} step={1}
             value={bitfsSliderTickForPrice(priceRange, BigInt(forcedPriceLimit))}
-            onChange={event => setForcedPriceDraft({ seedHashHex: state.hash, value: bitfsPriceAtSliderTick(priceRange, Number(event.target.value)).toString(), dirty: true })} />
+            onChange={event => handlePriceSliderChange(Number(event.target.value))} />
           <span>{priceRange.min.toString()}–{priceRange.max.toString()} {t("msfile.purchase.priceUnit")}</span>
           <p>{t("msfile.purchase.priceHint")}</p>
         </section>
@@ -1128,47 +1080,31 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
         service={trade} demand={state.bitfsDemand} maximumPrice={forcedPriceLimit} onPurchase={startBitfsPurchase} /> : null}
 
       {state.stats.length > 0 ? (
-        <details className="msfile-home-file__suppliers" open={state.phase === "supplier-selection" && candidateCount > 1}>
-          <summary>{t("msfile.home.suppliers", { defaultValue: "文件来源与查询状态" })}</summary>
+        <details className="msfile-home-file__sources">
+          <summary>{t("msfile.home.localResult", { defaultValue: "本地查询状态" })}</summary>
           <ul>
             {state.stats.map((view) => (
               <li key={view.entry.sourceId} className={view.selection ? "is-candidate" : ""}>
-                <div className="msfile-home-file__supplier-head">
-                  <strong>{view.entry.sourceKind === "local-bitfs" ? t("msfile.purchase.localFile") : view.supplierName}</strong>
-                  <code title={view.entry.sourceId}>{view.entry.sourceKind === "local-bitfs" ? "local" : shortHex(view.entry.supplierPublicKeyHex)}</code>
+                <div className="msfile-home-file__source-head">
+                  <strong>{t("msfile.purchase.localFile")}</strong>
+                  <code title={view.entry.sourceId}>local</code>
                   <span className={`msfile-home-file__status msfile-home-file__status--${view.entry.status}`}>
                     {view.entry.status === "available" ? t("msfile.home.status.available", { defaultValue: "可获取" })
-                      : view.entry.status === "quoted" ? t("msfile.home.status.quoted", { defaultValue: "有报价" })
-                        : view.entry.status === "absent" ? t("msfile.home.status.absent", { defaultValue: "没有文件" })
-                          : view.entry.status === "discovering" ? t("msfile.home.status.discovering", { defaultValue: "发现中" })
-                            : t("msfile.home.status.networkError", { defaultValue: "暂时不可用" })}
+                      : view.entry.status === "absent" ? t("msfile.home.status.absent", { defaultValue: "没有文件" })
+                        : t("msfile.home.status.networkError", { defaultValue: "暂时不可用" })}
                   </span>
                 </div>
                 {view.selection ? (
-                  <>
-                    <dl className="msfile-home-file__metadata">
-                      <div><dt>{t("msfile.home.fileName", { defaultValue: "文件名" })}</dt><dd>{view.selection.filename}</dd></div>
-                      <div><dt>{t("msfile.home.fileSize", { defaultValue: "文件大小" })}</dt><dd>{formatBytes(view.selection.fileSizeBytes)}</dd></div>
-                      <div><dt>{t("msfile.home.mediaType", { defaultValue: "媒体类型" })}</dt><dd><code>{view.selection.mediaType || "(unknown)"}</code></dd></div>
-                    </dl>
-                    {view.entry.status === "quoted" ? (
-                      <p className="msfile-home-file__quote">
-                        {t("msfile.home.quote", { defaultValue: "报价" })}: Seed {view.entry.minSeedPriceSatoshis}–{view.entry.maxSeedPriceSatoshis} sats · Block {view.entry.minFullBlockPriceSatoshis}–{view.entry.maxFullBlockPriceSatoshis} sats
-                      </p>
-                    ) : null}
-                    {candidateCount > 1 && state.phase === "supplier-selection" ? (
-                      <Button size="sm" onClick={() => selectSupplier(view.entry.sourceId)}>
-                        {t("msfile.home.selectSupplier", { defaultValue: "选择此供应商" })}
-                      </Button>
-                    ) : null}
-                  </>
+                  <dl className="msfile-home-file__metadata">
+                    <div><dt>{t("msfile.home.fileName", { defaultValue: "文件名" })}</dt><dd>{view.selection.filename}</dd></div>
+                    <div><dt>{t("msfile.home.fileSize", { defaultValue: "文件大小" })}</dt><dd>{formatBytes(view.selection.fileSizeBytes)}</dd></div>
+                    <div><dt>{t("msfile.home.mediaType", { defaultValue: "媒体类型" })}</dt><dd><code>{view.selection.mediaType || "(unknown)"}</code></dd></div>
+                  </dl>
                 ) : (
-                  <p className="msfile-home-file__supplier-detail">
-                    {view.entry.status === "discovering"
-                      ? <>{t("msfile.home.discoveringDetail", { defaultValue: "供应商正在发现该 Seed，可稍后重试。" })} {t("msfile.home.discoveringRetry", { defaultValue: "可重试状态：约 {{ms}} ms 后重试。", ms: view.entry.retryAfterMs })}</>
-                      : view.entry.status === "network-error"
-                        ? t("msfile.home.networkDetail", { defaultValue: "供应商暂时不可用；这不是 absent。" })
-                          : t("msfile.home.absentDetail", { defaultValue: "该供应商没有此文件。" })}
+                  <p className="msfile-home-file__source-detail">
+                    {view.entry.status === "network-error"
+                      ? t("msfile.home.networkDetail", { defaultValue: "本地查询暂时失败；这不是 absent。" })
+                      : t("msfile.home.absentDetail", { defaultValue: "本地没有该完整文件。" })}
                   </p>
                 )}
               </li>
@@ -1181,7 +1117,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
         <section className="msfile-home-file__selected" aria-label={t("msfile.home.selectedFile", { defaultValue: "已选择文件" })}>
           <div className="msfile-home-file__selected-head">
             <strong>{t("msfile.purchase.preview")}</strong>
-            <span>{state.selected.filename} · {state.selected.supplierName}</span>
+            <span>{state.selected.filename}</span>
           </div>
           {(state.selected.previewDecision.kind === "audio" || state.selected.previewDecision.kind === "video") &&
           mediaTaskToken !== undefined &&
@@ -1202,7 +1138,6 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
               mediaBlockReadConcurrency={settingsSnapshot.mediaBlockReadConcurrency}
               globalSeedReadConcurrency={settingsSnapshot.globalSeedReadConcurrency}
               globalBlockReadConcurrency={settingsSnapshot.globalBlockReadConcurrency}
-              globalStatConcurrency={settingsSnapshot.globalStatConcurrency}
               canBlobDownload={state.selected.previewDecision.canBlobDownload}
               onDownload={handleDownload}
               t={t}
@@ -1257,7 +1192,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade }: { serv
       ) : null}
 
       {state.phase === "cancelled" ? <p className="msfile-home-file__hint" role="status">{t("msfile.home.cancelled", { defaultValue: "文件获取已取消。" })}</p> : null}
-      {state.hash && (state.phase === "failed" || (state.phase === "supplier-selection" && candidateCount === 0 && hasRetryableStat)) ? (
+      {state.hash && state.phase === "failed" ? (
         <Button variant="secondary" onClick={() => void submitQuery()}>{t("msfile.home.retry", { defaultValue: "重试" })}</Button>
       ) : null}
     </section>

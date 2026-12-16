@@ -7,7 +7,7 @@ export function createBitfsDemandMonitor() {
   let rows: MsFileHeardDemand[] = [];
   let lastReceivedAtMs: number | null = null;
   let activeChecks = 0;
-  let checks: Array<{ row: MsFileHeardDemand; scope: string; inspect: () => Promise<boolean> }> = [];
+  let checks: Array<{ row: MsFileHeardDemand; scope: string; inspect: () => boolean | Promise<boolean> }> = [];
   const pump = () => {
     while (activeChecks < 2 && checks.length) {
       const next = checks.shift()!;
@@ -38,7 +38,7 @@ export function createBitfsDemandMonitor() {
       if (scope !== currentScope) reset(currentScope);
       return { demands: rows.map(row => ({ ...row })), lastReceivedAtMs };
     },
-    record(currentScope: string, request: VerifiedHashRequest, receivedAtMs: number, hasContent: () => Promise<boolean>) {
+    record(currentScope: string, request: VerifiedHashRequest, receivedAtMs: number, hasContent: () => boolean | Promise<boolean>) {
       if (!isVerifiedHashRequest(request) || request.expires_at_ms <= receivedAtMs) return;
       if (scope !== currentScope) reset(currentScope);
       if (rows.some(row => row.requestMessageId === request.message_id && row.requesterPublicKeyHex === request.from_public_key)) return;

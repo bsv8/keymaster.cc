@@ -1,7 +1,8 @@
+import { syncVolumePricing } from "./volumePricing.js";
+import { syncVolumeCollector, type CollectorVolumeRecord } from "./volumeCollector.js";
 import { createMsFileVolumes } from "@keymaster/runtime/msfile-volumes";
-import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
-import { createWindowP2pMsFileTransport } from "./executorTransport.js";
 import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import { emitMsFileVolumeChange } from "./bitfs/volumeChanges.js";
 import { createMsFileWorkerService } from "./msfileWorkerService.js";
 import type { MsFileServiceImpl } from "./msfileService.js";
 
@@ -19,18 +20,18 @@ export interface MsFileWorkerLifecyclePorts {
   arbitrationServices?(): readonly import("@keymaster/contracts").MsFileArbitrationService[];
   assertAvailable(): void;
   session(): { unlocked: boolean; owner?: string; epoch: string };
-  fixtureTransport?(): Parameters<typeof createMsFileWorkerService>[0]["transport"] | undefined;
   configureSeller: NonNullable<Parameters<typeof createMsFileWorkerService>[0]["onSellerSettingsChanged"]> extends (...args: infer A) => unknown
   ? (service: MsFileServiceImpl, owner: string, settings: A[0]) => Promise<import("@keymaster/contracts").MsFileSellerRuntimeStatus> : never;
   changed(): void;
   revokeOperations(): void;
+  /** 解锁后立即恢复持久队列，随本次实例撤销。 */
+  startCollector(signal: AbortSignal): void;
+  /** 全仓采集通知（Worker 侧直达采集服务）。 */
+  collectorNotify?(record: CollectorVolumeRecord): Promise<void>;
 }
 
 /** single-flight 与候选实例隔离属于 MSFile；Host 不持有 service/stores。 */
 export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
-  let bridge: (() => WindowP2pExecutorBridge | undefined) | undefined;
-  function bindBridge(value: () => WindowP2pExecutorBridge | undefined) { bridge = value; return () => { if (bridge === value) bridge = undefined; }; }
-  function executor(...args: Parameters<WindowP2pExecutorBridge["request"]>) { const current = bridge?.(); if (!current) throw new Error("MSFile Worker bridge is unavailable"); return current.request(...args); }
   let service: MsFileServiceImpl | undefined;
   let stores: MsFileWorkerStores | undefined;
   let starting: Promise<MsFileServiceImpl> | undefined;
@@ -83,17 +84,29 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
     const pending = (async () => {
       let candidate: MsFileServiceImpl | undefined;
       const lifetime = new AbortController();
-      const files = createMsFileVolumes(lifetime.signal, crypto.randomUUID());
+      const files: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(lifetime.signal, crypto.randomUUID(), async change => {
+        emitMsFileVolumeChange(change);
+        await syncVolumePricing(change, lifetime.signal,
+          hash => candidate ? candidate.resetSellerFilePrice(hash) : Promise.resolve());
+        if (ports.collectorNotify) {
+          await syncVolumeCollector(files.volume, change, ports.collectorNotify);
+        }
+      });
       try {
         candidate = await createMsFileWorkerService({
           volumes: files, arbitrationServices: ports.arbitrationServices?.(),
-          stores: { ...boundStores, network: ports.network() }, transport: ports.fixtureTransport?.() ?? createWindowP2pMsFileTransport({ get available() { return bridge?.()?.available ?? false; }, request: executor }), assertFresh,
+          stores: { ...boundStores, network: ports.network() }, assertFresh,
           onSellerSettingsChanged: settings => ports.configureSeller(candidate!, owner, settings), notifyStateChange: ports.changed,
         });
         assertFresh();
         mounted = { lifetime, volumes: files };
         stores = boundStores;
         service = candidate;
+        try {
+          ports.startCollector(lifetime.signal);
+        } catch (error) {
+          console.error("MSFile collector startup failed", error);
+        }
         ports.changed();
         return candidate;
       } catch (error) {
@@ -113,5 +126,5 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
     signal.throwIfAborted();
     instance.setSellerRuntimeStatus(status);
   }
-  return { volumes, disposeInstance, bindBridge, executor, startSeller, ensure, revoke, dispose, service: () => service, stores: () => stores };
+  return { volumes, disposeInstance, startSeller, ensure, revoke, dispose, service: () => service, stores: () => stores };
 }

@@ -42,6 +42,7 @@ export interface CollectorSigner {
 }
 
 export interface CollectorServiceDeps {
+  volume: import("@keymaster/contracts").MsFileVolume;
   /** owner 文件句柄（msfiles 根）。 */
   files: BorrowedModuleFileStore;
   /** 当前 owner 的 Vault 签名能力；锁定后拒绝。 */
@@ -71,6 +72,7 @@ export class CollectorService {
   #testedEndpoint: string | null = null;
   #testSequence = 0;
   #sending = false;
+  #backfilling = false;
 
   constructor(deps: CollectorServiceDeps) {
     this.#deps = deps;
@@ -92,6 +94,7 @@ export class CollectorService {
     this.#started = true;
     this.#log("service.start");
     void this.#resumeInflightIfNeeded().catch(error => this.#log("resume.failed", String(error)));
+    void this.#backfill();
     this.#armHourly();
   }
 
@@ -154,6 +157,7 @@ export class CollectorService {
     let ready: boolean;
     try {
       ready = await this.#store.snapshot().then(doc => {
+        if (doc.config.enabled && doc.meta.backfillCursor !== null) void this.#backfill();
         if (!doc.config.enabled || doc.inflight) return false;
         if (Object.keys(doc.pending).length === 0) return false;
         return this.nowMs() - doc.meta.lastAttemptAt >= COLLECTOR_HOURLY_MS;
@@ -165,10 +169,44 @@ export class CollectorService {
     if (ready) await this.#submit("hourly");
   }
 
-  /** 自有导入文件完整入库后通知（购买/下载路径不调用）。 */
-  async notifyStored(input: { seedHashHex: string; fileName: string; mediaType: string; fileSizeBytes: string }): Promise<void> {
+  /** 每页与队列一起落盘。未完成时由下一次调度或解锁续扫，已完成不读仓。 */
+  async #backfill(): Promise<void> {
+    if (!this.#alive() || this.#backfilling) return;
+    this.#backfilling = true;
+    try {
+      const state = await this.#store.snapshot();
+      if (!state.config.enabled || state.meta.backfillCursor === null) return;
+      while (this.#alive()) {
+        const more = await this.#store.update(async doc => {
+          if (!this.#alive() || !doc.config.enabled || doc.meta.backfillCursor === null) return false;
+          const cursor = doc.meta.backfillCursor;
+          const page = await this.#deps.volume.search({ query: "", limit: 200, ...(cursor === undefined ? {} : { cursor }) });
+          if (!this.#alive()) throw new Error("MSFile collector session expired");
+          for (const { seedHashHex, fileName, description, mediaType, fileSizeBytes } of page.files) {
+            doc.descriptions[seedHashHex] = description;
+            collectorUpsert(doc.confirmed, doc.pending, { seedHashHex, fileName, description, mediaType, fileSizeBytes });
+          }
+          doc.meta.backfillCursor = page.nextCursor ?? null;
+          return page.nextCursor !== undefined;
+        });
+        await this.#maybeEarly();
+        if (!more) break;
+      }
+    } catch (error) {
+      if (this.#alive()) console.error("MSFile collector backfill failed", error);
+    } finally {
+      this.#backfilling = false;
+    }
+  }
+
+  /** 全仓文件完整入库、改名或更新备注后通知。待发送记录取最新注释（含初次导入附带注释与空字符串）。 */
+  async notifyStored(input: { seedHashHex: string; fileName: string; mediaType: string; fileSizeBytes: string; description?: string }): Promise<void> {
     const result = await this.#store.update((doc) => {
-      const record: CollectorRecord = { ...input, description: doc.descriptions[input.seedHashHex] ?? "" };
+      const description = input.description ?? doc.descriptions[input.seedHashHex] ?? "";
+      doc.descriptions[input.seedHashHex] = description;
+      const { description: _inputDescription, ...rest } = input;
+      void _inputDescription;
+      const record: CollectorRecord = { ...rest, description };
       return collectorUpsert(doc.confirmed, doc.pending, record);
     });
     if (result === "noop") return;
@@ -217,6 +255,7 @@ export class CollectorService {
   async updateConfig(input: MsFileCollectorConfigInput): Promise<MsFileCollectorConfig> {
     await this.#store.update(doc => {
       const config = doc.config;
+      if ("reset" in input || "enabled" in input) delete doc.meta.backfillCursor;
       if ("reset" in input && input.reset) {
         config.enabled = this.#deps.defaultEnabled;
         delete doc.userEnabled;
@@ -243,6 +282,7 @@ export class CollectorService {
     const config = await this.getConfig();
     this.#log("config.update", { enabled: config.enabled, count: config.endpoints.length });
     if (config.enabled && ("enabled" in input || "reset" in input)) {
+      void this.#backfill();
       void this.#resumeInflightIfNeeded().then(() => this.#maybeEarly())
         .catch(error => this.#log("resume.failed", String(error)));
     }

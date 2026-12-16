@@ -357,10 +357,13 @@ const aiSetup: PluginSetup = async ctx => {
     const service = bitfs(); if (!service) throw new Error("BitFS 不可用");
     return service.getSettingsSnapshot();
   } });
-  runtime.tools.register({ id: "msfile_stat", source: "MSFile", description: "按 Seed hash 查询本地与已配置 MSFile 供应商的文件名、大小、类型及可用性/报价；查询 hash 将发送给供应商，不读取付费内容或购买。", parameters: object({ seedHashHex: string(64) }, ["seedHashHex"]), available: () => !!msfile(), execute: async (args, context) => {
+  runtime.tools.register({ id: "msfile_stat", source: "MSFile", description: "按 Seed hash 查询本地系统仓的文件名、大小、类型及可用性；只查本地仓，不读取付费内容或购买。", parameters: object({ seedHashHex: string(64) }, ["seedHashHex"]), available: () => !!msfile(), execute: async (args, context) => {
     if (!/^[0-9a-f]{64}$/i.test(args.seedHashHex as string)) throw new Error("Seed hash 必须是 64 位十六进制");
     const service = msfile(); if (!service) throw new Error("MSFile 不可用");
-    return service.stat({ seedHashHex: args.seedHashHex as string, signal: context.signal });
+    // 单仓语义：只查询本地系统仓；缺失即 absent，不自动采购。
+    const seedHashHex = args.seedHashHex as string;
+    const local = await service.stat({ seedHashHex, signal: context.signal });
+    return { seedHashHex, sources: local.sources };
   } });
   runtime.tools.register({ id: "bitfs_quotes", source: "BitFS", description: "读取已存在的 BitFS 内容需求和已验证报价；不发布需求，不启动购买。", parameters: object({ seedHashHex: string(64) }, ["seedHashHex"]), available: () => !!bitfs()?.getBitfsDemand, execute: async args => {
     if (!/^[0-9a-f]{64}$/i.test(args.seedHashHex as string)) throw new Error("Seed hash 必须是 64 位十六进制");

@@ -245,7 +245,6 @@ const connectResources: I18nPluginResources = {
       "connect.center.pending": "Pending approvals",
       "connect.center.alertLabel": "Pending app approvals",
       "connect.center.operation": "App operation",
-      "connect.center.priceConfirmation": "MSFile price approval",
       "connect.center.review": "Review requests →",
       "connect.center.soundFailed": "Reminder sound did not play",
       "connect.center.dismiss": "Close",
@@ -255,7 +254,6 @@ const connectResources: I18nPluginResources = {
       "connect.center.noHistory": "No app activity yet.",
       "connect.center.connected": "Connected",
       "connect.center.disconnected": "Disconnected",
-      "connect.center.changePriceLimit": "Change file price limit",
       "connect.center.waitingApproval": "Awaiting approval",
       "connect.center.ended": "Connection ended",
       "connect.center.expired": "This connection has expired. Its previous requests can no longer be approved.",
@@ -673,7 +671,6 @@ const connectResources: I18nPluginResources = {
       "connect.center.pending": "待审批",
       "connect.center.alertLabel": "待处理应用授权",
       "connect.center.operation": "应用操作",
-      "connect.center.priceConfirmation": "MSFile 价格确认",
       "connect.center.review": "查看并处理 →",
       "connect.center.soundFailed": "提示音未播放",
       "connect.center.dismiss": "关闭",
@@ -683,7 +680,6 @@ const connectResources: I18nPluginResources = {
       "connect.center.noHistory": "还没有应用处理记录。",
       "connect.center.connected": "已连接",
       "connect.center.disconnected": "未连接",
-      "connect.center.changePriceLimit": "调整文件价格上限",
       "connect.center.waitingApproval": "等待授权",
       "connect.center.ended": "连接已结束",
       "connect.center.expired": "此连接已失效，不能继续批准旧请求。",
@@ -893,19 +889,6 @@ const connectPluginDefinition = {
       id: resourcePorts.applications.id, scope: "global", key: () => [resourcePorts.applications.id],
       load: async () => applicationHost.snapshot(), subscribe: (_args, _context, invalidate) => applicationHost.subscribe(invalidate), invalidation: "immediate",
     });
-      resources.register({ id: resourcePorts.approvals.id, scope: "active-key", key: (_args, context) => [resourcePorts.approvals.id, context.activePublicKeyHex ?? "none"],
-        load: async () => ({ approvals: ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY)?.listPendingApprovals() ?? [] }),
-        subscribe: (_args, _context, invalidate) => {
-          let current = ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY);
-          let off = current?.subscribe(invalidate) ?? (() => {});
-          const offConsumer = ctx.consumer.subscribe(() => {
-            if (ctx.consumer.status !== "active") return;
-            const next = ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY);
-            if (next === current) return;
-            off(); current = next; off = next?.subscribe(invalidate) ?? (() => {}); invalidate();
-          });
-          return () => { offConsumer(); off(); };
-        }, invalidation: "immediate" });
       const pages = ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view;
       const Launcher = bindConnectUi(ctx, MarketPage, apps);
       const Detail = bindConnectUi(ctx, AppDetailPage, apps);

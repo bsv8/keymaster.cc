@@ -1,16 +1,9 @@
-// MSFile 桶内种子存储：按 KeymasterFormats 的 msfiles/seeds、storage、meta
-// 组织内容。上传时的分块、摘要、种子哈希全部调用 `masterseed`
+// MSFile 专用文件仓的种子编排层：只消费 Runtime 绑定仓句柄（MsFileVolume），
+// 不接触任何路径存储。上传分块、摘要与种子哈希全部调用 `masterseed`
 // (`keymaster-seed-v1`) 官方 SDK；本文件只编排：
-//   - 源文件两遍读取的上传顺序（先算种子，再写块、种子、元数据）；
-//   - 桶内路径、元数据格式的严格解析与序列化；
-//   - 列表 join、读回组装与删除顺序。
-//
-// 布局（当前文件区 `files/` 下的相对路径）：
-//   - seeds/<seedhash>.ms                 原始种子字节
-//   - storage/<seedhash>/<blockhash>      原始块字节，文件名为块 SHA-256 小写 hex
-//   - meta/<seedhash>.json                文件名/类型/大小/块数/写入时间
-//
-// 本文件不接触 Provider、凭据或浏览器持久化，只使用受限 ModuleFileStore。
+//   - 源文件两遍读取（先算种子，再登记导入、写入缺失块、短事务提交）；
+//   - 验货内容（购买/NAS）的块→种子顺序提交，远端建议名只取末级名放根目录；
+//   - 按哈希读取完整内容、校验与已提交描述查询。
 
 import {
   BLOCK_SIZE_BIGINT,
@@ -21,26 +14,23 @@ import {
   readBlockHash,
   type RandomAccessSeed,
 } from "masterseed";
-import type { BorrowedModuleFileStore, ModuleFileListEntry } from "@keymaster/contracts";
+import type { MsFileFileEntry, MsFileSeedStat, MsFileSourceType, MsFileVolume } from "@keymaster/contracts";
+import { MsFileVolumeError, assertMsFileFileName } from "@keymaster/contracts";
 import { sanitizeMsFileFilename } from "../fileAssembly.js";
 import { normalizeMsFileMediaType } from "../filePreviewPolicy.js";
+import type { CommitContent, MsFileSeedMeta, MsFileSeedReadResult, MsFileSeedSource, MsFileSeedStoreProgress, MsFileSeedUploadResult, MsFileSeedVerifyResult } from "../msfile/public/types.js";
+export type { CommitContent, MsFileSeedEntry, MsFileSeedMeta, MsFileSeedReadResult, MsFileSeedSource, MsFileSeedStoreProgress, MsFileSeedUploadResult, MsFileSeedVerifyResult } from "../msfile/public/types.js";
 
-export const MSFILE_SEED_META_FORMAT = "keymaster.msfiles-meta";
-export const MSFILE_SEED_META_VERSION = 1;
-export const MSFILE_SEED_META_MAX_BYTES = 4 * 1024;
 export const MSFILE_SEED_BLOCK_WRITE_CONCURRENCY = 4;
 /** 经 Worker 直读/直写块时的并行度；Provider 往返延迟是主要成本。 */
 export const MSFILE_SEED_WORKER_BLOCK_CONCURRENCY = 8;
 export const MSFILE_SEED_BLOCK_READ_CONCURRENCY = 4;
 
-const META_FILE_PATTERN = /^meta\/([0-9a-f]{64})\.json$/u;
 const HASH_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 const MEDIA_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u;
-const MAX_FILE_NAME_BYTES = 255;
 const MAX_MEDIA_TYPE_BYTES = 255;
 const UINT64_MAX = 0xffffffffffffffffn;
 const DEFAULT_MEDIA_TYPE = "application/octet-stream";
-const LIST_PAGE_LIMIT = 200;
 
 /** 稳定错误码；页面按码映射 i18n，不解析 message。 */
 export type MsFileSeedStoreErrorCode =
@@ -51,6 +41,11 @@ export type MsFileSeedStoreErrorCode =
   | "missing-meta"
   | "missing-block"
   | "invalid-meta"
+  | "invalid-name"
+  | "already-exists"
+  | "stale-import"
+  | "not-found"
+  | "file-changed"
   | "integrity"
   | "cancelled"
   | "storage"
@@ -67,11 +62,7 @@ export function isMsFileSeedStoreError(value: unknown): value is MsFileSeedStore
   return value instanceof MsFileSeedStoreError;
 }
 
-/** KeymasterFormats《msfiles/meta/<seedhash>.json》的完整字段。 */
-import type { MsFileSeedMeta, MsFileSeedEntry, MsFileSeedSource, MsFileSeedStoreProgress, MsFileSeedUploadResult, MsFileSeedReadResult, MsFileSeedVerifyResult } from "../msfile/public/types.js";
-export type { MsFileSeedMeta, MsFileSeedEntry, MsFileSeedSource, MsFileSeedStoreProgress, MsFileSeedUploadResult, MsFileSeedReadResult, MsFileSeedVerifyResult } from "../msfile/public/types.js";
-
-/** meta 是完整入库的提交标记。 */
+/** 已提交内容的按哈希描述（代表文件行派生）。 */
 export interface MsFileLocalSeedDescriptor {
   meta: MsFileSeedMeta;
 }
@@ -95,108 +86,17 @@ function seedLayout(bytes: Uint8Array) {
   return { seedSize: BigInt(bytes.byteLength), blockCount: BigInt(bytes.byteLength / 32) };
 }
 
-function seedPath(seedHashHex: string): string {
-  return `seeds/${assertSeedHashHex(seedHashHex)}.ms`;
-}
-
-function metaPath(seedHashHex: string): string {
-  return `meta/${assertSeedHashHex(seedHashHex)}.json`;
-}
-
-function blockPath(seedHashHex: string, blockHashHex: string): string {
-  return `storage/${assertSeedHashHex(seedHashHex)}/${assertSeedHashHex(blockHashHex)}`;
-}
-
-function parseCanonicalUint64(value: unknown, label: string): string {
-  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/u.test(value)) fail("invalid-meta", `${label} must be a canonical decimal string`);
-  if (BigInt(value) > UINT64_MAX) fail("invalid-meta", `${label} exceeds uint64`);
-  return value;
-}
-
-function parseMetaFileName(value: unknown): string {
-  if (typeof value !== "string") fail("invalid-meta", "fileName must be a string");
-  const bytes = new TextEncoder().encode(value);
-  if (bytes.byteLength < 1 || bytes.byteLength > MAX_FILE_NAME_BYTES) fail("invalid-meta", "fileName length is invalid");
-  if (value === "." || value === ".." || value.includes("/") || value.includes("\\")) fail("invalid-meta", "fileName must be a basename");
-  if (/[\u0000-\u001f\u007f-\u009f]/u.test(value)) fail("invalid-meta", "fileName contains control characters");
-  return value;
-}
-
-function parseMetaMediaType(value: unknown): string {
-  if (typeof value !== "string") fail("invalid-meta", "mediaType must be a string");
-  const bytes = new TextEncoder().encode(value);
-  if (bytes.byteLength < 1 || bytes.byteLength > MAX_MEDIA_TYPE_BYTES) fail("invalid-meta", "mediaType length is invalid");
-  if (!MEDIA_TYPE_PATTERN.test(value)) fail("invalid-meta", "mediaType must be lower-case type/subtype");
-  return value;
-}
-
-function parseMetaStoredAt(value: unknown): string {
-  if (typeof value !== "string") fail("invalid-meta", "storedAt must be a string");
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed) || new Date(parsed).toISOString() !== value) fail("invalid-meta", "storedAt must be a canonical ISO-8601 UTC timestamp");
-  return value;
-}
-
-/**
- * 严格解析元数据；未知字段、字段不一致或与文件名不符时拒绝。
- * 校验通过后，`blockCount` 与 `seedSizeBytes`（== blockCount × 32）自洽，
- * `fileSizeBytes` 为实际字节总和（0 当且仅当空清单，且满足 blockCount ≤ fileSize ≤ blockCount × 262144）。
- */
-export function parseMsFileSeedMeta(bytes: Uint8Array, expectedSeedHashHex: string): MsFileSeedMeta {
-  const seedHashHex = assertSeedHashHex(expectedSeedHashHex);
-  if (bytes.byteLength === 0 || bytes.byteLength > MSFILE_SEED_META_MAX_BYTES) fail("invalid-meta", "meta file size is invalid");
-  let decoded: string;
-  try {
-    decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    fail("invalid-meta", "meta file is not valid UTF-8");
+export function seedBlockHashes(seedBytes: Uint8Array): string[] {
+  const hashes: string[] = [];
+  for (let offset = 0; offset + 32 <= seedBytes.byteLength; offset += 32) {
+    let hex = "";
+    for (const byte of seedBytes.subarray(offset, offset + 32)) hex += byte.toString(16).padStart(2, "0");
+    hashes.push(hex);
   }
-  let value: unknown;
-  try {
-    value = JSON.parse(decoded);
-  } catch {
-    fail("invalid-meta", "meta file is not valid JSON");
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) fail("invalid-meta", "meta file must be a JSON object");
-  const record = value as Record<string, unknown>;
-  const allowed = ["format", "version", "seedHashHex", "fileName", "mediaType", "fileSizeBytes", "blockCount", "seedSizeBytes", "storedAt"];
-  for (const key of Object.keys(record)) {
-    if (!allowed.includes(key)) fail("invalid-meta", `meta file has an unknown field: ${key}`);
-  }
-  if (record.format !== MSFILE_SEED_META_FORMAT || record.version !== MSFILE_SEED_META_VERSION) fail("invalid-meta", "meta format/version is invalid");
-  if (record.seedHashHex !== seedHashHex) fail("invalid-meta", "meta seedHashHex does not match its file name");
-  const fileName = parseMetaFileName(record.fileName);
-  const mediaType = parseMetaMediaType(record.mediaType);
-  const fileSizeBytes = parseCanonicalUint64(record.fileSizeBytes, "fileSizeBytes");
-  const rawBlockCount = record.blockCount;
-  if (typeof rawBlockCount !== "number" || !Number.isSafeInteger(rawBlockCount) || rawBlockCount < 0) fail("invalid-meta", "blockCount is invalid");
-  // 本地实际内容的一致性，不信任卖家声明长度：空清单当且仅当总字节为 0；
-  // 非空清单满足 blockCount <= fileSize <= blockCount × 262144（重复位置在最终文件中仍须拼接）。
-  if ((rawBlockCount === 0) !== (fileSizeBytes === "0")) fail("invalid-meta", "blockCount does not match fileSizeBytes");
-  if (BigInt(fileSizeBytes) > BigInt(rawBlockCount) * 262144n) fail("invalid-meta", "fileSizeBytes exceeds block capacity");
-  if (rawBlockCount > 0 && BigInt(fileSizeBytes) < BigInt(rawBlockCount)) fail("invalid-meta", "fileSizeBytes below block count");
-  const seedSizeBytes = parseCanonicalUint64(record.seedSizeBytes, "seedSizeBytes");
-  if (seedSizeBytes !== (BigInt(rawBlockCount) * 32n).toString()) fail("invalid-meta", "seedSizeBytes does not match blockCount");
-  const storedAt = parseMetaStoredAt(record.storedAt);
-  return { seedHashHex, fileName, mediaType, fileSizeBytes, blockCount: rawBlockCount, seedSizeBytes, storedAt };
+  return hashes;
 }
 
-export function serializeMsFileSeedMeta(meta: MsFileSeedMeta): Uint8Array {
-  const record = {
-    format: MSFILE_SEED_META_FORMAT,
-    version: MSFILE_SEED_META_VERSION,
-    seedHashHex: meta.seedHashHex,
-    fileName: meta.fileName,
-    mediaType: meta.mediaType,
-    fileSizeBytes: meta.fileSizeBytes,
-    blockCount: meta.blockCount,
-    seedSizeBytes: meta.seedSizeBytes,
-    storedAt: meta.storedAt,
-  };
-  return new TextEncoder().encode(`${JSON.stringify(record, null, 2)}\n`);
-}
-
-/** 把浏览器提供的信息收敛为规范内允许的 fileName。 */
+/** 把远端建议名收敛为安全末级名（购买/NAS 入库用）；无目录语义。 */
 export function sanitizeMsFileSeedFileName(value: string, fallback: string): string {
   return sanitizeMsFileFilename(value, fallback);
 }
@@ -210,6 +110,21 @@ export function normalizeMsFileSeedMediaType(value: string): string {
 
 function toStoreError(cause: unknown, fallback: MsFileSeedStoreErrorCode): MsFileSeedStoreError {
   if (isMsFileSeedStoreError(cause)) return cause;
+  if (cause instanceof MsFileVolumeError) {
+    switch (cause.code) {
+      case "invalid-name": return new MsFileSeedStoreError("invalid-name", cause.message);
+      case "already-exists": return new MsFileSeedStoreError("already-exists", cause.message);
+      case "stale-import": return new MsFileSeedStoreError("stale-import", cause.message);
+      case "not-found": return new MsFileSeedStoreError("not-found", cause.message);
+      case "invalid-hash": return new MsFileSeedStoreError("invalid-hash", cause.message);
+      case "cancelled": return new MsFileSeedStoreError("cancelled", cause.message);
+      case "invalid-source": return new MsFileSeedStoreError("invalid-source", cause.message);
+      case "invalid-description": return new MsFileSeedStoreError("invalid-source", cause.message);
+      case "invalid-import": return new MsFileSeedStoreError("integrity", cause.message);
+      case "import-not-found": return new MsFileSeedStoreError("stale-import", cause.message);
+      default: return new MsFileSeedStoreError(fallback, cause.message);
+    }
+  }
   if (isMasterSeedError(cause)) {
     switch (cause.code) {
       case ERROR_CODES.ABORTED: return new MsFileSeedStoreError("cancelled", cause.message);
@@ -283,51 +198,6 @@ async function runPool(
   if (signal?.aborted) fail("cancelled", "operation was cancelled");
 }
 
-async function putFile(store: BorrowedModuleFileStore, path: string, bytes: Uint8Array, signal: AbortSignal | undefined): Promise<void> {
-  try {
-    await store.put(path, bytes, signal === undefined ? {} : { signal });
-  } catch (cause) {
-    throw toStoreError(cause, "storage");
-  }
-}
-
-async function deleteFile(store: BorrowedModuleFileStore, path: string, signal: AbortSignal | undefined): Promise<void> {
-  try {
-    await store.delete(path, signal === undefined ? {} : { signal });
-  } catch (cause) {
-    throw toStoreError(cause, "storage");
-  }
-}
-
-async function getFile(store: BorrowedModuleFileStore, path: string, signal: AbortSignal | undefined): Promise<Uint8Array | undefined> {
-  try {
-    const object = await store.get(path, signal === undefined ? {} : { signal });
-    return object?.bytes;
-  } catch (cause) {
-    throw toStoreError(cause, "storage");
-  }
-}
-
-async function listPrefix(store: BorrowedModuleFileStore, prefix: string, signal: AbortSignal | undefined): Promise<ModuleFileListEntry[]> {
-  const files: ModuleFileListEntry[] = [];
-  let cursor: string | undefined;
-  try {
-    do {
-      const page = await store.list({
-        prefix,
-        ...(cursor === undefined ? {} : { cursor }),
-        limit: LIST_PAGE_LIMIT,
-        ...(signal === undefined ? {} : { signal }),
-      });
-      files.push(...page.files);
-      cursor = page.nextCursor;
-    } while (cursor !== undefined);
-  } catch (cause) {
-    throw toStoreError(cause, "storage");
-  }
-  return files;
-}
-
 async function createSeedBytesFromSource(
   source: MsFileSeedSource,
   signal: AbortSignal | undefined,
@@ -360,98 +230,147 @@ async function createSeedBytesFromSource(
   return { seedBytes, seedHashHex: info.seedHashHex, sourceSize: info.sourceSize, seedSize: info.seedSize, blockCount: info.blockCount };
 }
 
-/**
- * 上传一个源文件：两遍读取。
- *   1. `createSeed` 流式计算种子文件与 seed_hash；
- *   2. 按上传工具生成的块键逐块写入；
- *   3. 写种子文件，最后写元数据。
- * 重复上传同内容幂等覆盖；中断只留下无害孤儿块。
- */
-export async function storeMsFileSeed(input: {
-  store: BorrowedModuleFileStore;
-  source: MsFileSeedSource;
-  signal?: AbortSignal;
-  onProgress?(progress: MsFileSeedStoreProgress): void;
-  now?(): number;
-  /**
-   * 可选块写入通道：由 Coordinator 直写 owner 文件根。缺省时逐块写
-   * `store`（测试与降级路径）。无论哪条通道，块路径都由本模块决定。
-   */
-  putBlock?(seedHashHex: string, blockHashHex: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
-}): Promise<MsFileSeedUploadResult> {
-  const { store, source, signal, onProgress, putBlock } = input;
-  const now = input.now ?? Date.now;
+/** 仓首次使用时清理上轮中断的在途导入（候选不可见，只清登记与孤儿块）。 */
+const recoveredVolumes = new WeakSet<MsFileVolume>();
+export async function recoverVolumeImports(volume: MsFileVolume): Promise<void> {
+  if (recoveredVolumes.has(volume)) return;
+  recoveredVolumes.add(volume);
   try {
-    checkSourceSize(source);
-    const seed = await createSeedBytesFromSource(source, signal, onProgress);
-    const seedHashHex = seed.seedHashHex;
-    const randomAccess = createSeedRandomAccess(seed.seedBytes);
-    const totalBlocks = Number(seed.blockCount);
-    const totalBytes = seed.sourceSize.toString();
-    const writeBlock = putBlock === undefined
-      ? (seedHash: string, blockHash: string, bytes: Uint8Array, blockSignal: AbortSignal) => putFile(store, blockPath(seedHash, blockHash), bytes, blockSignal)
-      : async (seedHash: string, blockHash: string, bytes: Uint8Array, blockSignal: AbortSignal) => {
-        try {
-          await putBlock(seedHash, blockHash, bytes, blockSignal);
-        } catch (cause) {
-          throw toStoreError(cause, "storage");
-        }
-      };
-    const writeConcurrency = putBlock === undefined ? MSFILE_SEED_BLOCK_WRITE_CONCURRENCY : MSFILE_SEED_WORKER_BLOCK_CONCURRENCY;
-    let completedBlocks = 0;
-    await runPool(totalBlocks, writeConcurrency, signal, async (index, blockSignal) => {
-      const blockIndex = BigInt(index);
-      const digest = await readBlockHash(randomAccess, seed.seedSize, blockIndex, blockSignal);
-      const expectedSize = Number(expectedBlockSize(seed.sourceSize, blockIndex));
-      const bytes = await source.read(blockIndex * BLOCK_SIZE_BIGINT, expectedSize, { signal: blockSignal });
-      if (bytes.byteLength !== expectedSize) throw new MsFileSeedStoreError("source-changed", "source block size changed while storing");
-      await writeBlock(seedHashHex, digest.toHex(), bytes, blockSignal);
-      completedBlocks += 1;
-      onProgress?.({
-        phase: "storing-blocks",
-        completedBytes: (completedBlocks === totalBlocks ? seed.sourceSize : BigInt(completedBlocks) * BLOCK_SIZE_BIGINT).toString(),
-        totalBytes,
-        completedBlocks,
-        totalBlocks,
-      });
-    });
-    await putFile(store, seedPath(seedHashHex), seed.seedBytes, signal);
-    const meta: MsFileSeedMeta = {
-      seedHashHex,
-      fileName: sanitizeMsFileSeedFileName(source.name, seedHashHex),
-      mediaType: normalizeMsFileSeedMediaType(source.mediaType),
-      fileSizeBytes: seed.sourceSize.toString(),
-      blockCount: totalBlocks,
-      seedSizeBytes: seed.seedSize.toString(),
-      storedAt: new Date(now()).toISOString(),
-    };
-    await putFile(store, metaPath(seedHashHex), serializeMsFileSeedMeta(meta), signal);
-    return { entry: { seedHashHex, seedPresent: true, meta }, meta };
+    // 所有权在引擎内判定：只清理确认失去所有者的登记，活跃导入不受影响。
+    await volume.recoverStaleImports();
   } catch (cause) {
-    throw toStoreError(cause, "storage");
+    recoveredVolumes.delete(volume);
+    console.error("MSFile import recovery failed", cause);
   }
 }
 
+async function alreadyPresentBlocks(volume: MsFileVolume, seedHashHex: string, hashes: readonly string[]): Promise<Set<string>> {
+  const present = new Set<string>();
+  for (let offset = 0; offset < hashes.length; offset += 64) {
+    const chunk = hashes.slice(offset, offset + 64);
+    for (const hash of await volume.hasBlocks(seedHashHex, chunk)) present.add(hash);
+  }
+  return present;
+}
+
+function uploadResult(file: MsFileFileEntry, meta: MsFileSeedMeta): MsFileSeedUploadResult {
+  return { entry: { seedHashHex: file.seedHashHex, seedPresent: true, meta }, meta };
+}
+
+function metaFromFile(file: MsFileFileEntry, blockCount: number, seedSizeBytes: string): MsFileSeedMeta {
+  return {
+    seedHashHex: file.seedHashHex,
+    fileName: file.fileName,
+    description: file.description,
+    mediaType: file.mediaType,
+    fileSizeBytes: file.fileSizeBytes,
+    blockCount,
+    seedSizeBytes,
+    storedAt: file.storedAt,
+    sourceType: file.sourceType,
+    sourcePublicKeyHex: file.sourcePublicKeyHex,
+    createdAt: file.createdAt,
+  };
+}
+
+function metaFromStat(stat: MsFileSeedStat): MsFileSeedMeta {
+  return {
+    seedHashHex: stat.seedHashHex,
+    fileName: stat.fileName,
+    description: stat.description,
+    mediaType: stat.mediaType,
+    fileSizeBytes: stat.fileSizeBytes,
+    blockCount: stat.blockCount,
+    seedSizeBytes: stat.seedSizeBytes,
+    storedAt: stat.storedAt,
+    sourceType: stat.sourceType,
+    sourcePublicKeyHex: stat.sourcePublicKeyHex,
+    createdAt: stat.createdAt,
+  };
+}
+
 /**
- * 重命名条目：读回元数据、更换 fileName 后写回，其余字段不变。
- * 购买/下载路径不调用；调用方负责通知采集队列重新入队。
+ * 上传一个源文件：登记导入（不带路径语义）→ 流式算种子 → 跳过已存块写入
+ * 缺失块 → 短事务按哈希提交。文件名原文保留；相同哈希再次导入一律报错
+ * “文件已存在”，原记录（名称、注释、来源、时间、价格）不变。
+ * 提交前候选不可见，失败不触碰已提交内容。
  */
-export async function updateMsFileSeedFileName(input: {
-  store: BorrowedModuleFileStore;
-  seedHashHex: string;
-  fileName: string;
+export async function uploadToVolume(input: {
+  volume: MsFileVolume;
+  source: MsFileSeedSource;
+  fileName?: string;
+  description?: string;
+  sourceType: MsFileSourceType;
+  sourcePublicKeyHex: string;
+  createdAt?: string;
   signal?: AbortSignal;
-}): Promise<MsFileSeedMeta> {
-  const { store, signal } = input;
-  const seedHashHex = assertSeedHashHex(input.seedHashHex);
+  onProgress?(progress: MsFileSeedStoreProgress): void;
+}): Promise<{ file: MsFileFileEntry; seedHashHex: string }> {
+  const { volume, source, signal, onProgress } = input;
+  let registration: Awaited<ReturnType<MsFileVolume["beginImport"]>> | undefined;
+  let candidateHash: string | undefined;
   try {
-    const metaBytes = await getFile(store, metaPath(seedHashHex), signal);
-    if (!metaBytes) throw new MsFileSeedStoreError("missing-meta", "seed metadata is missing");
-    const meta = parseMsFileSeedMeta(metaBytes, seedHashHex);
-    const next: MsFileSeedMeta = { ...meta, fileName: sanitizeMsFileSeedFileName(input.fileName, seedHashHex) };
-    await putFile(store, metaPath(seedHashHex), serializeMsFileSeedMeta(next), signal);
-    return next;
+    await recoverVolumeImports(volume);
+    checkSourceSize(source);
+    const fileName = assertMsFileFileName(input.fileName ?? source.name);
+    registration = await volume.beginImport();
+    const seed = await createSeedBytesFromSource(source, signal, onProgress);
+    candidateHash = seed.seedHashHex;
+    await volume.declareImportCandidate(registration.importId, candidateHash);
+    const positionHashes = seedBlockHashes(seed.seedBytes);
+    const uniqueHashes = [...new Set(positionHashes)];
+    const present = await alreadyPresentBlocks(volume, candidateHash, uniqueHashes);
+    const missingPositions: number[] = [];
+    const seenMissing = new Set<string>();
+    positionHashes.forEach((hash, index) => {
+      if (!present.has(hash) && !seenMissing.has(hash)) {
+        seenMissing.add(hash);
+        missingPositions.push(index);
+      }
+    });
+    const randomAccess = createSeedRandomAccess(seed.seedBytes);
+    let completedBlocks = 0;
+    await runPool(missingPositions.length, MSFILE_SEED_BLOCK_WRITE_CONCURRENCY, signal, async (taskIndex, blockSignal) => {
+      const blockIndex = missingPositions[taskIndex]!;
+      const digest = await readBlockHash(randomAccess, seed.seedSize, BigInt(blockIndex), blockSignal);
+      const expectedSize = Number(expectedBlockSize(seed.sourceSize, BigInt(blockIndex)));
+      const bytes = await source.read(BigInt(blockIndex) * BLOCK_SIZE_BIGINT, expectedSize, { signal: blockSignal });
+      if (bytes.byteLength !== expectedSize) throw new MsFileSeedStoreError("source-changed", "source block size changed while storing");
+      await volume.putImportBlocks(registration!.importId, candidateHash!, [{ blockHashHex: digest.toHex(), bytes }], blockSignal);
+      completedBlocks += 1;
+      onProgress?.({
+        phase: "storing-blocks",
+        completedBytes: (completedBlocks === positionHashes.length ? seed.sourceSize : BigInt(completedBlocks) * BLOCK_SIZE_BIGINT).toString(),
+        totalBytes: seed.sourceSize.toString(),
+        completedBlocks,
+        totalBlocks: positionHashes.length,
+      });
+    });
+    const committed = await volume.commitImport({
+      importId: registration.importId,
+      seedHashHex: candidateHash,
+      seedBytes: seed.seedBytes,
+      fileName,
+      fileSizeBytes: seed.sourceSize.toString(),
+      blockCount: Number(seed.blockCount),
+      mediaType: normalizeMsFileSeedMediaType(source.mediaType),
+      ...(input.description === undefined ? {} : { description: input.description }),
+      sourceType: input.sourceType,
+      sourcePublicKeyHex: input.sourcePublicKeyHex,
+      createdAt: input.createdAt ?? new Date().toISOString(),
+    });
+    if (committed.status === "existing") {
+      fail("already-exists", "文件已存在：相同内容的 Seed Hash 已在系统仓中，本次导入未生效。");
+    }
+    return { file: committed.file, seedHashHex: candidateHash };
   } catch (cause) {
+    if (registration) {
+      try {
+        await volume.abortImport(registration.importId, candidateHash);
+      } catch (cleanupCause) {
+        console.error("MSFile import cleanup failed", cleanupCause);
+      }
+    }
     throw toStoreError(cause, "storage");
   }
 }
@@ -459,43 +378,87 @@ export async function updateMsFileSeedFileName(input: {
 /**
  * 提交经 BitFS 买方验货后的 Seed/Block。
  *
- * 写入顺序固定为 Block → Seed → meta；meta 是 available 的最后提交点。
- * 直接使用验货后的清单，按实际写入字节数生成元数据。
+ * 卖方建议名按原文保存（非法时回落安全名）；写入顺序为块 → 短事务提交，
+ * 提交前不可见。相同哈希已在库时复用原记录（保留首次来源与元数据），
+ * 不重复写入块内容。购买方公钥由调用方从原请求/任务恢复后传入。
  */
-export async function commitPurchasedMsFileContent(input: import("../msfile/public/types.js").CommitContent & { store: BorrowedModuleFileStore }): Promise<MsFileSeedUploadResult> {
-  const { store, signal } = input;
+export async function commitVerifiedToVolume(input: CommitContent & { volume: MsFileVolume }): Promise<MsFileSeedUploadResult> {
+  const { volume, signal } = input;
   const seedHashHex = input.seedHashHex;
-  const now = input.now ?? Date.now;
+  let registration: Awaited<ReturnType<MsFileVolume["beginImport"]>> | undefined;
   try {
+    await recoverVolumeImports(volume);
+    assertSeedHashHex(seedHashHex);
     const info = seedLayout(input.seedBytes);
     const totalBlocks = Number(info.blockCount);
     if (input.blocks && input.blocks.length !== totalBlocks) throw new MsFileSeedStoreError("integrity", "purchased block count does not match seed");
-    const randomAccess = createSeedRandomAccess(input.seedBytes);
-    let actualSize = 0n;
+    let fileName: string;
+    try {
+      fileName = assertMsFileFileName(input.fileName);
+    } catch {
+      fileName = sanitizeMsFileSeedFileName(input.fileName, seedHashHex);
+    }
+    registration = await volume.beginImport();
+    await volume.declareImportCandidate(registration.importId, seedHashHex);
+    const positionHashes = seedBlockHashes(input.seedBytes);
+    const uniqueHashes = [...new Set(positionHashes)];
+    const present = await alreadyPresentBlocks(volume, seedHashHex, uniqueHashes);
+    const committedStat = await volume.statSeed(seedHashHex);
+    // 每唯一块只取一次字节：缺失块取自验货来源并写入，已存块只量尺寸备求和。
+    const firstPositionByHash = new Map<string, number>();
+    positionHashes.forEach((hash, index) => {
+      if (!firstPositionByHash.has(hash)) firstPositionByHash.set(hash, index);
+    });
+    const sizeByHash = new Map<string, number>();
+    const missingHashes = uniqueHashes.filter((hash) => !present.has(hash));
     const concurrency = input.readBlock ? 2 : MSFILE_SEED_BLOCK_WRITE_CONCURRENCY;
-    await runPool(totalBlocks, concurrency, signal, async (index, blockSignal) => {
-      const digest = await readBlockHash(randomAccess, info.seedSize, BigInt(index), blockSignal);
+    await runPool(missingHashes.length, concurrency, signal, async (taskIndex, blockSignal) => {
+      const blockHashHex = missingHashes[taskIndex]!;
+      const index = firstPositionByHash.get(blockHashHex)!;
       const bytes = input.readBlock
-        ? await input.readBlock(index, digest.toHex(), blockSignal)
+        ? await input.readBlock(index, blockHashHex, blockSignal)
         : input.blocks[index];
       if (!(bytes instanceof Uint8Array)) throw new MsFileSeedStoreError("integrity", "purchased block is not bytes");
-      await putFile(store, blockPath(seedHashHex, digest.toHex()), bytes, blockSignal);
-      actualSize += BigInt(bytes.byteLength);
+      if (bytes.byteLength > 256 * 1024) throw new MsFileSeedStoreError("integrity", "purchased block exceeds limit");
+      sizeByHash.set(blockHashHex, bytes.byteLength);
+      await volume.putImportBlocks(registration!.importId, seedHashHex, [{ blockHashHex, bytes }], blockSignal);
     });
-    // meta 尚未存在，因此中断留下的块/Seed 不会被列表或 Stat 当成 available。
-    await putFile(store, seedPath(seedHashHex), input.seedBytes, signal);
-    const meta: MsFileSeedMeta = {
+    for (const blockHashHex of uniqueHashes) {
+      if (sizeByHash.has(blockHashHex)) continue;
+      if (input.blocks) {
+        sizeByHash.set(blockHashHex, input.blocks[firstPositionByHash.get(blockHashHex)!]!.byteLength);
+      } else if (committedStat) {
+        sizeByHash.set(blockHashHex, (await volume.getBlock(seedHashHex, blockHashHex)).byteLength);
+      } else {
+        const index = firstPositionByHash.get(blockHashHex)!;
+        const bytes = await input.readBlock!(index, blockHashHex, signal);
+        if (!(bytes instanceof Uint8Array)) throw new MsFileSeedStoreError("integrity", "purchased block is not bytes");
+        sizeByHash.set(blockHashHex, bytes.byteLength);
+      }
+    }
+    let actualSize = 0n;
+    for (const hash of positionHashes) actualSize += BigInt(sizeByHash.get(hash)!);
+    const committed = await volume.commitImport({
+      importId: registration.importId,
       seedHashHex,
-      fileName: sanitizeMsFileSeedFileName(input.fileName, seedHashHex),
-      mediaType: normalizeMsFileSeedMediaType(input.mediaType),
+      seedBytes: input.seedBytes,
+      fileName,
       fileSizeBytes: actualSize.toString(),
       blockCount: totalBlocks,
-      seedSizeBytes: info.seedSize.toString(),
-      storedAt: new Date(now()).toISOString(),
-    };
-    await putFile(store, metaPath(seedHashHex), serializeMsFileSeedMeta(meta), signal);
-    return { entry: { seedHashHex, seedPresent: true, meta }, meta };
+      mediaType: normalizeMsFileSeedMediaType(input.mediaType),
+      sourceType: input.sourceType ?? "purchase",
+      sourcePublicKeyHex: input.sourcePublicKeyHex,
+      createdAt: input.createdAt ?? new Date().toISOString(),
+    });
+    return uploadResult(committed.file, metaFromFile(committed.file, totalBlocks, String(input.seedBytes.byteLength)));
   } catch (cause) {
+    if (registration) {
+      try {
+        await volume.abortImport(registration.importId, seedHashHex);
+      } catch (cleanupCause) {
+        console.error("MSFile purchased commit cleanup failed", cleanupCause);
+      }
+    }
     throw toStoreError(cause, "storage");
   }
 }
@@ -522,337 +485,62 @@ export async function inspectPurchasedMsFileSeed(input: {
   }
 }
 
-/**
- * 列出全部条目：只读 `meta/` 前缀，一个 meta 文件对应一个条目。
- *
- * 列表阶段不做任何缺失检查：不列 `seeds/`、不读种子、不读块。seeds/ 与
- * storage/ 的存在性、块是否完整都留到读取/校验时懒检测。
- */
-export async function listMsFileSeeds(input: {
-  store: BorrowedModuleFileStore;
+/** 只按键读取已提交描述，不枚举块。 */
+export async function statVolumeSeed(input: {
+  volume: MsFileVolume;
+  seedHashHex: string;
   signal?: AbortSignal;
-}): Promise<MsFileSeedEntry[]> {
-  const { store, signal } = input;
+}): Promise<MsFileLocalSeedDescriptor | null> {
   try {
-    const metaFiles = await listPrefix(store, "meta/", signal);
-    const hashes: string[] = [];
-    for (const file of metaFiles) {
-      const match = META_FILE_PATTERN.exec(file.path);
-      if (match?.[1]) hashes.push(match[1]);
-    }
-    const metas = new Map<string, MsFileSeedMeta | null>();
-    await runPool(hashes.length, MSFILE_SEED_BLOCK_READ_CONCURRENCY, signal, async (index, itemSignal) => {
-      const hash = hashes[index]!;
-      try {
-        const bytes = await getFile(store, metaPath(hash), itemSignal);
-        if (!bytes) {
-          metas.set(hash, null);
-          return;
-        }
-        metas.set(hash, parseMsFileSeedMeta(bytes, hash));
-      } catch {
-        // 损坏或不可读的元数据：条目保留为 meta = null，不影响其它条目。
-        metas.set(hash, null);
-      }
-    });
-    const entries: MsFileSeedEntry[] = hashes.map((hash) => ({
-      seedHashHex: hash,
-      meta: metas.get(hash) ?? null,
-    }));
-    entries.sort((a, b) => {
-      const left = a.meta?.storedAt ?? "";
-      const right = b.meta?.storedAt ?? "";
-      return right.localeCompare(left) || a.seedHashHex.localeCompare(b.seedHashHex);
-    });
-    return entries;
+    const stat = await input.volume.statSeed(assertSeedHashHex(input.seedHashHex));
+    return stat ? { meta: metaFromStat(stat) } : null;
   } catch (cause) {
     throw toStoreError(cause, "storage");
   }
 }
 
-/** 只按键读取提交标记，不枚举块。 */
-export async function inspectLocalMsFileSeed(input: {
-  /** 当前 MSFile 文件区的根目录。 */
-  store: BorrowedModuleFileStore;
-  /** 要检查的 Seed Hash。 */
-  seedHashHex: string;
-  /** 取消当前索引或读取操作。 */
-  signal?: AbortSignal;
-}): Promise<MsFileLocalSeedDescriptor | null> {
-  const { store, seedHashHex, signal } = input;
-  const bytes = await getFile(store, metaPath(seedHashHex), signal);
-  return bytes ? { meta: parseMsFileSeedMeta(bytes, seedHashHex) } : null;
-}
-
-/** 从 Seed 取出范围内的块键，仅读取命中的块。 */
-export async function readLocalMsFileRange(input: {
-  store: BorrowedModuleFileStore;
-  seedHashHex: string;
-  offset: number;
-  length: number;
-  signal: AbortSignal;
-}): Promise<{ fileSizeBytes: number; mediaType: string; bytes?: Uint8Array } | undefined> {
-  const { store, seedHashHex, offset, length, signal } = input;
-  const metaBytes = await getFile(store, metaPath(seedHashHex), signal);
-  if (!metaBytes) return undefined;
-  const meta = parseMsFileSeedMeta(metaBytes, seedHashHex);
-  const blockSize = Number(BLOCK_SIZE_BIGINT);
-  const fileSizeBytes = Number(meta.fileSizeBytes);
-  if (!Number.isSafeInteger(fileSizeBytes)) fail("invalid-meta", "文件大小超出范围");
-  const descriptor = { fileSizeBytes, mediaType: meta.mediaType };
-  const end = Math.min(offset + length, fileSizeBytes);
-  if (offset >= end) return descriptor;
-  const first = Math.floor(offset / blockSize);
-  const last = Math.floor((end - 1) / blockSize);
-  const bytes = new Uint8Array(end - offset);
-  const seed = await readLocalMsFileSeed({ store, seedHashHex, signal });
-  const info = seedLayout(seed);
-  const seedAccess = createSeedRandomAccess(seed);
-  let written = 0;
-  for (let index = first; index <= last; index++) {
-    const hash = await readBlockHash(seedAccess, info.seedSize, BigInt(index), signal);
-    const block = await getFile(store, blockPath(seedHashHex, hash.toHex()), signal);
-    if (!block) fail("missing-block", "local Block 不存在");
-    const base = index * blockSize;
-    const part = block.subarray(Math.max(0, offset - base), Math.min(block.length, end - base));
-    bytes.set(part, written);
-    written += part.length;
-  }
-  signal.throwIfAborted();
-  return { ...descriptor, bytes: bytes.subarray(0, written) };
-}
-
-export async function readLocalMsFileSeed(input: {
-  store: BorrowedModuleFileStore;
-  seedHashHex: string;
-  signal?: AbortSignal;
-}): Promise<Uint8Array> {
-  const bytes = await getFile(input.store, seedPath(input.seedHashHex), input.signal);
-  if (!bytes) fail("missing-seed", "local Seed 不存在");
-  return bytes;
-}
-
-/** 文件区和 Seed 共同限定 Block 的键空间。 */
-export async function readLocalMsFileBlock(input: {
-  /** 当前 MSFile 文件区的根目录。 */
-  store: BorrowedModuleFileStore;
-  /** Block 所属 Seed Hash。 */
-  seedHashHex: string;
-  /** 要读取的 Block Hash。 */
-  blockHashHex: string;
-  /** 取消读取。 */
-  signal?: AbortSignal;
-}): Promise<Uint8Array> {
-  const { store, signal } = input;
-  const seedHashHex = input.seedHashHex;
-  const blockHashHex = input.blockHashHex;
-  const bytes = await getFile(store, blockPath(seedHashHex, blockHashHex), signal);
-  if (!bytes) throw new MsFileSeedStoreError("missing-block", "local Block 不存在");
-  return bytes;
-}
-
-/**
- * 批量按键读取授权所需的 Block。
- */
-export async function readLocalMsFileBlocks(input: {
-  /** 当前 MSFile 文件区的根目录。 */
-  store: BorrowedModuleFileStore;
-  /** 所有 Block 共同所属的 Seed Hash。 */
-  seedHashHex: string;
-  /** 按调用方需要的顺序提交的 Block Hash 清单；返回 Map 按 Hash 查询。 */
-  blockHashHexes: readonly string[];
-  /** 取消批量读取。 */
-  signal?: AbortSignal;
-}): Promise<Map<string, Uint8Array>> {
-  const seedHashHex = input.seedHashHex;
-  if (input.blockHashHexes.length === 0) return new Map();
-  if (input.blockHashHexes.length > 64) fail("invalid-hash", "a local block batch cannot exceed 64 hashes");
-
-  const requested = new Set<string>();
-  for (const hash of input.blockHashHexes) {
-    if (requested.has(hash)) fail("invalid-hash", "a local block batch cannot contain duplicate hashes");
-    requested.add(hash);
-  }
-
-  const hashes = [...requested];
-  const blocks = new Map<string, Uint8Array>();
-  await runPool(hashes.length, MSFILE_SEED_BLOCK_READ_CONCURRENCY, input.signal, async (index, signal) => {
-    const hash = hashes[index]!;
-    blocks.set(hash, await readLocalMsFileBlock({ store: input.store, seedHashHex, blockHashHex: hash, signal }));
-  });
-  return blocks;
-}
-
 /** 按 Seed 顺序读取块，保留重复位置。 */
-export async function readMsFileSeed(input: {
-  store: BorrowedModuleFileStore;
+export async function readVolumeSeed(input: {
+  volume: MsFileVolume;
   seedHashHex: string;
   signal?: AbortSignal;
   onProgress?(progress: MsFileSeedStoreProgress): void;
-  /** 可选块读取通道：由 Coordinator 直读 owner 文件根，绕过页面端口并发上限。 */
-  getBlock?(seedHashHex: string, blockHashHex: string, signal?: AbortSignal): Promise<Uint8Array | undefined>;
 }): Promise<MsFileSeedReadResult> {
-  const { store, signal, onProgress, getBlock } = input;
-  const seedHashHex = input.seedHashHex;
+  const { volume, signal, onProgress } = input;
   try {
-    const metaBytes = await getFile(store, metaPath(seedHashHex), signal);
-    if (!metaBytes) throw new MsFileSeedStoreError("missing-meta", "seed metadata is missing");
-    const meta = parseMsFileSeedMeta(metaBytes, seedHashHex);
-    const seedBytes = await getFile(store, seedPath(seedHashHex), signal);
-    if (!seedBytes) throw new MsFileSeedStoreError("missing-seed", "seed file is missing");
-    const info = seedLayout(seedBytes);
-    const totalBlocks = Number(info.blockCount);
-    const randomAccess = createSeedRandomAccess(seedBytes);
-    const totalBytes = meta.fileSizeBytes;
-    const readBlock = getBlock === undefined
-      ? (seedHash: string, blockHash: string, blockSignal: AbortSignal) => getFile(store, blockPath(seedHash, blockHash), blockSignal)
-      : async (seedHash: string, blockHash: string, blockSignal: AbortSignal) => {
-        try {
-          return await getBlock(seedHash, blockHash, blockSignal);
-        } catch (cause) {
-          throw toStoreError(cause, "storage");
-        }
-      };
-    const readConcurrency = getBlock === undefined ? MSFILE_SEED_BLOCK_READ_CONCURRENCY : MSFILE_SEED_WORKER_BLOCK_CONCURRENCY;
-    const parts: Uint8Array[] = new Array(totalBlocks);
-    let completedBlocks = 0;
-    let completedBytes = 0n;
-    await runPool(totalBlocks, readConcurrency, signal, async (index, blockSignal) => {
-      const blockIndex = BigInt(index);
-      const digest = await readBlockHash(randomAccess, info.seedSize, blockIndex, blockSignal);
-      const bytes = await readBlock(seedHashHex, digest.toHex(), blockSignal);
-      if (!bytes) throw new MsFileSeedStoreError("missing-block", `block ${index} is missing`);
-      parts[index] = bytes;
-      completedBlocks += 1;
-      completedBytes += BigInt(bytes.byteLength);
-      onProgress?.({
-        phase: "reading-blocks",
-        completedBytes: completedBytes.toString(),
-        totalBytes,
-        completedBlocks,
-        totalBlocks,
-      });
-    });
+    const seedHashHex = assertSeedHashHex(input.seedHashHex);
+    const stat = await volume.statSeed(seedHashHex);
+    if (!stat) throw new MsFileSeedStoreError("missing-meta", "seed metadata is missing");
+    const meta: MsFileSeedMeta = metaFromStat(stat);
+    let seedBytes: Uint8Array;
+    try {
+      seedBytes = await volume.getSeedBytes(seedHashHex);
+    } catch {
+      throw new MsFileSeedStoreError("missing-seed", "seed file is missing");
+    }
+    const positionHashes = seedBlockHashes(seedBytes);
+    let blocks: Map<string, Uint8Array>;
+    try {
+      blocks = await volume.getBlocks(seedHashHex, [...new Set(positionHashes)]);
+    } catch {
+      throw new MsFileSeedStoreError("missing-block", "local Block 不存在");
+    }
+    const parts = positionHashes.map((hash) => blocks.get(hash)!);
+    onProgress?.({ phase: "reading-blocks", completedBytes: meta.fileSizeBytes, totalBytes: meta.fileSizeBytes, completedBlocks: parts.length, totalBlocks: parts.length });
     return { meta, seedBytes, parts };
   } catch (cause) {
     throw toStoreError(cause, "storage");
   }
 }
 
-/**
- * 校验条目：只做存在性与结构完整性检查，不计算 SHA-256。
- *
- * 1. 读 meta（缺失或损坏时按未检查处理，不当作失败）；
- * 2. 读种子：存在性 + 长度必须是 32 的整数倍；只有拿到合法种子才能解析块路径；
- * 3. 与 meta 交叉校验块数/种子长度（meta 存在时）；
- * 4. 列 `storage/<seedhash>/` 一次，按种子里的去重 hash 逐一比对块文件是否存在。
- */
-export async function verifyMsFileSeed(input: {
-  store: BorrowedModuleFileStore;
+/** 校验条目：存在性与结构完整性检查，不计算 SHA-256。 */
+export async function verifyVolumeSeed(input: {
+  volume: MsFileVolume;
   seedHashHex: string;
   signal?: AbortSignal;
 }): Promise<MsFileSeedVerifyResult> {
-  const { store, signal } = input;
-  const seedHashHex = input.seedHashHex;
   try {
-    const metaBytes = await getFile(store, metaPath(seedHashHex), signal);
-    let meta: MsFileSeedMeta | null = null;
-    if (metaBytes) {
-      try {
-        meta = parseMsFileSeedMeta(metaBytes, seedHashHex);
-      } catch {
-        meta = null;
-      }
-    }
-    const seedBytes = await getFile(store, seedPath(seedHashHex), signal);
-    if (!seedBytes) {
-      return {
-        metaAvailable: meta !== null,
-        seedPresent: false,
-        seedValid: false,
-        metaConsistent: meta !== null,
-        blockCount: meta?.blockCount !== undefined ? String(meta.blockCount) : "0",
-        missingBlocks: 0,
-        complete: false,
-      };
-    }
-    const seedValid = seedBytes.byteLength % 32 === 0;
-    const blockCount = seedValid ? seedBytes.byteLength / 32 : 0;
-    const metaConsistent = meta === null
-      || (meta.blockCount === blockCount && BigInt(meta.seedSizeBytes) === BigInt(seedBytes.byteLength));
-    if (!seedValid) {
-      return { metaAvailable: meta !== null, seedPresent: true, seedValid: false, metaConsistent, blockCount: "0", missingBlocks: 0, complete: false };
-    }
-    const randomAccess = createSeedRandomAccess(seedBytes);
-    const seedSize = BigInt(seedBytes.byteLength);
-    const files = await listPrefix(store, `storage/${seedHashHex}/`, signal);
-    const prefix = `storage/${seedHashHex}/`;
-    const present = new Set<string>();
-    for (const file of files) {
-      if (file.path.startsWith(prefix)) present.add(file.path.slice(prefix.length));
-    }
-    const seen = new Set<string>();
-    let missingBlocks = 0;
-    for (let index = 0; index < blockCount; index += 1) {
-      const digest = await readBlockHash(randomAccess, seedSize, BigInt(index), signal);
-      const hex = digest.toHex();
-      if (seen.has(hex)) continue;
-      seen.add(hex);
-      if (!present.has(hex)) missingBlocks += 1;
-    }
-    return {
-      metaAvailable: meta !== null,
-      seedPresent: true,
-      seedValid: true,
-      metaConsistent,
-      blockCount: String(blockCount),
-      missingBlocks,
-      complete: metaConsistent && missingBlocks === 0,
-    };
-  } catch (cause) {
-    throw toStoreError(cause, "storage");
-  }
-}
-
-/**
- * 删除条目：先读种子（块路径的唯一权威），再删种子与元数据，最后按种子里的
- * 摘要逐个删除块。用摘要而不是列举 `storage/<hash>/`，避免一次性把所有块
- * 字节读进内存（Local IndexedDB 的列表会加载匹配对象的完整字节）。
- * 种子缺失或结构损坏时退回前缀列举。
- */
-export async function deleteMsFileSeed(input: {
-  store: BorrowedModuleFileStore;
-  seedHashHex: string;
-  signal?: AbortSignal;
-}): Promise<void> {
-  const { store, signal } = input;
-  const seedHashHex = input.seedHashHex;
-  try {
-    const seedBytes = await getFile(store, seedPath(seedHashHex), signal);
-    // 列表真值是 meta：先删它，条目立即从列表消失；再删种子和块。
-    await deleteFile(store, metaPath(seedHashHex), signal);
-    await deleteFile(store, seedPath(seedHashHex), signal);
-    if (seedBytes && seedBytes.byteLength % 32 === 0) {
-      const randomAccess = createSeedRandomAccess(seedBytes);
-      const blockCount = seedBytes.byteLength / 32;
-      const paths: string[] = [];
-      const seen = new Set<string>();
-      for (let index = 0; index < blockCount; index += 1) {
-        const digest = await readBlockHash(randomAccess, BigInt(seedBytes.byteLength), BigInt(index), signal);
-        const path = blockPath(seedHashHex, digest.toHex());
-        if (seen.has(path)) continue;
-        seen.add(path);
-        paths.push(path);
-      }
-      await runPool(paths.length, MSFILE_SEED_BLOCK_WRITE_CONCURRENCY, signal, async (index, blockSignal) => {
-        await deleteFile(store, paths[index]!, blockSignal);
-      });
-      return;
-    }
-    const blocks = await listPrefix(store, `storage/${seedHashHex}/`, signal);
-    await runPool(blocks.length, MSFILE_SEED_BLOCK_WRITE_CONCURRENCY, signal, async (index, blockSignal) => {
-      await deleteFile(store, blocks[index]!.path, blockSignal);
-    });
+    return await input.volume.verifySeed(assertSeedHashHex(input.seedHashHex));
   } catch (cause) {
     throw toStoreError(cause, "storage");
   }

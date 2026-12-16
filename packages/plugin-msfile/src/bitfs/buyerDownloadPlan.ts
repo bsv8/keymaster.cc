@@ -243,9 +243,9 @@ export function createBitfsBuyerDownloadPlan(input: {
     async registerPool(value) {
       const id = assertSession(value.sessionId);
       const seller = assertKey(value.sellerPublicKeyHex);
-      const blockPrice = assertAmount(value.fullBlockPriceSatoshis, true);
+      const blockPrice = assertAmount(value.fullBlockPriceSatoshis, false);
       const seedPrice = assertAmount(value.seedPriceSatoshis, false);
-      const budget = assertAmount(value.contentBudgetSatoshis, true);
+      const budget = assertAmount(value.contentBudgetSatoshis, false);
       const seedBudget = assertAmount(value.seedBudgetSatoshis, false);
       const blockBudget = assertAmount(value.blockBudgetSatoshis, false);
       if (typeof value.seedBudgetReserved !== "boolean") throw new Error("BitFS Seed 预算授权状态无效");
@@ -308,7 +308,7 @@ export function createBitfsBuyerDownloadPlan(input: {
       });
     },
     async completeSeed(sessionId, paidSatoshis) {
-      const paid = assertAmount(paidSatoshis, true);
+      const paid = assertAmount(paidSatoshis, false);
       await mutate((plan) => {
         if (plan.seedCompleted && plan.seedOwnerSessionId === sessionId) {
           const previous = needPool(plan, sessionId).seedCommittedSatoshis;
@@ -329,7 +329,7 @@ export function createBitfsBuyerDownloadPlan(input: {
     },
     async setBlockHashes(values) {
       const hashes = [...new Set(values.map(assertHash))];
-      if (hashes.length === 0) throw new Error("BitFS Seed 没有文件 Block");
+      // 空文件的已验签 Seed 清单为空数组：这是合法完成态（total=completed=0），不再拦截。
       await mutate((plan) => {
         if (!plan.seedCompleted) throw new Error("BitFS Seed 付款由 Kind 5/7 验收前不能登记 Block");
         if (plan.blockHashesHex && !same(plan.blockHashesHex, hashes)) throw new Error("BitFS 同 Seed 收到冲突的 Block Hash 清单");
@@ -454,7 +454,7 @@ export function createBitfsBuyerDownloadPlan(input: {
     },
     async completeBlock(sessionId, blockHashHex, paidSatoshis) {
       const hash = assertHash(blockHashHex);
-      const paid = assertAmount(paidSatoshis, true);
+      const paid = assertAmount(paidSatoshis, false);
       await mutate((plan) => {
         const block = plan.blocks[hash];
         if (block?.state === "completed" && block.sessionId === sessionId && block.paidSatoshis === paid) return { plan, result: undefined };
@@ -474,7 +474,7 @@ export function createBitfsBuyerDownloadPlan(input: {
     },
     async completeBlocks(sessionId, blocks) {
       const entries = blocks.map(({ blockHashHex, paidSatoshis }) => ({
-        hash: assertHash(blockHashHex), paid: assertAmount(paidSatoshis, true),
+        hash: assertHash(blockHashHex), paid: assertAmount(paidSatoshis, false),
       }));
       if (new Set(entries.map((entry) => entry.hash)).size !== entries.length) throw new Error("BitFS 批次含重复 Block");
       await mutate((plan) => {
@@ -559,7 +559,7 @@ function validate(value: unknown, owner: string, seed: string, size: string, fil
     if (rawBlock.state === "completed") {
       const reused = rawBlock.reused === true;
       if (reused && (sessionId !== "local-content" || rawBlock.paidSatoshis !== "0")) throw new Error("复用内容不能伪造本次付款");
-      blocks[hash] = { sessionId, state: "completed", paidSatoshis: assertAmount(rawBlock.paidSatoshis, !reused), ...(reused ? { reused: true as const } : {}) };
+      blocks[hash] = { sessionId, state: "completed", paidSatoshis: assertAmount(rawBlock.paidSatoshis, false), ...(reused ? { reused: true as const } : {}) };
     }
     else if (rawBlock.state === "claimed") blocks[hash] = { sessionId, state: "claimed" };
     else throw new Error("BitFS Block 归属状态无效");
@@ -585,9 +585,9 @@ function parsePool(value: unknown, id: string): BitfsBuyerDownloadPool {
   if (value.retired !== undefined && typeof value.retired !== "boolean") throw new Error("BitFS 下载计划退出标记无效");
   const pool: BitfsBuyerDownloadPool = {
     sessionId: id, sellerPublicKeyHex: assertKey(value.sellerPublicKeyHex),
-    fullBlockPriceSatoshis: assertAmount(value.fullBlockPriceSatoshis, true),
+    fullBlockPriceSatoshis: assertAmount(value.fullBlockPriceSatoshis, false),
     seedPriceSatoshis: assertAmount(value.seedPriceSatoshis, false),
-    contentBudgetSatoshis: assertAmount(value.contentBudgetSatoshis, true),
+    contentBudgetSatoshis: assertAmount(value.contentBudgetSatoshis, false),
     seedBudgetSatoshis: assertAmount(value.seedBudgetSatoshis, false),
     seedBudgetReserved: value.seedBudgetReserved,
     blockBudgetSatoshis: assertAmount(value.blockBudgetSatoshis, false),

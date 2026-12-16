@@ -371,7 +371,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
   function restoreWindowP2pError(value: unknown): Error & WindowP2pExecutorError {
     if (value && typeof value === "object") {
       const item = value as Partial<WindowP2pExecutorError>;
-      if ((item.domain === "window-p2p" || item.domain === "sat-transport" || item.domain === "msfile-transport")
+      if ((item.domain === "window-p2p" || item.domain === "sat-transport")
         && typeof item.code === "string" && item.code.length > 0 && typeof item.message === "string"
         && (item.sentBoundary === undefined || item.sentBoundary === "not-sent" || item.sentBoundary === "unknown")) {
         const error = new Error(item.message) as Error & WindowP2pExecutorError;
@@ -846,7 +846,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
   async function executeWindowP2pExecutorRequest(request: WindowP2pExecutorRequest, actualClientId: string): Promise<CoordinatorResponse> {
     if (ports.admission.disconnected(actualClientId)) return ports.admission.response(request.requestId);
     if (request.kind === "window-p2p.executor.acquire") {
-      if ((request.network ?? "msfile") !== ports.network) {
+      if (request.network !== ports.network) {
         request.executorPort?.close();
         return executorIdentityError(request.requestId, "Invalid Window network", "validation-error");
       }

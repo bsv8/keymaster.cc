@@ -1,23 +1,23 @@
-// 普通偏好由 Settings 管理，应用授权额度及使用记录仍归 MSFile。
+// 普通偏好由 Settings 管理，应用使用记录仍归 MSFile（读取限价覆盖已随 V2 移除）。
 import type {
   BsvNetwork,
   BorrowedModuleFileStore,
   MsFileAppIdentityKey,
-  MsFileAppPriceOverride,
   MsFileBitfsBuyerSettings,
-  MsFileGlobalPriceSettings,
   MsFileReadConcurrencySettings,
+  MsFileSellerFilePrice,
+  MsFileSellerFilePrices,
+  MsFileSellerSystemPricing,
   MsFileSellerSettings,
-  MsFileSupplierConfig,
   SettingsService,
 } from "@keymaster/contracts";
 import {
   settingsGroup,
   canonicalOrigin,
-  msFileDefaultPriceSettings,
   msFileReadConcurrencyDefaults,
   msFileBitfsBuyerSettingsDefault,
   msFileDefaultSellerSettings,
+  isValidMsFileHashHex,
   isValidMsFileSupplierPublicKeyHex,
   msFileAppPolicyKeyString,
   normalizeMsFileReadConcurrencySettings,
@@ -31,22 +31,17 @@ const APP_SETTINGS_FILE = "app-settings.json";
 const APP_SETTINGS_FORMAT = "keymaster.app-settings";
 /** 单文件上限，与 KeymasterFormats 文档一致。 */
 const MAX_APP_SETTINGS_FILE_BYTES = 16 * 1024;
-const MAX_SUPPLIERS = 64;
-const MAX_SUPPLIER_NAME_BYTES = 200;
-const MAX_ADDRESSES_PER_SUPPLIER = 16;
-const MAX_ADDRESS_BYTES = 2_048;
 const MAX_APP_NAME_LENGTH = 256;
+/** 逐文件独立售价表（按 Seed Hash），存于 msfile 模块根。 */
+const SELLER_FILE_PRICES_FILE = "seller-file-prices.json";
+const SELLER_FILE_PRICES_FORMAT = "keymaster.seller-file-prices";
+const MAX_SELLER_FILE_PRICES_BYTES = 16 * 1024 * 1024;
+const MAX_SELLER_FILE_PRICES = 100_000;
 
 export interface MsFileRepository {
   /** 当前钱包网络；所有缺省值查询以此显式网络为准。 */
   getNetwork(): BsvNetwork;
-  /** 已绑定钱包网络的缺省价格；没有网络时不猜测。 */
-  defaultPriceSettings?(): MsFileGlobalPriceSettings;
   getGlobalSettings(): Promise<MsFileGlobalSettingsSnapshot | null>;
-  /** 局部保存：仅合并明确提交的字段，即使等于缺省也保留为显式选择。 */
-  putGlobalSettings(settings: Partial<MsFileGlobalPriceSettings>, updatedAt: number): Promise<void>;
-  /** 删除用户设置字段：keys 缺席即清空该范围全部用户设置，业务数据保留。 */
-  resetGlobalSettings(keys?: (keyof MsFileGlobalPriceSettings)[]): Promise<void>;
   putReadConcurrencySettings(settings: Partial<MsFileReadConcurrencySettings>, updatedAt: number): Promise<void>;
   resetReadConcurrencySettings(keys?: (keyof MsFileReadConcurrencySettings)[]): Promise<void>;
   putMediaBlockReadConcurrency(settings: { mediaBlockReadConcurrency: number } | number, updatedAt: number): Promise<void>;
@@ -54,23 +49,21 @@ export interface MsFileRepository {
   getSellerSettings(): Promise<MsFileSellerSettings>;
   putSellerSettings(settings: Partial<MsFileSellerSettings>, updatedAt: number): Promise<void>;
   resetSellerSettings(keys?: (keyof MsFileSellerSettings)[]): Promise<void>;
+  /** 读取系统仓价格层（系统统一价与逐文件价）；独立于 BitFS 全局价。 */
+  getSellerSystemPricing(): Promise<MsFileSellerSystemPricing>;
+  /** 整体替换系统仓价格层。 */
+  putSellerSystemPricing(pricing: MsFileSellerSystemPricing): Promise<void>;
   /** 通过 Settings 读取生效的买方策略。 */
   getBitfsBuyerSettings(): Promise<MsFileBitfsBuyerSettings>;
   /** 局部保存买方策略：仅合并明确提交的字段。 */
   putBitfsBuyerSettings(settings: Partial<MsFileBitfsBuyerSettings>, updatedAt: number): Promise<void>;
   resetBitfsBuyerSettings(keys?: (keyof MsFileBitfsBuyerSettings)[]): Promise<void>;
   /** 查询用户原始设置（Overrides），用于设置页展示来源与恢复。 */
-  getUserOverrides?(): Promise<{ priceLimits?: Partial<MsFileGlobalPriceSettings>; readConcurrency?: Partial<MsFileReadConcurrencySettings> }>;
+  getUserOverrides?(): Promise<{ readConcurrency?: Partial<MsFileReadConcurrencySettings> }>;
   getBuyerOverrides?(): Promise<Partial<MsFileBitfsBuyerSettings>>;
   getSellerOverrides?(): Promise<Partial<MsFileSellerSettings>>;
-  listSuppliers(): Promise<MsFileSupplierConfig[]>;
-  getSupplier(supplierPublicKeyHex: string): Promise<MsFileSupplierConfig | null>;
-  upsertSupplier(config: MsFileSupplierConfig): Promise<void>;
-  deleteSupplier(supplierPublicKeyHex: string): Promise<void>;
   listAppPolicies(): Promise<StoredAppPolicyRow[]>;
   getAppPolicy(key: MsFileAppIdentityKey): Promise<StoredAppPolicyRow | null>;
-  putAppPolicy(record: StoredAppPolicyRow): Promise<void>;
-  deleteAppPolicy(key: MsFileAppIdentityKey): Promise<void>;
   listAppUsages(): Promise<StoredAppUsageRow[]>;
   touchAppUsage(key: MsFileAppIdentityKey, appName: string, now: number): Promise<void>;
   close(): void;
@@ -79,7 +72,6 @@ export interface MsFileRepository {
 export interface StoredAppPolicyRow {
   policyKey: string;
   key: MsFileAppIdentityKey;
-  override: MsFileAppPriceOverride;
   updatedAt: number;
 }
 
@@ -92,11 +84,9 @@ export interface StoredAppUsageRow {
 }
 
 export interface MsFileGlobalSettingsSnapshot {
-  settings: MsFileGlobalPriceSettings | null;
   mediaBlockReadConcurrency?: number;
   globalSeedReadConcurrency?: number;
   globalBlockReadConcurrency?: number;
-  globalStatConcurrency?: number;
   updatedAt: number | null;
   /** 当前 Key 的卖方配置。 */
   sellerSettings: MsFileSellerSettings;
@@ -117,7 +107,7 @@ export interface MsFileRepositoryStores {
   ownerPublicKeyHex: string;
   settings: BorrowedModuleFileStore;
   appSettings: BorrowedModuleFileStore;
-  /** Settings 统一读写入口：买方、卖方、价格、并发和供应商配置。 */
+  /** Settings 统一读写入口：买方、卖方、价格与并发配置。 */
   settingsService: () => import("@keymaster/contracts").SettingsService;
 }
 
@@ -125,7 +115,8 @@ interface StoredAppEntry {
   name: string;
   firstSeenAt: string;
   lastSeenAt: string;
-  msfiles?: MsFileAppPriceOverride;
+  // 历史 msfiles（应用级读取限价覆盖）与曾写入的名称映射字段读取时忽略，回写时不再产生；
+  // 已存可选字段不参与解析或新写入，也不因移除名称功能清空授权数据。
 }
 
 function fail(message: string): never {
@@ -165,28 +156,6 @@ function parseIsoTimestamp(value: unknown, label: string): string {
   return new Date(parsed).toISOString();
 }
 
-function parseSupplier(value: unknown, index: number): MsFileSupplierConfig {
-  const label = `msfile.suppliers[${index}]`;
-  const record = expectRecord(value, label);
-  assertKnownKeys(record, ["name", "publicKeyHex", "addresses", "enabled"], label);
-  const name = typeof record.name === "string" ? record.name.trim() : "";
-  if (name.length === 0 || new TextEncoder().encode(name).length > MAX_SUPPLIER_NAME_BYTES) fail(`${label}.name is invalid`);
-  const publicKeyHex = typeof record.publicKeyHex === "string" ? record.publicKeyHex.toLowerCase() : "";
-  if (!isValidMsFileSupplierPublicKeyHex(publicKeyHex)) fail(`${label}.publicKeyHex is invalid`);
-  if (!Array.isArray(record.addresses) || record.addresses.length < 1 || record.addresses.length > MAX_ADDRESSES_PER_SUPPLIER) {
-    fail(`${label}.addresses is invalid`);
-  }
-  const addresses: string[] = [];
-  for (const entry of record.addresses) {
-    if (typeof entry !== "string") fail(`${label}.addresses is invalid`);
-    const address = entry.trim();
-    if (address.length === 0 || address.length > MAX_ADDRESS_BYTES) fail(`${label}.addresses is invalid`);
-    if (!addresses.includes(address)) addresses.push(address);
-  }
-  if (typeof record.enabled !== "boolean") fail(`${label}.enabled is invalid`);
-  return { name, supplierPublicKeyHex: publicKeyHex, addresses, enabled: record.enabled };
-}
-
 function parseAppEntry(value: unknown, origin: string): StoredAppEntry {
   const label = `MSFile app settings origins.${origin}`;
   const record = expectRecord(value, label);
@@ -194,15 +163,7 @@ function parseAppEntry(value: unknown, origin: string): StoredAppEntry {
   const firstSeenAt = parseIsoTimestamp(record.firstSeenAt, `${label}.firstSeenAt`);
   const lastSeenAt = parseIsoTimestamp(record.lastSeenAt, `${label}.lastSeenAt`);
   if (Date.parse(lastSeenAt) < Date.parse(firstSeenAt)) fail(`${label}.lastSeenAt is before firstSeenAt`);
-  let msfiles: MsFileAppPriceOverride | undefined;
-  if (record.msfiles !== undefined) {
-    const section = expectRecord(record.msfiles, `${label}.msfiles`);
-    assertKnownKeys(section, ["seedMaxPriceSatoshis", "blockMaxPriceSatoshis"], `${label}.msfiles`);
-    const sanitized = sanitizeAppOverride(section);
-    if (sanitized === undefined && Object.keys(section).length > 0) fail(`${label}.msfiles is invalid`);
-    msfiles = sanitized;
-  }
-  return { name: record.name, firstSeenAt, lastSeenAt, ...(msfiles === undefined ? {} : { msfiles }) };
+  return { name: record.name, firstSeenAt, lastSeenAt };
 }
 
 function parseAppSettingsFile(bytes: Uint8Array): Map<string, StoredAppEntry> {
@@ -235,31 +196,94 @@ function serializeAppSettingsFile(
       name: entry.name,
       firstSeenAt: entry.firstSeenAt,
       lastSeenAt: entry.lastSeenAt,
-      ...(entry.msfiles === undefined ? {} : { msfiles: { ...entry.msfiles } }),
     };
   }
   return encodeJsonObject({ format: APP_SETTINGS_FORMAT, version: 2, origins: record });
 }
 
-export function isValidPersistedSupplier(value: unknown): value is MsFileSupplierConfig {
-  if (typeof value !== "object" || value === null) return false;
-  const record = value as Partial<MsFileSupplierConfig>;
-  return typeof record.name === "string" && isValidMsFileSupplierPublicKeyHex(record.supplierPublicKeyHex) && Array.isArray(record.addresses) && record.addresses.length > 0 && record.addresses.every((address) => typeof address === "string") && typeof record.enabled === "boolean";
+interface StoredSellerFilePrice extends MsFileSellerFilePrice { updatedAt: string }
+
+interface StoredSellerSystemPricing {
+  prices: StoredSellerFilePrice | null;
+  files: Map<string, StoredSellerFilePrice>;
 }
 
-export function sanitizeAppOverride(input: unknown): MsFileAppPriceOverride | undefined {
-  if (typeof input !== "object" || input === null) return undefined;
-  const record = input as Record<string, unknown>;
-  const override: MsFileAppPriceOverride = {};
-  let found = false;
-  for (const field of ["seedMaxPriceSatoshis", "blockMaxPriceSatoshis"] as const) {
-    const value = record[field];
-    if (value === undefined) continue;
-    if (normalizeMsFileSatoshiAmount(value) === undefined) return undefined;
-    override[field] = value as string;
-    found = true;
+function parseStoredSellerPrice(entry: unknown, label: string): StoredSellerFilePrice {
+  const record = expectRecord(entry, label);
+  assertKnownKeys(record, ["seedPriceSatoshis", "fullBlockPriceSatoshis", "updatedAt"], label);
+  const seedPriceSatoshis = normalizeMsFileSatoshiAmount(record.seedPriceSatoshis);
+  const fullBlockPriceSatoshis = normalizeMsFileSatoshiAmount(record.fullBlockPriceSatoshis);
+  if (seedPriceSatoshis === undefined || fullBlockPriceSatoshis === undefined) fail(`${label} has an invalid price`);
+  return {
+    seedPriceSatoshis,
+    fullBlockPriceSatoshis,
+    updatedAt: parseIsoTimestamp(record.updatedAt, `${label}.updatedAt`),
+  };
+}
+
+function parseStoredSellerFiles(recordValue: unknown, label: string): Map<string, StoredSellerFilePrice> {
+  const filesRecord = expectRecord(recordValue, `${label} files`);
+  const entries = Object.entries(filesRecord);
+  if (entries.length > MAX_SELLER_FILE_PRICES) fail(`${label} has too many entries`);
+  const files = new Map<string, StoredSellerFilePrice>();
+  for (const [seedHashHex, entry] of entries) {
+    if (!isValidMsFileHashHex(seedHashHex)) fail(`${label} has an invalid seed hash: ${seedHashHex}`);
+    files.set(seedHashHex, parseStoredSellerPrice(entry, `${label} files.${seedHashHex}`));
   }
-  return found ? override : undefined;
+  return files;
+}
+
+/**
+ * 系统仓价格文件：v3 为当前单层格式；v1（仅系统逐文件价）与 v2（按仓分桶）
+ * 只读取其中的系统层，应用仓价格随硬切换不再使用。
+ */
+function parseSellerSystemPricingFile(bytes: Uint8Array): StoredSellerSystemPricing {
+  const label = "Keymaster seller file prices";
+  const raw = decodeJsonObject(bytes, MAX_SELLER_FILE_PRICES_BYTES, label);
+  if (raw.format !== SELLER_FILE_PRICES_FORMAT) fail(`${label} format/version is invalid`);
+  if (raw.version === 1) {
+    assertKnownKeys(raw, ["format", "version", "files"], label);
+    return { prices: null, files: parseStoredSellerFiles(raw.files, label) };
+  }
+  if (raw.version === 2) {
+    assertKnownKeys(raw, ["format", "version", "buckets"], label);
+    const bucketsRecord = expectRecord(raw.buckets, `${label} buckets`);
+    const system = bucketsRecord["system"];
+    if (system === undefined) return { prices: null, files: new Map() };
+    const record = expectRecord(system, `${label} buckets.system`);
+    assertKnownKeys(record, ["prices", "files"], `${label} buckets.system`);
+    return {
+      prices: record.prices === null ? null : parseStoredSellerPrice(record.prices, `${label} buckets.system.prices`),
+      files: parseStoredSellerFiles(record.files, `${label} buckets.system`),
+    };
+  }
+  if (raw.version !== 3) fail(`${label} format/version is invalid`);
+  assertKnownKeys(raw, ["format", "version", "prices", "files"], label);
+  return {
+    prices: raw.prices === null ? null : parseStoredSellerPrice(raw.prices, `${label}.prices`),
+    files: parseStoredSellerFiles(raw.files, label),
+  };
+}
+
+function serializeStoredSellerPrice(price: StoredSellerFilePrice): Record<string, unknown> {
+  return {
+    seedPriceSatoshis: price.seedPriceSatoshis,
+    fullBlockPriceSatoshis: price.fullBlockPriceSatoshis,
+    updatedAt: price.updatedAt,
+  };
+}
+
+function serializeSellerSystemPricingFile(pricing: StoredSellerSystemPricing): Uint8Array {
+  const files: Record<string, unknown> = {};
+  for (const seedHashHex of [...pricing.files.keys()].sort()) {
+    files[seedHashHex] = serializeStoredSellerPrice(pricing.files.get(seedHashHex)!);
+  }
+  return encodeJsonObject({
+    format: SELLER_FILE_PRICES_FORMAT,
+    version: 3,
+    prices: pricing.prices ? serializeStoredSellerPrice(pricing.prices) : null,
+    files,
+  });
 }
 
 export async function openMsFileRepository(stores: MsFileRepositoryStores): Promise<MsFileRepository> {
@@ -279,7 +303,6 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
     throw new Error("MSFile repository requires an explicit wallet network");
   }
   const network: BsvNetwork = stores.network;
-  const defaultPrices = msFileDefaultPriceSettings(network);
   const defaultSellerSettings = msFileDefaultSellerSettings(network);
   const defaultConcurrency = msFileReadConcurrencyDefaults(network);
   const defaultBuyerSettings = msFileBitfsBuyerSettingsDefault(network);
@@ -288,18 +311,12 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
   const settings = stores.settingsService();
   const buyer = settingsGroup(settings, "msfile.buyer", defaultBuyerSettings);
   const seller = settingsGroup(settings, "msfile.seller", defaultSellerSettings);
-  const prices = settingsGroup(settings, "msfile.priceLimits", defaultPrices);
   const concurrency = settingsGroup(settings, "msfile.readConcurrency", defaultConcurrency);
   async function updateConcurrency(patch: Partial<MsFileReadConcurrencySettings>) {
     assertOpen();
     if (!normalizeMsFileReadConcurrencySettings({ ...await concurrency.read(), ...patch })) throw new Error("invalid MSFile read concurrency settings");
     await concurrency.patch(patch);
   }
-  async function suppliers() {
-    assertOpen();
-    return (await settings.get("msfile.suppliers")).map(parseSupplier);
-  }
-
   const readAppSettings = async (): Promise<Map<string, StoredAppEntry>> => {
     const file = await stores.appSettings.get(APP_SETTINGS_FILE);
     return file ? parseAppSettingsFile(file.bytes) : new Map();
@@ -317,22 +334,18 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
 
   return {
     getNetwork: () => network,
-    defaultPriceSettings: () => ({ ...defaultPrices }),
     async getGlobalSettings() {
       assertOpen();
-      const [settings, limits, sellerSettings] = await Promise.all([prices.read(), concurrency.read(), seller.read()]);
-      return { settings, ...limits, updatedAt: null, sellerSettings };
+      const [limits, sellerSettings] = await Promise.all([concurrency.read(), seller.read()]);
+      return { ...limits, updatedAt: null, sellerSettings };
     },
     async getUserOverrides() {
       assertOpen();
-      const [priceLimits, readConcurrency] = await Promise.all([prices.overrides(), concurrency.overrides()]);
+      const readConcurrency = await concurrency.overrides();
       return {
-        ...(Object.keys(priceLimits).length ? { priceLimits } : {}),
         ...(Object.keys(readConcurrency).length ? { readConcurrency } : {}),
       };
     },
-    async putGlobalSettings(patch) { assertOpen(); await prices.patch(patch); },
-    async resetGlobalSettings(keys) { assertOpen(); await prices.clear(keys); },
     putReadConcurrencySettings: updateConcurrency,
     async resetReadConcurrencySettings(keys) { assertOpen(); await concurrency.clear(keys); },
     async putMediaBlockReadConcurrency(input) {
@@ -346,6 +359,41 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
       await seller.patch(patch);
     },
     async resetSellerSettings(keys) { assertOpen(); await seller.clear(keys); },
+    async getSellerSystemPricing() {
+      assertOpen();
+      const file = await stores.settings.get(SELLER_FILE_PRICES_FILE);
+      if (!file) return { files: {} };
+      const pricing = parseSellerSystemPricingFile(file.bytes);
+      const files: MsFileSellerFilePrices = {};
+      for (const [seedHashHex, price] of pricing.files) {
+        files[seedHashHex] = { seedPriceSatoshis: price.seedPriceSatoshis, fullBlockPriceSatoshis: price.fullBlockPriceSatoshis };
+      }
+      return {
+        ...(pricing.prices ? { prices: { seedPriceSatoshis: pricing.prices.seedPriceSatoshis, fullBlockPriceSatoshis: pricing.prices.fullBlockPriceSatoshis } } : {}),
+        files,
+      };
+    },
+    async putSellerSystemPricing(pricing) {
+      assertOpen();
+      const now = new Date().toISOString();
+      const storedPair = (price: MsFileSellerFilePrice | undefined): StoredSellerFilePrice | null => {
+        if (!price) return null;
+        const seedPriceSatoshis = normalizeMsFileSatoshiAmount(price.seedPriceSatoshis);
+        const fullBlockPriceSatoshis = normalizeMsFileSatoshiAmount(price.fullBlockPriceSatoshis);
+        if (seedPriceSatoshis === undefined || fullBlockPriceSatoshis === undefined) throw new Error("Invalid seller system price");
+        return { seedPriceSatoshis, fullBlockPriceSatoshis, updatedAt: now };
+      };
+      const fileEntries = Object.entries(pricing?.files ?? {});
+      if (fileEntries.length > MAX_SELLER_FILE_PRICES) throw new Error("Too many seller file prices");
+      const files = new Map<string, StoredSellerFilePrice>();
+      for (const [seedHashHex, price] of fileEntries) {
+        if (!isValidMsFileHashHex(seedHashHex)) throw new Error("Invalid seller file price seed hash");
+        files.set(seedHashHex, storedPair(price)!);
+      }
+      const bytes = serializeSellerSystemPricingFile({ prices: storedPair(pricing?.prices), files });
+      if (bytes.byteLength > MAX_SELLER_FILE_PRICES_BYTES) throw new Error("Seller file prices exceed the storage limit");
+      await stores.settings.put(SELLER_FILE_PRICES_FILE, bytes);
+    },
     async getBitfsBuyerSettings() { assertOpen(); return buyer.read(); },
     async getBuyerOverrides() { assertOpen(); return buyer.overrides(); },
     async putBitfsBuyerSettings(patch) {
@@ -354,28 +402,14 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
       await buyer.patch(patch);
     },
     async resetBitfsBuyerSettings(keys) { assertOpen(); await buyer.clear(keys); },
-    listSuppliers: suppliers,
-    async getSupplier(key) { return (await suppliers()).find(item => item.supplierPublicKeyHex === key) ?? null; },
-    async upsertSupplier(config) {
-      const next = (await suppliers()).filter(item => item.supplierPublicKeyHex !== config.supplierPublicKeyHex);
-      if (next.length >= MAX_SUPPLIERS) throw new Error("MSFile supplier limit reached");
-      next.push(parseSupplier(config, next.length));
-      await settings.set("msfile.suppliers", next);
-    },
-    async deleteSupplier(key) {
-      const next = (await suppliers()).filter(item => item.supplierPublicKeyHex !== key);
-      await settings.set("msfile.suppliers", next);
-    },
     async listAppPolicies() {
       assertOpen();
       const rows: StoredAppPolicyRow[] = [];
       for (const [origin, entry] of await readAppSettings()) {
-          if (!entry.msfiles) continue;
           const key: MsFileAppIdentityKey = { ownerPublicKeyHex, origin };
           rows.push({
             policyKey: msFileAppPolicyKeyString(key),
             key,
-            override: { ...entry.msfiles },
             updatedAt: Date.parse(entry.lastSeenAt),
           });
       }
@@ -385,35 +419,12 @@ export async function openMsFileRepository(stores: MsFileRepositoryStores): Prom
       assertOpen();
       const origin = canonicalOrigin(key.origin);
       const entry = (await readAppSettings()).get(origin);
-      if (!entry?.msfiles) return null;
+      if (!entry) return null;
       return {
         policyKey: msFileAppPolicyKeyString(key),
         key: { ...key },
-        override: { ...entry.msfiles },
         updatedAt: Date.parse(entry.lastSeenAt),
       };
-    },
-    async putAppPolicy(record) {
-      assertOpen();
-      const override: MsFileAppPriceOverride = {
-        ...(record.override.seedMaxPriceSatoshis === undefined ? {} : { seedMaxPriceSatoshis: record.override.seedMaxPriceSatoshis }),
-        ...(record.override.blockMaxPriceSatoshis === undefined ? {} : { blockMaxPriceSatoshis: record.override.blockMaxPriceSatoshis }),
-      };
-      if (Object.keys(override).length === 0) throw new Error("override must contain at least one amount field");
-      const nowIso = new Date(record.updatedAt).toISOString();
-      await mutateAppEntry(record.key, entry => ({
-        ...(entry ?? { name: record.key.origin, firstSeenAt: nowIso, lastSeenAt: nowIso }),
-        msfiles: override,
-      }));
-    },
-    async deleteAppPolicy(key) {
-      assertOpen();
-      await mutateAppEntry(key, entry => {
-        if (!entry) throw new Error("App settings entry is unavailable");
-        const next = { ...entry };
-        delete next.msfiles;
-        return next;
-      });
     },
     async listAppUsages() {
       assertOpen();

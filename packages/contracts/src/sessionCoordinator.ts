@@ -38,22 +38,16 @@ import type {
 /** Provider-specific settings cross the Coordinator wire as JSON only. */
 export type P2pkhProviderConfig = { [key: string]: JSONValue };
 import type {
-  MsFileApprovalDecision,
   MsFileAppIdentityKey,
-  MsFileAppPriceOverrideUpdate,
   MsFileCollectorConfigInput,
   MsFileConnectAppContext,
-  MsFileGlobalPriceSettings,
   MsFileReadConcurrencySettings,
   MsFileSellerRuntimeStatus,
   MsFileSellerSettings,
   MsFileBitfsBuyerSettings,
-  MsFilePendingApprovalView,
   MsFileSatoshiAmount,
   MsFileServiceStatus,
   MsFileSettingsSnapshot,
-  MsFileSupplierConfig,
-  MsFileSupplierProbeResult,
 } from "./msfile.js";
 import type { CoordinatorSatOperation, CoordinatorSatStateEvent } from "./satSubscription.js";
 import type { SatErrorCode } from "./satSubscription.js";
@@ -240,8 +234,18 @@ export type CoordinatorMsFileControl =
   | { type: "settings.readConcurrency.get" }
   | { type: "settings.readConcurrency.update"; input: Partial<MsFileReadConcurrencySettings> }
   | { type: "settings.readConcurrency.reset" }
-  | { type: "settings.global.update"; input: Partial<MsFileGlobalPriceSettings> }
-  | { type: "settings.global.reset"; keys?: (keyof MsFileGlobalPriceSettings)[] }
+  /** 读取系统仓统一售价；未设置时为空（回落 BitFS 全局卖方价）。 */
+  | { type: "settings.sellerSystemPrices.get" }
+  /** 保存系统仓统一售价（种子价与块价）。 */
+  | { type: "settings.sellerSystemPrices.update"; input: { seedPriceSatoshis: string; fullBlockPriceSatoshis: string } }
+  /** 删除系统仓统一售价，改用真全局售价。 */
+  | { type: "settings.sellerSystemPrices.reset" }
+  /** 读取系统仓内全部逐文件独立售价（按 Seed Hash）。 */
+  | { type: "settings.sellerFilePrices.get" }
+  /** 保存单个文件的独立售价（种子价与块价）。 */
+  | { type: "settings.sellerFilePrices.update"; seedHashHex: string; input: { seedPriceSatoshis: string; fullBlockPriceSatoshis: string } }
+  /** 删除单个文件的独立售价，改用系统统一价/全局价。 */
+  | { type: "settings.sellerFilePrices.reset"; seedHashHex: string }
   /** 局部保存当前 Key 的 BitFS 卖方设置；仅合并明确提交的字段。 */
   | { type: "bitfs.settings.seller.update"; input: Partial<MsFileSellerSettings> }
   | { type: "bitfs.settings.seller.reset"; keys?: (keyof MsFileSellerSettings)[] }
@@ -281,20 +285,14 @@ export type CoordinatorMsFileControl =
   | { type: "streamseed.control.connect"; streamIdHex: string; sellerPublicKeyHex: string; requestMessageId: string; sessionId: string; webrtcSessionId: string; firstFrame: Uint8Array }
   /** 节点完整入库后刷新 StreamSeed 索引并扩展 refs/END 缺口。 */
   | { type: "streamseed.node.stored"; streamIdHex: string; nodeId: string; nodeSeedHashHex: string; sellerPublicKeyHex: string }
-  | { type: "bitfs.file.stored"; seedHashHex: string }
-  | { type: "supplier.upsert"; supplier: MsFileSupplierConfig; expectedGeneration: number | null }
-  | { type: "supplier.delete"; supplierPublicKeyHex: string; expectedGeneration: number | null }
-  | { type: "supplier.probe"; supplierPublicKeyHex: string }
-  | { type: "app-policy.update"; input: MsFileAppPriceOverrideUpdate }
-  | { type: "app-policy.clear"; key: MsFileAppIdentityKey }
+  /** 文件仓事务提交后的内容变更（Window→Worker 卖方索引维护；Worker 内部直达同一维护器）。 */
+  | { type: "msfile.volume.changed"; reconcile?: boolean; addedSeedHashes: string[]; updatedSeedHashes: string[]; unreferencedSeedHashes: string[] }
   | { type: "app-authorizations.list" }
-  | { type: "approvals.pending" }
-  | { type: "approval.resolve"; approvalId: string; decision: MsFileApprovalDecision }
   /**
-   * 采集上报：自有导入文件完整入库后通知队列。购买/下载经
-   * commitPurchasedMsFileContent 入库的不通知，不采集暂存块与采购证据。
+   * 采集上报：仓变更通知驱动，按 Hash 读取最新已提交文件后入队（字段以仓内真值为准）。
+   * 覆盖全部完整入库（导入/购买）与改名/改备注；不采集暂存块与采购证据。
    */
-  | { type: "collector.notify-stored"; seedHashHex: string; fileName: string; mediaType: string; fileSizeBytes: string }
+  | { type: "collector.notify-stored"; seedHashHex: string }
   /** 读取采集提交配置（地址、启用开关）。 */
   | { type: "collector.config.get" }
   /** 更新采集提交配置。 */
@@ -302,9 +300,7 @@ export type CoordinatorMsFileControl =
   /** 读取采集提交状态摘要。 */
   | { type: "collector.status" }
   /** 测试采集服务健康接口（GET /v1/health）；endpoint 为完整提交 URL 或基地址。 */
-  | { type: "collector.health"; endpoint: string }
-  /** 设置指定 Hash 的介绍并重新入队。 */
-  | { type: "collector.description.set"; seedHashHex: string; description: string };
+  | { type: "collector.health"; endpoint: string };
 
 /**
  * MSFile 数据面。grantId 缺失表示受信任内部插件调用（只使用全局额度）；
@@ -361,7 +357,7 @@ export interface WindowP2pIdentitySignResult {
  * Window executor lease 与两个独立 typed signer RPC。
  * 请求绑定实际 MessagePort；lock/key switch/Worker 重启会清空 lease。
  */
-export type WindowNetworkDomain = "msfile" | "bitfs" | "sat-subscription";
+export type WindowNetworkDomain = "bitfs" | "sat-subscription";
 
 export type CoordinatorClientRequestWithWindowP2pExecutor =
   | { kind: "window-p2p.executor.acquire"; clientId: string; requestId: string; ownerPublicKeyHex: string; expectedSessionEpoch: SessionEpoch; network?: WindowNetworkDomain; /** 生产 executor 的专用双工 RPC 端口。 */ executorPort?: MessagePort }
@@ -418,23 +414,18 @@ export interface CoordinatorMsFileStateEvent {
   msfileRevision: number;
   sessionEpoch: SessionEpoch;
   status: MsFileServiceStatus;
-  supplierGeneration: number;
-  globalSettings: MsFileGlobalPriceSettings | null;
   /** 单个媒体 Session 的 Block 读取并发数。 */
   mediaBlockReadConcurrency: number;
   /** 整个 Keymaster 的 Seed 读取并发数。 */
   globalSeedReadConcurrency: number;
   /** 整个 Keymaster 的 Block 读取并发数。 */
   globalBlockReadConcurrency: number;
-  /** 整个 Keymaster 的 Stat 并发数。 */
-  globalStatConcurrency: number;
   /** 当前 Key 的卖方配置；用于多 Tab 展示同一用户意图。 */
   sellerSettings: MsFileSellerSettings;
-  /** BitFS 买方调度价格（Settings 统一管理）；等待中的自动任务按此判断报价。 */
+  /** BitFS 买方调度价格（Settings 统一管理）。 */
   buyerMaxFullBlockPriceSatoshis: MsFileSatoshiAmount;
   /** Coordinator 唯一卖方运行单元状态。 */
   sellerRuntimeStatus: MsFileSellerRuntimeStatus;
-  pendingApprovals: MsFilePendingApprovalView[];
 }
 
 /** 受控 crypto 操作白名单。 */

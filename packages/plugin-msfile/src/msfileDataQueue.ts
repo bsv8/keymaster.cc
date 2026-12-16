@@ -22,7 +22,6 @@ const msfileDataActiveByClient = new Map<string, number>();
 const msfileDataClientLastServed = new Map<string, number>();
 let msfileDataDispatchSequence = 0;
 let msfileDataActive = 0;
-let msfileStatActive = 0;
 let msfileSeedDataActive = 0;
 let msfileBlockDataActive = 0;
 
@@ -36,7 +35,8 @@ function msfileDataClass(data: CoordinatorMsFileData): MsFileDataClass {
 
 function msfileDataClassHasCapacity(dataClass: MsFileDataClass): boolean {
   switch (dataClass) {
-    case "stat": return msfileStatActive < settings().globalStatConcurrency;
+    // 本地 Stat 是廉价的仓内查询，不再设独立并发闸（队列总界与公平性仍生效）。
+    case "stat": return true;
     case "seed": return msfileSeedDataActive < settings().globalSeedReadConcurrency;
     case "block": return msfileBlockDataActive < settings().globalBlockReadConcurrency;
   }
@@ -77,7 +77,6 @@ function pumpMsfileDataWaiters(): void {
     waiter.active = false;
     waiter.signal.removeEventListener("abort", waiter.onAbort);
     msfileDataActive += 1;
-    if (waiter.dataClass === "stat") msfileStatActive += 1;
     if (waiter.dataClass === "seed") msfileSeedDataActive += 1;
     if (waiter.dataClass === "block") msfileBlockDataActive += 1;
     msfileDataActiveByClient.set(waiter.clientId, msfileDataClientActive(waiter.clientId) + 1);
@@ -85,7 +84,6 @@ function pumpMsfileDataWaiters(): void {
     msfileDataClientLastServed.set(waiter.clientId, msfileDataDispatchSequence);
     void waiter.run().then(waiter.resolve, waiter.reject).finally(() => {
       msfileDataActive = Math.max(0, msfileDataActive - 1);
-      if (waiter.dataClass === "stat") msfileStatActive = Math.max(0, msfileStatActive - 1);
       if (waiter.dataClass === "seed") msfileSeedDataActive = Math.max(0, msfileSeedDataActive - 1);
       if (waiter.dataClass === "block") msfileBlockDataActive = Math.max(0, msfileBlockDataActive - 1);
       const nextClientActive = Math.max(0, msfileDataClientActive(waiter.clientId) - 1);
@@ -152,7 +150,6 @@ return {
     msfileDataClientLastServed.clear();
     msfileDataDispatchSequence = 0;
     msfileDataActive = 0;
-    msfileStatActive = 0;
     msfileSeedDataActive = 0;
     msfileBlockDataActive = 0;
   },

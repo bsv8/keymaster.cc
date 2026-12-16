@@ -3,23 +3,19 @@
 // Coordinator SharedWorker RPC；状态经 `msfile.state` topic 订阅。
 
 import type {
-  BorrowedModuleFileStore,
+  MsFileVolume,
   CoordinatorMsFileControl,
   CoordinatorMsFileData,
   CoordinatorValueResult,
-  MsFileApprovalDecision,
   MsFileAppAuthorizationView,
   MsFileAppIdentityKey,
-  MsFileAppPriceOverrideUpdate,
   MsFileCollectorConfig,
   MsFileCollectorConfigInput,
   MsFileCollectorHealthResult,
   MsFileCollectorStatus,
   MsFileConnectAppContext,
   MsFileErrorCode,
-  MsFileGlobalPriceSettings,
   MsFileReadConcurrencySettings,
-  MsFilePendingApprovalView,
   MsFileReadBlockInput,
   MsFileReadResult,
   MsFileReadSeedInput,
@@ -30,8 +26,6 @@ import type {
   MsFileSettingsSnapshot,
   MsFileStatInput,
   MsFileStatResult,
-  MsFileSupplierConfig,
-  MsFileSupplierProbeResult,
   MsFileCoordinatorControl,
 } from "@keymaster/contracts";
 import { MSFILE_LOCAL_SOURCE_ID, msFileDefaultSellerSettings, msFileReadConcurrencyDefaults, getMsFileBuyerDefaults, normalizeMsFileReadConcurrencySettings, type BsvNetwork } from "@keymaster/contracts";
@@ -45,17 +39,13 @@ type StateEvent = {
   topic: "msfile.state";
   sessionEpoch: string;
   status: MsFileServiceStatus;
-  supplierGeneration: number;
-  globalSettings: MsFileGlobalPriceSettings | null;
   mediaBlockReadConcurrency: number;
   globalSeedReadConcurrency: number;
   globalBlockReadConcurrency: number;
-  globalStatConcurrency: number;
   /** BitFS 买方调度价格（Settings 统一管理）；用于多 Tab 展示同一用户意图。 */
   buyerMaxFullBlockPriceSatoshis: MsFileSatoshiAmount;
   sellerSettings: MsFileSellerSettings;
   sellerRuntimeStatus: MsFileSellerRuntimeStatus;
-  pendingApprovals: MsFilePendingApprovalView[];
 };
 
 /** Stat 元数据在页面侧也做短 TTL 缓存，避免首页轮询反复穿越 RPC。 */
@@ -66,7 +56,6 @@ interface CachedStatResult {
   value: MsFileStatResult;
   expiresAt: number;
   sessionEpoch: string;
-  supplierGeneration: number;
 }
 
 function cloneStatResult(value: MsFileStatResult): MsFileStatResult {
@@ -86,17 +75,13 @@ function cloneStatResult(value: MsFileStatResult): MsFileStatResult {
 function isSameStateEvent(a: StateEvent, b: StateEvent): boolean {
   return a.sessionEpoch === b.sessionEpoch
     && a.status === b.status
-    && a.supplierGeneration === b.supplierGeneration
     && a.mediaBlockReadConcurrency === b.mediaBlockReadConcurrency
     && a.globalSeedReadConcurrency === b.globalSeedReadConcurrency
     && a.globalBlockReadConcurrency === b.globalBlockReadConcurrency
-    && a.globalStatConcurrency === b.globalStatConcurrency
     && JSON.stringify(a.sellerSettings) === JSON.stringify(b.sellerSettings)
     && a.sellerRuntimeStatus === b.sellerRuntimeStatus
-    && JSON.stringify(a.globalSettings) === JSON.stringify(b.globalSettings)
     && a.buyerMaxFullBlockPriceSatoshis === b.buyerMaxFullBlockPriceSatoshis
-    && JSON.stringify(a.pendingApprovals) === JSON.stringify(b.pendingApprovals);
-}
+;}
 
 function unwrap<T>(result: CoordinatorValueResult<unknown>): Promise<T> {
   if (result.status === "ok") return Promise.resolve(result.value as T);
@@ -128,7 +113,7 @@ export class MsFileServiceProxy implements MsFileFileService {
         sellerSettings = { ...msFileDefaultSellerSettings(network), supportedArbiterPublicKeys: [] };
         buyerMaxFullBlockPriceSatoshis = getMsFileBuyerDefaults(network).maxFullBlockPriceSatoshis;
       } catch {
-        concurrency = { mediaBlockReadConcurrency: 0, globalSeedReadConcurrency: 0, globalBlockReadConcurrency: 0, globalStatConcurrency: 0 };
+        concurrency = { mediaBlockReadConcurrency: 0, globalSeedReadConcurrency: 0, globalBlockReadConcurrency: 0 };
         sellerSettings = {
           seedPriceSatoshis: "0",
           fullBlockPriceSatoshis: "0",
@@ -146,13 +131,10 @@ export class MsFileServiceProxy implements MsFileFileService {
         topic: "msfile.state",
         sessionEpoch: "boot",
         status: "unavailable",
-        supplierGeneration: 0,
-        globalSettings: null,
         ...concurrency,
         buyerMaxFullBlockPriceSatoshis,
         sellerSettings,
         sellerRuntimeStatus: "waiting-unlock",
-        pendingApprovals: [],
       };
     }
     return this.#current;
@@ -171,8 +153,7 @@ export class MsFileServiceProxy implements MsFileFileService {
         this.#grants.clear();
         this.#statCache.clear();
       }
-      if (event.supplierGeneration !== this.#state().supplierGeneration) this.#statCache.clear();
-      // 兼容旧 Worker 的 baseline：四项并发设置必须以完整快照进入页面。
+      // 兼容旧 Worker 的 baseline：三项并发设置必须以完整快照进入页面。
       const concurrency = normalizeMsFileReadConcurrencySettings(event)
         ?? msFileReadConcurrencyDefaults(this.#network());
       const next: StateEvent = {
@@ -218,18 +199,12 @@ export class MsFileServiceProxy implements MsFileFileService {
    * 事件来决定页面是否可用。
    */
   #applySettingsSnapshot(snapshot: MsFileSettingsSnapshot): void {
-    const status: MsFileServiceStatus = snapshot.globalSettings || snapshot.suppliers.length > 0
-      ? "ready"
-      : "unconfigured";
     const next: StateEvent = {
       ...this.#state(),
-      status,
-      supplierGeneration: snapshot.supplierGeneration,
-      globalSettings: snapshot.globalSettings,
+      status: "ready",
       mediaBlockReadConcurrency: snapshot.mediaBlockReadConcurrency,
       globalSeedReadConcurrency: snapshot.globalSeedReadConcurrency,
       globalBlockReadConcurrency: snapshot.globalBlockReadConcurrency,
-      globalStatConcurrency: snapshot.globalStatConcurrency,
       sellerSettings: snapshot.sellerSettings,
       sellerRuntimeStatus: snapshot.sellerRuntimeStatus,
     };
@@ -289,14 +264,6 @@ export class MsFileServiceProxy implements MsFileFileService {
     return this.#control({ type: "settings.readConcurrency.reset" }).then(() => undefined);
   }
 
-  updateGlobalPriceSettings(input: Partial<MsFileGlobalPriceSettings>): Promise<void> {
-    return this.#control({ type: "settings.global.update", input }).then(() => undefined);
-  }
-
-  resetGlobalPriceSettings(keys?: (keyof MsFileGlobalPriceSettings)[]): Promise<void> {
-    return this.#control({ type: "settings.global.reset", keys }).then(() => undefined);
-  }
-
   /** 读取采集提交配置（地址、启用开关）。 */
   getCollectorConfig(): Promise<MsFileCollectorConfig> {
     return this.#control<MsFileCollectorConfig>({ type: "collector.config.get" });
@@ -318,47 +285,14 @@ export class MsFileServiceProxy implements MsFileFileService {
     return this.#control<MsFileCollectorHealthResult>({ type: "collector.health", endpoint }, signal);
   }
 
-  upsertSupplier(input: unknown): Promise<void> {
-    return this.#control({
-      type: "supplier.upsert",
-      supplier: input as MsFileSupplierConfig,
-      expectedGeneration: this.#state().supplierGeneration,
-    }).then(() => undefined);
-  }
-
-  deleteSupplier(supplierPublicKeyHex: string): Promise<void> {
-    return this.#control({ type: "supplier.delete", supplierPublicKeyHex, expectedGeneration: this.#state().supplierGeneration }).then(() => undefined);
-  }
-
-  probeSupplier(supplierPublicKeyHex: string, signal?: AbortSignal): Promise<MsFileSupplierProbeResult> {
-    if (signal?.aborted) return Promise.reject(new MsFileServiceError("msfile_unavailable"));
-    return this.#control<MsFileSupplierProbeResult>({ type: "supplier.probe", supplierPublicKeyHex });
-  }
-
-  updateAppPriceOverride(input: MsFileAppPriceOverrideUpdate): Promise<void> {
-    return this.#control({ type: "app-policy.update", input }).then(() => undefined);
-  }
-
-  clearAppPriceOverride(key: MsFileAppIdentityKey): Promise<void> {
-    return this.#control({ type: "app-policy.clear", key }).then(() => undefined);
-  }
-
   listAppAuthorizations(): Promise<MsFileAppAuthorizationView[]> {
     return this.#control<MsFileAppAuthorizationView[]>({ type: "app-authorizations.list" });
   }
 
-  listPendingApprovals(): MsFilePendingApprovalView[] {
-    return this.#state().pendingApprovals;
-  }
-
-  resolveApproval(approvalId: string, decision: MsFileApprovalDecision): Promise<void> {
-    return this.#control({ type: "approval.resolve", approvalId, decision }).then(() => undefined);
-  }
-
   private pageContent?: ReturnType<typeof createMsFileLocalContentSource>;
 
-  usePageContent(store: BorrowedModuleFileStore): void {
-    this.pageContent = createMsFileLocalContentSource(store);
+  usePageContent(volume: MsFileVolume): void {
+    this.pageContent = createMsFileLocalContentSource(volume);
   }
 
   abortSession(walletPublicKeyHex: string): Promise<void> {
@@ -373,27 +307,24 @@ export class MsFileServiceProxy implements MsFileFileService {
   stat(input: MsFileStatInput): Promise<MsFileStatResult> {
     if (input.signal?.aborted) return Promise.reject(new MsFileServiceError("msfile_unavailable"));
     const sessionEpoch = this.#state().sessionEpoch;
-    const supplierGeneration = this.#state().supplierGeneration;
-    const cached = this.#statCache.get(input.seedHashHex);
+    const cacheKey = `local|${input.seedHashHex}`;
+    const cached = this.#statCache.get(cacheKey);
     if (
       cached
       && cached.expiresAt > Date.now()
       && cached.sessionEpoch === sessionEpoch
-      && cached.supplierGeneration === supplierGeneration
     ) {
       return Promise.resolve(cloneStatResult(cached.value));
     }
-    if (cached) this.#statCache.delete(input.seedHashHex);
+    if (cached) this.#statCache.delete(cacheKey);
     return this.#dataFor<MsFileStatResult>(null, () => ({ type: "stat", seedHashHex: input.seedHashHex }), [], input.signal)
       .then((result) => {
         if (!result.sources.some((entry) => entry.status === "network-error")
-          && this.#state().sessionEpoch === sessionEpoch
-          && this.#state().supplierGeneration === supplierGeneration) {
-          this.#statCache.set(input.seedHashHex, {
+          && this.#state().sessionEpoch === sessionEpoch) {
+          this.#statCache.set(cacheKey, {
             value: cloneStatResult(result),
             expiresAt: Date.now() + MSFILE_STAT_PROXY_CACHE_TTL_MS,
             sessionEpoch,
-            supplierGeneration,
           });
           while (this.#statCache.size > MSFILE_STAT_PROXY_CACHE_MAX_ENTRIES) {
             const oldest = this.#statCache.keys().next().value as string | undefined;
@@ -434,6 +365,7 @@ export class MsFileServiceProxy implements MsFileFileService {
   }
 
   readonly connect = {
+    // grant 路径只用于会话校验；共享系统仓按哈希读取，不选仓。
     stat: (ctx: MsFileConnectAppContext, input: { seedHashHex: string; signal?: AbortSignal }): Promise<MsFileStatResult> =>
       this.#dataFor<MsFileStatResult>(ctx, (grantId) => ({ type: "stat", grantId, seedHashHex: input.seedHashHex }), [], input.signal),
     readSeed: (

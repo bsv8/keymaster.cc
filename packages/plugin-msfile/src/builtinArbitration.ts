@@ -1,6 +1,6 @@
 // 产品服务目录只在应用装配入口使用；底层 service 缺省为空，测试显式注入。
 import { builtinServices, type BsvNetwork, type MsFileArbitrationService, type MsFileSellerSettings } from "@keymaster/contracts";
-import { deriveSupplierPeerId, normalizeSupplierAddress } from "./supplierConfig.js";
+import { derivePeerIdFromPublicKeyHex, normalizePeerAddress } from "./peerAddress.js";
 
 /** 当前两环境共用身份，网络隔离依靠固定域名；不能只按公钥选择地址。 */
 export function productArbitrationServices(network: BsvNetwork, devJson?: string): readonly MsFileArbitrationService[] {
@@ -13,8 +13,8 @@ export function productArbitrationServices(network: BsvNetwork, devJson?: string
   return Object.freeze(values.map((value: unknown) => {
     if (!value || typeof value !== "object" || !("publicKeyHex" in value) || !("address" in value)
       || typeof value.publicKeyHex !== "string" || typeof value.address !== "string") throw new Error("dev 仲裁条目需要 publicKeyHex 和 address");
-    const peer = deriveSupplierPeerId(value.publicKeyHex);
-    const address = normalizeSupplierAddress(value.address, peer, { allowLoopbackWs: true });
+    const peer = derivePeerIdFromPublicKeyHex(value.publicKeyHex);
+    const address = normalizePeerAddress(value.address, peer, { allowLoopbackWs: true });
     if (!address.ok) throw new Error(`dev 仲裁地址无效：${address.message}`);
     if (keys.has(value.publicKeyHex)) throw new Error("dev 仲裁目录公钥重复");
     keys.add(value.publicKeyHex);

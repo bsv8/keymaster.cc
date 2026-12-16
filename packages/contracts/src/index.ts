@@ -55,6 +55,7 @@ export * from "./broadcast.js";
 export * from "./resource.js";
 export * from "./channel.js";
 export * from "./msfile.js";
+export * from "./msfileVolume.js";
 export * from "./applicationBootstrap.js";
 export * from "./keymasterLifecycle.js";
 export * from "./pluginProducts.js";

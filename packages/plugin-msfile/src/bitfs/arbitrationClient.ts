@@ -5,7 +5,7 @@ import { decode, encode } from "cborg";
 import { MAX_WIRE_FRAME_BYTES, parse, parseAs } from "bitfs-protocol";
 import { readUvarintFrames, writeUvarintFrame } from "bitcoin-libp2p/stream";
 import { dialAuthenticatedAddress, type AuthenticatedDialHost } from "../authenticatedDial.js";
-import { deriveSupplierPeerId, normalizeSupplierAddress } from "../supplierConfig.js";
+import { derivePeerIdFromPublicKeyHex, normalizePeerAddress } from "../peerAddress.js";
 
 export interface BitfsArbitrationEndpoint {
   /** 签名报价选定的仲裁方业务压缩公钥，不信任服务自报身份。 */
@@ -61,8 +61,8 @@ export function createBitfsArbitrationClient(input: {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("仲裁超时必须是正整数毫秒");
   const roundTrip = async (endpoint: BitfsArbitrationEndpoint, request: Uint8Array, kind: 8 | 10, signal?: AbortSignal): Promise<Uint8Array> => {
       const expectedKind = kind === 8 ? 9 : 11;
-      const peer = deriveSupplierPeerId(endpoint.publicKeyHex);
-      const address = normalizeSupplierAddress(endpoint.address, peer, { allowLoopbackWs: input.allowLoopbackWs === true });
+      const peer = derivePeerIdFromPublicKeyHex(endpoint.publicKeyHex);
+      const address = normalizePeerAddress(endpoint.address, peer, { allowLoopbackWs: input.allowLoopbackWs === true });
       if (!address.ok) throw new Error(`仲裁地址无效：${address.message}`);
       const controller = new AbortController();
       const forwardAbort = () => controller.abort(signal?.reason);
@@ -98,8 +98,8 @@ export function createBitfsArbitrationClient(input: {
   };
   return {
     async check({ endpoint, signal }) {
-      const peer = deriveSupplierPeerId(endpoint.publicKeyHex);
-      const address = normalizeSupplierAddress(endpoint.address, peer, { allowLoopbackWs: input.allowLoopbackWs === true });
+      const peer = derivePeerIdFromPublicKeyHex(endpoint.publicKeyHex);
+      const address = normalizePeerAddress(endpoint.address, peer, { allowLoopbackWs: input.allowLoopbackWs === true });
       if (!address.ok) throw new Error(`仲裁地址无效：${address.message}`);
       const timeout = AbortSignal.timeout(timeoutMs);
       const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;

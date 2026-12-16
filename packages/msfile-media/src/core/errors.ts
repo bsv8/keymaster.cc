@@ -77,14 +77,11 @@ export function normalizeMediaError(error: unknown, signal?: AbortSignal): MsFil
       case "msfile_invalid_hash":
         return new MsFileMediaError("msfile_media_integrity");
       case "msfile_not_configured":
-      case "msfile_supplier_not_found":
-      case "msfile_supplier_disabled":
         return new MsFileMediaError("msfile_media_configuration");
       case "msfile_transport_error":
       case "msfile_unavailable":
       case "msfile_content_not_found":
       case "msfile_rate_limited":
-      case "msfile_supplier_error":
         return new MsFileMediaError("msfile_media_network");
       default:
         break;

@@ -12,13 +12,12 @@
 import { defineApi, defineCapability } from "webloom-framework";
 import type { BsvNetwork } from "./networkIdentity.js";
 import { getSettingsDefaults, getDisplayDefaults } from "./settingsDefaults.js";
-import { normalizeMsFileSatoshiAmount, type MsFileBitfsBuyerSettings, type MsFileGlobalPriceSettings,
-  type MsFileReadConcurrencySettings, type MsFileSellerSettings, type MsFileSupplierConfig } from "./msfile.js";
+import { normalizeMsFileSatoshiAmount, type MsFileBitfsBuyerSettings,
+  type MsFileReadConcurrencySettings, type MsFileSellerSettings } from "./msfile.js";
 import type { ChainFeePolicy } from "./chainFees.js";
 import type { ApplicationOpenMode } from "./page.js";
 
 export interface SettingsGroups {
-  "msfile.priceLimits": MsFileGlobalPriceSettings;
   "msfile.readConcurrency": MsFileReadConcurrencySettings;
   "msfile.buyer": MsFileBitfsBuyerSettings;
   "msfile.seller": MsFileSellerSettings;
@@ -26,9 +25,8 @@ export interface SettingsGroups {
 type GroupKeys<G extends keyof SettingsGroups> = {
   [K in keyof SettingsGroups[G] & string as `${G}.${K}`]: SettingsGroups[G][K]
 };
-export type SettingsValueMap = GroupKeys<"msfile.priceLimits"> & GroupKeys<"msfile.readConcurrency"> &
+export type SettingsValueMap = GroupKeys<"msfile.readConcurrency"> &
   GroupKeys<"msfile.buyer"> & GroupKeys<"msfile.seller"> & {
-  "msfile.suppliers": MsFileSupplierConfig[];
   "msfile.collectorEnabled": boolean;
   "msfile.collectorEndpoints": string[];
   "vault.autoLockTimeoutMs": number;
@@ -56,9 +54,8 @@ function catalog(network: BsvNetwork): SettingsValueMap {
   return {
     ...groupValues("msfile.buyer", d.msfile.buyer),
     ...groupValues("msfile.seller", d.msfile.seller),
-    ...groupValues("msfile.priceLimits", d.msfile.priceLimits),
     ...groupValues("msfile.readConcurrency", d.msfile.readConcurrency),
-    "msfile.suppliers": [], "msfile.collectorEnabled": d.msfile.collectorEnabled, "msfile.collectorEndpoints": [],
+    "msfile.collectorEnabled": d.msfile.collectorEnabled, "msfile.collectorEndpoints": [],
     "vault.autoLockTimeoutMs": d.vault.autoLockTimeoutMs,
     "background.taskIntervals": {},
     "chainFee.main": { mode: getSettingsDefaults("main").chainFee.defaultPolicy },

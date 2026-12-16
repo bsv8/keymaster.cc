@@ -20,23 +20,17 @@ export function registerFileResources(ctx: PluginContext, service: MsFileFileSer
     scope: "global",
     key: () => [resourceId],
     load: async () => {
-      let globalSettings: import("@keymaster/contracts").MsFileGlobalPriceSettings | null = null;
-      let supplierGeneration = 0;
       // service 读取失败时无生效值：零值表示无有效配置，不伪装成某网络缺省；
       // 错误由 error 字段表达。成功路径一律用 service 生效值覆盖。
       let mediaBlockReadConcurrency = 0;
       let globalSeedReadConcurrency = 0;
       let globalBlockReadConcurrency = 0;
-      let globalStatConcurrency = 0;
       let error: { code: string; message: string } | undefined;
       try {
         const snapshot = await service.getSettingsSnapshot();
-        globalSettings = snapshot.globalSettings;
-        supplierGeneration = snapshot.supplierGeneration;
         mediaBlockReadConcurrency = snapshot.mediaBlockReadConcurrency;
         globalSeedReadConcurrency = snapshot.globalSeedReadConcurrency;
         globalBlockReadConcurrency = snapshot.globalBlockReadConcurrency;
-        globalStatConcurrency = snapshot.globalStatConcurrency;
       } catch (cause) {
         // 仍按 null 阻止继续读取，但保留具体原因，不能让存储或恢复异常
         // 在资源边界变成只有 unavailable 的空快照。
@@ -46,13 +40,9 @@ export function registerFileResources(ctx: PluginContext, service: MsFileFileSer
       }
       return {
         status: service.status(),
-        globalSettings,
-        supplierGeneration,
         mediaBlockReadConcurrency,
         globalSeedReadConcurrency,
         globalBlockReadConcurrency,
-        globalStatConcurrency,
-        approvals: service.listPendingApprovals(),
         ...(error ? { error } : {}),
       };
     },

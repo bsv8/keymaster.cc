@@ -687,7 +687,7 @@
         }
       },
       {
-        "reason": "注册首页文件获取投影和本地文件设置入口",
+        "reason": "注册本浏览器文件和本地文件设置入口",
         "capability": {
           "kind": "local",
           "id": "business.registry",
@@ -695,7 +695,7 @@
         }
       },
       {
-        "reason": "active key 变化时取消首页文件任务",
+        "reason": "active key 变化时取消文件获取任务",
         "capability": {
           "kind": "local",
           "id": "vault.wallet-state",
@@ -734,6 +734,24 @@
           "id": "page.ui.registry",
           "version": "1"
         }
+      },
+      {
+        "optional": true,
+        "reason": "文件页种子页签复用 BitFS 询价与购买",
+        "capability": {
+          "kind": "local",
+          "id": "bitfs.window-service",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "种子页签购买进度读取任务摘要",
+        "capability": {
+          "kind": "local",
+          "id": "bitfs.management",
+          "version": "1"
+        }
       }
     ],
     "permissions": [],
@@ -757,12 +775,6 @@
     ],
     "events": [],
     "views": [
-      {
-        "id": "msfile.home.file",
-        "description": "page /msfile/files",
-        "kind": "page",
-        "path": "/msfile/files"
-      },
       {
         "id": "msfile.bucket.storage",
         "description": "page /msfile/storage",
@@ -1371,10 +1383,6 @@
       {
         "id": "connect.applications",
         "description": "应用连接列表"
-      },
-      {
-        "id": "connect.msfile-approvals",
-        "description": "文件审批列表"
       }
     ],
     "events": [],

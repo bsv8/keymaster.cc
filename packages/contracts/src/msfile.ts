@@ -14,12 +14,9 @@ import { defineCapability } from "webloom-framework";
 
 import type { BinaryField } from "./protocol.js";
 import type { BsvNetwork } from "./networkIdentity.js";
-import { getMsFileBuyerDefaults, getMsFilePriceLimits, getMsFileReadConcurrencyDefaults, getMsFileSellerDefaults } from "./settingsDefaults.js";
+import { getMsFileBuyerDefaults, getMsFileReadConcurrencyDefaults, getMsFileSellerDefaults } from "./settingsDefaults.js";
 
-/** libp2p protocol ID；wire 真值来自 MSFile Proxy Wire Messages v1。 */
-export const MSFILE_PROTOCOL_ID = "/msfile/1.0.0";
-
-/** Frame / 内容硬上限。与 wire 规范一致，两层共同执行。 */
+/** 内容硬上限。MSFile 只管理本地文件仓，本文件不再定义远端 wire 协议。 */
 export const MSFILE_MAX_HEADER_BYTES = 65536;
 export const MSFILE_MAX_SEED_BYTES = 16 * 1024 * 1024;
 export const MSFILE_MAX_BLOCK_BYTES = 256 * 1024;
@@ -53,14 +50,13 @@ export function msFileReadConcurrencyDefaults(network: BsvNetwork): MsFileReadCo
  *
  * 依据：见 docs/MSFile.md 的并发设置说明。
  * 浏览器压力测试验证了 8 × 16 MiB + 32 × 256 KiB = 136 MiB 的最坏桥接
- * attachment 分配与释放；它们与上面的建议值刻意不同，并为媒体解码、页面
- * 和 Supplier 协议开销保留余量。媒体值还必须满足 media <= globalBlock。
+ * attachment 分配与释放；它们与上面的建议值刻意不同，并为媒体解码和页面
+ * 保留余量。媒体值还必须满足 media <= globalBlock。
  */
 export const MSFILE_READ_CONCURRENCY_HARD_LIMITS: Readonly<MsFileReadConcurrencySettings> = Object.freeze({
   mediaBlockReadConcurrency: 16,
   globalSeedReadConcurrency: 8,
   globalBlockReadConcurrency: 32,
-  globalStatConcurrency: 16,
 });
 
 /** 原生 Range 媒体 Session 创建时的 Block 并发缺省值。网络必须显式传递。 */
@@ -71,34 +67,16 @@ export const MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_MIN = 1;
 export const MSFILE_MEDIA_BLOCK_READ_CONCURRENCY_MAX = MSFILE_READ_CONCURRENCY_HARD_LIMITS.mediaBlockReadConcurrency;
 
 export interface MsFileReadConcurrencySettings {
-  /** 单个媒体 Session 同时进入 Supplier Read 的 Block 数。 */
+  /** 单个媒体 Session 同时读取的 Block 数。 */
   mediaBlockReadConcurrency: number;
   /** 整个 Keymaster 同时读取的 Seed 数。 */
   globalSeedReadConcurrency: number;
   /** 整个 Keymaster 同时读取的 Block 数。 */
   globalBlockReadConcurrency: number;
-  /** 整个 Keymaster 同时执行的 Stat 数。 */
-  globalStatConcurrency: number;
 }
 
 /** 单个内容对象的最高金额。规范十进制字符串："0" 表示显式不限。 */
 export type MsFileSatoshiAmount = string;
-
-/** 单个 Seed/Block 的网络缺省价格上限；返回副本，防止调用方改写全局值。值唯一来源于统一缺省值目录 `msfile.priceLimits`。网络必须显式传递。 */
-export function msFileDefaultPriceSettings(network: BsvNetwork): MsFileGlobalPriceSettings {
-  return { ...getMsFilePriceLimits(network) };
-}
-
-export interface MsFileGlobalPriceSettings {
-  seedMaxPriceSatoshis: MsFileSatoshiAmount;
-  blockMaxPriceSatoshis: MsFileSatoshiAmount;
-}
-
-/** App 级覆盖。字段缺失表示继承全局设置；不使用 `0` 表达缺失。 */
-export interface MsFileAppPriceOverride {
-  seedMaxPriceSatoshis?: MsFileSatoshiAmount;
-  blockMaxPriceSatoshis?: MsFileSatoshiAmount;
-}
 
 /**
  * 解析规范十进制金额。
@@ -148,14 +126,10 @@ export function normalizeMsFileReadConcurrencySettings(input: unknown): MsFileRe
     record.globalBlockReadConcurrency,
     MSFILE_READ_CONCURRENCY_HARD_LIMITS.globalBlockReadConcurrency,
   );
-  const globalStatConcurrency = normalizeMsFileConcurrencyValue(
-    record.globalStatConcurrency,
-    MSFILE_READ_CONCURRENCY_HARD_LIMITS.globalStatConcurrency,
-  );
   if (mediaBlockReadConcurrency === undefined || globalSeedReadConcurrency === undefined ||
-    globalBlockReadConcurrency === undefined || globalStatConcurrency === undefined ||
+    globalBlockReadConcurrency === undefined ||
     mediaBlockReadConcurrency > globalBlockReadConcurrency) return undefined;
-  return { mediaBlockReadConcurrency, globalSeedReadConcurrency, globalBlockReadConcurrency, globalStatConcurrency };
+  return { mediaBlockReadConcurrency, globalSeedReadConcurrency, globalBlockReadConcurrency };
 }
 
 function normalizeMsFileConcurrencyValue(input: unknown, max: number): number | undefined {
@@ -177,19 +151,12 @@ export function isValidMsFileSupplierPublicKeyHex(input: unknown): input is stri
 /** Keymaster 内置本地 BitFS 来源的稳定路由标识。 */
 export const MSFILE_LOCAL_SOURCE_ID = "local-bitfs";
 
-/** MSFile 来源类型；本地来源不经过 `/msfile/1.0.0`。 */
-export type MsFileSourceKind = "local-bitfs" | "remote-proxy";
-
-/** 根据远程供应商身份生成不会与本地来源冲突的稳定路由标识。 */
-export function msFileRemoteSourceId(supplierPublicKeyHex: string): string {
-  if (!isValidMsFileSupplierPublicKeyHex(supplierPublicKeyHex)) throw new TypeError("MSFile 远程来源公钥不合法");
-  return `remote-proxy:${supplierPublicKeyHex}`;
-}
+/** MSFile 来源类型；只保留本地来源。 */
+export type MsFileSourceKind = "local-bitfs";
 
 /** 校验 MSFile 来源路由标识；拒绝路径字符和无界文本。 */
 export function isValidMsFileSourceId(input: unknown): input is string {
-  return typeof input === "string"
-    && (input === MSFILE_LOCAL_SOURCE_ID || /^remote-proxy:(02|03)[0-9a-f]{64}$/u.test(input));
+  return typeof input === "string" && input === MSFILE_LOCAL_SOURCE_ID;
 }
 
 /** 稳定来源策略键：owner + origin。展示名和市场收录状态不改变许可。 */
@@ -204,6 +171,10 @@ export function msFileAppPolicyKeyString(key: MsFileAppIdentityKey): string {
 
 /* ============== Stat ============== */
 
+/**
+ * Stat 只查共享系统仓：来源不决定访问权限，不存在选仓参数。
+ * 普通读取未命中直接报告 absent，不自动采购。
+ */
 export type MsFileStatInput = {
   seedHashHex: string;
   signal?: AbortSignal;
@@ -215,7 +186,6 @@ export interface MsFileStatParams {
 }
 
 export interface MsFileStatAvailableEntry {
-  supplierPublicKeyHex: string;
   status: "available";
   recommendedFilename: string;
   /** 十进制字符串形式的 uint64 字节数。 */
@@ -224,71 +194,44 @@ export interface MsFileStatAvailableEntry {
 }
 
 export interface MsFileStatAbsentEntry {
-  supplierPublicKeyHex: string;
   status: "absent";
-}
-
-export interface MsFileStatDiscoveringEntry {
-  supplierPublicKeyHex: string;
-  status: "discovering";
-  retryAfterMs: number;
-}
-
-export interface MsFileStatQuotedEntry {
-  supplierPublicKeyHex: string;
-  status: "quoted";
-  recommendedFilename: string;
-  fileSizeBytes: MsFileSatoshiAmount;
-  mediaType: string;
-  minSeedPriceSatoshis: MsFileSatoshiAmount;
-  maxSeedPriceSatoshis: MsFileSatoshiAmount;
-  minFullBlockPriceSatoshis: MsFileSatoshiAmount;
-  maxFullBlockPriceSatoshis: MsFileSatoshiAmount;
 }
 
 /** 网络错误不得折叠成 absent。 */
 export interface MsFileStatNetworkErrorEntry {
-  supplierPublicKeyHex: string;
   status: "network-error";
 }
 
-export type MsFileSupplierStat =
+export type MsFileStatEntry =
   | MsFileStatAvailableEntry
   | MsFileStatAbsentEntry
-  | MsFileStatDiscoveringEntry
-  | MsFileStatQuotedEntry
   | MsFileStatNetworkErrorEntry;
 
-/** 远程 Proxy 结果补充来源路由信息后的公共视图。 */
-type MsFileRemoteSourceStat<T> = T extends MsFileSupplierStat
-  ? T & { /** 稳定来源路由标识。 */ sourceId: string; /** 固定为远程 Proxy。 */ sourceKind: "remote-proxy" }
-  : never;
-
-/** local 结果没有远程供应商公钥，不能用假公钥占位。 */
-type MsFileLocalSourceStat<T> = T extends MsFileSupplierStat
-  ? Omit<T, "supplierPublicKeyHex"> & { /** 固定本地路由标识。 */ sourceId: typeof MSFILE_LOCAL_SOURCE_ID; /** 固定为本地 BitFS。 */ sourceKind: "local-bitfs" }
-  : never;
-
-/** 统一 MSFile API 返回的 local/remote 来源状态。 */
-export type MsFileSourceStat = MsFileRemoteSourceStat<MsFileSupplierStat> | MsFileLocalSourceStat<MsFileSupplierStat>;
+/** 本地来源结果补充稳定来源路由信息后的公共视图。 */
+export type MsFileSourceStat = MsFileStatEntry & {
+  /** 固定本地路由标识。 */
+  sourceId: typeof MSFILE_LOCAL_SOURCE_ID;
+  /** 固定为本地 BitFS。 */
+  sourceKind: "local-bitfs";
+};
 
 export interface MsFileStatResult {
   seedHashHex: string;
-  /** 所有本地与远程来源；本地来源固定排在第一位。 */
+  /** 本地系统仓的状态（单项）。 */
   sources: MsFileSourceStat[];
 }
 
 /* ============== Read ============== */
 
 export interface MsFileReadSeedInput {
-  /** 要读取的来源路由标识。 */
+  /** 要读取的来源路由标识（本地恒为本地来源）。 */
   sourceId: string;
   seedHashHex: string;
   signal?: AbortSignal;
 }
 
 export interface MsFileReadBlockInput {
-  /** 要读取的来源路由标识。 */
+  /** 要读取的来源路由标识（本地恒为本地来源）。 */
   sourceId: string;
   /** Block 所属 Seed；用于本地精确寻址和关系校验。 */
   seedHashHex: string;
@@ -307,7 +250,7 @@ export interface MsFileBlockReadParams {
   walletPublicKeyHex: string;
   /** 要读取的来源路由标识。 */
   sourceId: string;
-  /** Block 所属 Seed；remote wire 不发送该字段。 */
+  /** Block 所属 Seed；用于本地精确寻址和关系校验。 */
   seedHashHex: string;
   blockHashHex: string;
 }
@@ -320,19 +263,7 @@ export interface MsFileReadResult {
 /** Read 内容种类。只用于金额策略与校验规则，不进入 wire。 */
 export type MsFileContentKind = "seed" | "block";
 
-/* ============== Supplier 配置 ============== */
-
-export interface MsFileSupplierConfig {
-  name: string;
-  supplierPublicKeyHex: string;
-  addresses: string[];
-  enabled: boolean;
-  /**
-   * 系统内置供应商：由平台常量提供，始终存在且启用。
-   * 不能删除或改写；持久化的同名 Key 记录不得覆盖它。
-   */
-  builtin?: boolean;
-}
+/* ============== BitFS 卖方配置 ============== */
 
 /** 当前 Key 的 BitFS 卖方持久化设置。 */
 export interface MsFileSellerSettings {
@@ -356,11 +287,27 @@ export interface MsFileSellerSettings {
   minRefundDelayBlocks: number;
 }
 
-/** 当前 Key 的 BitFS 买方自动购买策略；强制下载限额按任务单独设置。 */
+/** 单个文件的独立售价（聪）；按 Seed Hash 标识，缺失时使用卖方统一售价。 */
+export interface MsFileSellerFilePrice {
+  seedPriceSatoshis: MsFileSatoshiAmount;
+  fullBlockPriceSatoshis: MsFileSatoshiAmount;
+}
+
+/** 逐文件独立售价表；键为完整 Seed Hash 小写十六进制。 */
+export type MsFileSellerFilePrices = Record<string, MsFileSellerFilePrice>;
+
+/**
+ * 系统仓价格层：系统统一价（未设置时回落 BitFS 全局卖方价）与其内逐文件价。
+ * 与全局设置是两个独立层，互不写入。
+ */
+export interface MsFileSellerSystemPricing {
+  prices?: MsFileSellerFilePrice;
+  files: MsFileSellerFilePrices;
+}
+
+/** 当前 Key 的 BitFS 买方调度与价格策略；购买开始只由显式触发产生，强制下载限额按任务单独设置。 */
 export interface MsFileBitfsBuyerSettings {
-  /** 是否在单块报价不高于自动购买上限时自动开始购买；旧配置缺失时关闭。 */
-  buyerAutoPurchaseEnabled: boolean;
-  /** 自动购买允许的单个完整 Block 最高价，单位聪；不限制整份文件总价。 */
+  /** 新建任务时价格杆的系统缺省单个完整 Block 最高价，单位聪；不限制整份文件总价。 */
   maxFullBlockPriceSatoshis: MsFileSatoshiAmount;
   /** BitFS 买方同时处理的文件任务上限。 */
   maxConcurrentDownloads: number;
@@ -382,7 +329,7 @@ export interface MsFileBitfsBuyerSettings {
   schedulerMode: "off" | "on";
 }
 
-/** 自动购买安全缺省值；升级旧配置时必须保持关闭。网络必须显式传递。值唯一来源于统一缺省值目录 `msfile.buyer`。 */
+/** 买方设置缺省值。网络必须显式传递。值唯一来源于统一缺省值目录 `msfile.buyer`。 */
 export function msFileBitfsBuyerSettingsDefault(network: BsvNetwork): MsFileBitfsBuyerSettings {
   return { ...getMsFileBuyerDefaults(network) } as MsFileBitfsBuyerSettings;
 }
@@ -414,8 +361,7 @@ export function normalizeMsFileBitfsBuyerSettings(network: BsvNetwork, input: un
   const schedulerFloatingSeats = value.schedulerFloatingSeats === undefined ? defaults.schedulerFloatingSeats : value.schedulerFloatingSeats;
   const schedulerRequestTimeoutMs = value.schedulerRequestTimeoutMs === undefined ? defaults.schedulerRequestTimeoutMs : value.schedulerRequestTimeoutMs;
   const schedulerMode = value.schedulerMode === undefined ? defaults.schedulerMode : value.schedulerMode;
-  if (typeof value.buyerAutoPurchaseEnabled !== "boolean"
-    || maxFullBlockPriceSatoshis === undefined
+  if (maxFullBlockPriceSatoshis === undefined
     || !Number.isSafeInteger(value.maxConcurrentDownloads)
     || (value.maxConcurrentDownloads as number) < 1
     || (value.maxConcurrentDownloads as number) > MSFILE_BITFS_BUYER_LIMITS.maxConcurrentDownloads
@@ -442,7 +388,6 @@ export function normalizeMsFileBitfsBuyerSettings(network: BsvNetwork, input: un
     || (schedulerRequestTimeoutMs as number) > MSFILE_BITFS_BUYER_LIMITS.schedulerRequestTimeoutMs
     || (schedulerMode !== "off" && schedulerMode !== "on")) return undefined;
   return {
-    buyerAutoPurchaseEnabled: value.buyerAutoPurchaseEnabled,
     maxFullBlockPriceSatoshis,
     maxConcurrentDownloads: value.maxConcurrentDownloads as number,
     refundDelayBlocks: refundDelayBlocks as number,
@@ -649,16 +594,16 @@ export interface MsFileBitfsDemandSnapshot {
   purchase?: MsFileBitfsPurchaseSnapshot | null;
   /** 同文件已有未结束购买时仅提供详情入口，不混入历史金额。 */
   existingPurchaseSessionId?: string | null;
-  /** 最近一次购买已结束，且文件已通过当前钱包本地存储检查。 */
+  /** 文件已在系统仓（最近一次购买完成，或本次命中本地文件）；taskId 缺失表示非采购入库。 */
   completedPurchase?: {
-    taskId: string;
+    taskId?: string;
     localFile: Extract<MsFileSourceStat, { sourceKind: "local-bitfs"; status: "available" }>;
   };
   /** 当前标签页只能查看进度。 */
   downloadReadOnly?: boolean;
   /** 下载已停止，保留半成品供查看或删除。 */
   interrupted?: boolean;
-  /** 用户为当前 Seed 保存的强制下载上限；不代替全局自动购买价上限。 */
+  /** 用户为当前 Seed 保存的强制下载上限；不代替系统缺省块价上限。 */
   currentMaxFullBlockPriceSatoshis?: MsFileSatoshiAmount | null;
 }
 
@@ -751,21 +696,6 @@ export type MsFileSellerRuntimeStatus =
   | "selling"
   | "degraded";
 
-export interface MsFileSupplierAddressProbeResult {
-  address: string;
-  ok: boolean;
-  errorCode?: string;
-}
-
-export interface MsFileSupplierProbeResult {
-  supplierPublicKeyHex: string;
-  peerId: string;
-  connected: boolean;
-  startedAt: number;
-  durationMs: number;
-  addresses: MsFileSupplierAddressProbeResult[];
-}
-
 /* ============== 设置与授权 ============== */
 
 /** 仲裁操作记录摘要，不携带签名与文件内容。 */
@@ -792,21 +722,12 @@ export interface MsFileArbitrationConnectionStatus {
 
 export interface MsFileSettingsSnapshot {
   arbitrationServices: MsFileArbitrationService[];
-  /** 当前网络的缺省价格；未注入钱包网络的独立测试服务可省略。 */
-  defaultPriceSettings?: MsFileGlobalPriceSettings;
-  /** 已保存价格或当前网络缺省值；无网络且未配置时为 null。 */
-  globalSettings: MsFileGlobalPriceSettings | null;
   /** 单个媒体 Session 的 Block 读取并发数。 */
   mediaBlockReadConcurrency: number;
   /** 整个 Keymaster 的 Seed 读取并发数。 */
   globalSeedReadConcurrency: number;
   /** 整个 Keymaster 的 Block 读取并发数。 */
   globalBlockReadConcurrency: number;
-  /** 整个 Keymaster 的 Stat 并发数。 */
-  globalStatConcurrency: number;
-  suppliers: MsFileSupplierConfig[];
-  /** 供应商配置世代；每次变更递增，使旧连接失效。 */
-  supplierGeneration: number;
   /** 当前 Key 的卖方配置，缺省售价按钱包网络决定。 */
   sellerSettings: MsFileSellerSettings;
   /** Coordinator 中唯一卖方运行单元的当前状态。 */
@@ -815,7 +736,6 @@ export interface MsFileSettingsSnapshot {
 
 export interface MsFileAppPolicyRecord {
   key: MsFileAppIdentityKey;
-  override: MsFileAppPriceOverride;
   updatedAt: number;
 }
 
@@ -828,11 +748,6 @@ export interface MsFileAppUsageRecord {
 
 export interface MsFileAppAuthorizationView extends MsFileAppUsageRecord {
   policy: MsFileAppPolicyRecord | null;
-}
-
-export interface MsFileAppPriceOverrideUpdate {
-  key: MsFileAppIdentityKey;
-  override: MsFileAppPriceOverride;
 }
 
 export type MsFileServiceStatus =
@@ -884,51 +799,6 @@ export interface MsFileCollectorStatus {
   lastError: string | null;
 }
 
-/* ============== 超额确认 ============== */
-
-export type MsFileApprovalKind = MsFileContentKind;
-
-export interface MsFilePendingApproval {
-  approvalId: string;
-  createdAt: number;
-  walletPublicKeyHex: string;
-  transportOrigin: string;
-  ownerPublicKeyHex: string;
-  publisherPublicKeyHex: string;
-  appId: string;
-  appName: string;
-  kind: MsFileApprovalKind;
-  supplierPublicKeyHex: string;
-  contentHashHex: string;
-  /** 触发确认时的有效额度；确认界面据此展示"当前额度"。 */
-  effectiveMaxPriceSatoshis: MsFileSatoshiAmount;
-}
-
-/**
- * 广播到 `msfile.state` topic 的脱敏审批视图。
- *
- * 设计缘由（审查修复）：完整 owner/publisher/supplier/hash/session id 属于
- * 内部策略真值，不得进入跨 tab 状态事件；UI 只需要提示性摘要与 approvalId，
- * 解析时由 Coordinator 用完整记录校验。
- */
-export interface MsFilePendingApprovalView {
-  approvalId: string;
-  createdAt: number;
-  appName: string;
-  appId: string;
-  /** 截断展示用的公钥/哈希前缀（非策略键）。 */
-  publisherHint: string;
-  supplierHint: string;
-  contentHashHint: string;
-  kind: MsFileApprovalKind;
-  effectiveMaxPriceSatoshis: MsFileSatoshiAmount;
-}
-
-export type MsFileApprovalDecision =
-  | { action: "reject" }
-  | { action: "allow"; scope: "once"; newMaxPriceSatoshis: MsFileSatoshiAmount }
-  | { action: "allow"; scope: "always"; newMaxPriceSatoshis: MsFileSatoshiAmount };
-
 /* ============== Connect gateway ============== */
 
 export interface MsFileConnectAppContext extends NetworkIdentity {
@@ -945,7 +815,9 @@ export interface MsFileConnectAppContext extends NetworkIdentity {
  * 绕过它去调 trusted Read。
  */
 export interface MsFileConnectGateway {
-  stat(ctx: MsFileConnectAppContext, input: Omit<MsFileStatInput, "signal"> & { signal?: AbortSignal }): Promise<MsFileStatResult>;
+  /** 查询共享系统仓（来源不决定访问权限）。 */
+  stat(ctx: MsFileConnectAppContext, input: { seedHashHex: string; signal?: AbortSignal }): Promise<MsFileStatResult>;
+  /** 读取共享系统仓；来源参数仅为兼容存量 SDK，不参与选仓。 */
   readSeed(ctx: MsFileConnectAppContext, input: Omit<MsFileReadSeedInput, "signal"> & { signal?: AbortSignal }): Promise<MsFileReadResult>;
   readBlock(ctx: MsFileConnectAppContext, input: Omit<MsFileReadBlockInput, "signal"> & { signal?: AbortSignal }): Promise<MsFileReadResult>;
 }
@@ -966,8 +838,6 @@ export interface MsFileService {
   updateReadConcurrencySettings(input: Partial<MsFileReadConcurrencySettings>): Promise<void>;
   /** 一键恢复施工单定义的建议值。 */
   resetReadConcurrencySettings(): Promise<void>;
-  updateGlobalPriceSettings(input: Partial<MsFileGlobalPriceSettings>): Promise<void>;
-  resetGlobalPriceSettings(keys?: (keyof MsFileGlobalPriceSettings)[]): Promise<void>;
   /** 局部保存当前 Key 的 BitFS 卖方设置；仅合并明确提交的字段。 */
   updateSellerSettings(input: Partial<MsFileSellerSettings>): Promise<void>;
   resetSellerSettings(keys?: (keyof MsFileSellerSettings)[]): Promise<void>;
@@ -984,16 +854,7 @@ export interface MsFileService {
   getCollectorStatus?(): Promise<MsFileCollectorStatus>;
   /** 测试采集服务健康接口（GET /v1/health）；不提交文件信息，失败也返回结果不抛错。 */
   testCollectorService?(endpoint: string, signal?: AbortSignal): Promise<MsFileCollectorHealthResult>;
-  upsertSupplier(input: MsFileSupplierConfig): Promise<void>;
-  deleteSupplier(supplierPublicKeyHex: string): Promise<void>;
-  probeSupplier(supplierPublicKeyHex: string, signal?: AbortSignal): Promise<MsFileSupplierProbeResult>;
-  updateAppPriceOverride(input: MsFileAppPriceOverrideUpdate): Promise<void>;
-  clearAppPriceOverride(input: MsFileAppIdentityKey): Promise<void>;
-
   listAppAuthorizations(): Promise<MsFileAppAuthorizationView[]>;
-  /** 脱敏视图；完整审批记录只留在 Coordinator 内部。 */
-  listPendingApprovals(): MsFilePendingApprovalView[];
-  resolveApproval(approvalId: string, decision: MsFileApprovalDecision): Promise<void>;
 
   abortSession(walletPublicKeyHex: string): Promise<void>;
 
@@ -1003,7 +864,6 @@ export interface MsFileService {
 
   /**
    * 为本地缺失的 Seed 发布或复用 ChannelProtocol Hash 需求；不拆分资金。
-   * 缺少该可选能力的旧 service 只可执行现有 remote MSFile 读取。
    */
   publishBitfsDemand?(seedHashHex: string): Promise<MsFileBitfsDemandSnapshot>;
   /** 用原下载工作区重新发现卖方并续下。 */
@@ -1016,6 +876,8 @@ export interface MsFileService {
   cancelBitfsPurchase?(seedHashHex: string, sessionId: string): Promise<MsFileBitfsDemandSnapshot>;
   /** 停止本地接收该需求的新报价；不会撤回已经发布的公开 Hash 请求。 */
   cancelBitfsDemand?(seedHashHex: string): Promise<void>;
+  /** 下载进行中动态调整该任务的价格上限；只影响此后准入与分配，不追溯已生效付款。 */
+  setDownloadPrice?(seedHashHex: string, taskId: string, maxFullBlockPriceSatoshis: MsFileSatoshiAmount): Promise<void>;
 
   readonly connect: MsFileConnectGateway;
   readonly connectStream?: {
@@ -1024,12 +886,12 @@ export interface MsFileService {
   };
   readonly connectContent?: {
     sellerStatus(): { ready: boolean };
-    importFile(input: import("keymaster-connect/protocol").MsFileImportParams, signal?: AbortSignal): Promise<{ seedHashHex: string }>;
+    importFile(input: import("keymaster-connect/protocol").MsFileImportParams, signal: AbortSignal | undefined, appPublicKeyHex: string): Promise<{ seedHashHex: string }>;
     readLocal(seedHashHex: string, signal?: AbortSignal): Promise<import("keymaster-connect/protocol").MsFileContentResult | undefined>;
     hasLocal(seedHashHex: string, signal?: AbortSignal): Promise<boolean>;
     readRange(seedHashHex: string, taskId: string | undefined, offset: number, length: number, signal: AbortSignal):
       Promise<import("keymaster-connect/protocol").MsFileContentRangeResult>;
-    discover(seedHashHex: string, signal?: AbortSignal, manualPurchase?: boolean): Promise<MsFileBitfsDemandSnapshot>;
+    discover(seedHashHex: string, signal?: AbortSignal): Promise<MsFileBitfsDemandSnapshot>;
     snapshot(seedHashHex: string, signal?: AbortSignal, taskId?: string): Promise<MsFileBitfsDemandSnapshot>;
     purchase(seedHashHex: string, quote: MsFileBitfsQuoteView, signal?: AbortSignal, maxFullBlockPriceSatoshis?: string): Promise<MsFileBitfsDemandSnapshot>;
     setDownloadPrice(seedHashHex: string, taskId: string, maxFullBlockPriceSatoshis: string, signal: AbortSignal): Promise<void>;
@@ -1041,14 +903,13 @@ export type BitfsWindowService = Pick<MsFileService,
  "updateSellerSettings" | "resetSellerSettings" | "getBitfsBuyerSettings" | "updateBitfsBuyerSettings" | "resetBitfsBuyerSettings" |
   "testArbitrationService" | "listBitfsArbitrations" | "operateBitfsArbitration" |
   "publishBitfsDemand" | "resumeBitfsDownload" | "getBitfsDemand" | "startBitfsPurchase" |
-  "cancelBitfsPurchase" | "cancelBitfsDemand"
+  "cancelBitfsPurchase" | "cancelBitfsDemand" | "setDownloadPrice"
 > & { getSettingsSnapshot(): Promise<BitfsSettingsSnapshot> };
 
 export const BITFS_WINDOW_CAPABILITY = defineCapability<BitfsWindowService>({ kind: "local", id: "bitfs.window-service", version: "1" });
 
 type ConnectContentPort = NonNullable<MsFileService["connectContent"]>;
 export type MsFileConnectFiles = Pick<ConnectContentPort, "importFile" | "readLocal" | "hasLocal" | "readRange">;
-export interface MsFileConnectVolumes { forApp(appPublicKeyHex: string): MsFileConnectFiles }
 export type BitfsAppBuyer = Pick<ConnectContentPort, "sellerStatus" | "discover" | "snapshot" | "purchase" | "setDownloadPrice"> & {
   readRange: ConnectContentPort["readRange"];
 };
@@ -1057,7 +918,7 @@ export interface BitfsConnectService {
   stream: NonNullable<MsFileService["connectStream"]>;
   getBuyerSettings(): Promise<MsFileBitfsBuyerSettings>;
 };
-export const MSFILE_CONNECT_FILES_CAPABILITY = defineCapability<MsFileConnectVolumes>({
+export const MSFILE_CONNECT_FILES_CAPABILITY = defineCapability<MsFileConnectFiles>({
   kind: "local", id: "msfile.connect-files", version: "1",
 });
 export const BITFS_CONNECT_SERVICE_CAPABILITY = defineCapability<BitfsConnectService>({
@@ -1075,25 +936,20 @@ export const MSFILE_SERVICE_CAPABILITY = defineCapability<MsFileFileService>({
 /* ============== 错误码 ============== */
 
 /**
- * 稳定公开错误码。supplier wire error code 保留为内部诊断，不直接外泄；
- * transport timeout/EOF/Reset 不转换为 absent 或 content_not_found。
- *
- * 供应商业务终态与网络失败分开表达（审查修复）：content_not_found /
- * rate_limited 是供应商给出的确定答复，不归入 transport_error。
+ * 稳定公开错误码。transport timeout/EOF/Reset 不转换为 absent 或
+ * content_not_found；业务终态与网络失败分开表达：content_not_found /
+ * rate_limited 是确定答复，不归入 transport_error。
  */
 export type MsFileErrorCode =
   | "msfile_not_configured"
   | "msfile_unavailable"
   | "msfile_identity_required"
-  | "msfile_supplier_not_found"
-  | "msfile_supplier_disabled"
   | "msfile_invalid_hash"
   | "msfile_price_limit_exceeded"
   | "msfile_integrity_error"
   | "msfile_content_not_found"
+  | "msfile_already_exists"
   | "msfile_rate_limited"
-  /** 供应商侧明确业务失败：price_already_committed / acquisition_failed / internal_error。 */
-  | "msfile_supplier_error"
   | "msfile_transport_error"
   | "msfile_protocol_error"
   /** 播放器公共错误码；不把远端原始异常暴露给页面。 */

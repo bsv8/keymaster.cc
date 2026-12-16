@@ -23,7 +23,8 @@ export interface BitfsArbitrationWorkflowDeps {
   sessions: BitfsSessionJournal;
   store: BorrowedModuleFileStore;
   content: BorrowedModuleFileStore;
-  publishContent(record: BitfsSessionRecord): Promise<Pick<import("../msfileContent.js").MsFileContent, "commit">>;
+  /** 返回的 commit 由提供方从原任务恢复购买方公钥，调用方不自报来源。 */
+  publishContent(record: BitfsSessionRecord): Promise<{ commit(input: Omit<import("../msfile/public/types.js").CommitContent, "sourcePublicKeyHex">): Promise<import("../msfile/public/types.js").MsFileSeedUploadResult> }>;
   contentForSession?(record: BitfsSessionRecord): BorrowedModuleFileStore;
   signer: Signer;
   transport: BitfsArbitrationTransport;

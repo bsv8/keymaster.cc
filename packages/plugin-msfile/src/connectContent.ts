@@ -1,33 +1,40 @@
-import type { BinaryField, BorrowedModuleFileStore, MsFileBitfsDemandSnapshot, MsFileConnectFiles, BitfsAppBuyer } from "@keymaster/contracts";
+import type { BinaryField, MsFileBitfsDemandSnapshot, MsFileConnectFiles, BitfsAppBuyer, MsFileVolume } from "@keymaster/contracts";
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
 import { createBrowserMsFileSeedSource } from "./msfileBucketService.js";
-import { inspectLocalMsFileSeed, MsFileSeedStoreError, readLocalMsFileRange, readMsFileSeed, storeMsFileSeed } from "./storage/msfileSeedStore.js";
+import { MsFileSeedStoreError, readVolumeSeed, uploadToVolume } from "./storage/msfileSeedStore.js";
 import type { MsFileP2pLaneOperation } from "./executorTransport.js";
 
 function binary(bytes: Uint8Array, mime?: string): BinaryField {
   return { $type: "binary", bytes: Uint8Array.from(bytes).buffer, mime };
 }
 
-export function createMsFileConnectFiles(store: BorrowedModuleFileStore, lifetime: AbortSignal): MsFileConnectFiles {
+export function createMsFileConnectFiles(volume: MsFileVolume, lifetime: AbortSignal): MsFileConnectFiles {
   const bind = (signal?: AbortSignal) => signal ? AbortSignal.any([signal, lifetime]) : lifetime;
   return {
-    async importFile(input, signal) {
-      const source = createBrowserMsFileSeedSource(new File([input.content.bytes], input.fileName, { type: input.content.mime }));
-      const { meta } = await storeMsFileSeed({ store, source, signal: bind(signal) });
-      return { seedHashHex: meta.seedHashHex };
+    async importFile(input, signal, appPublicKeyHex) {
+      if (!/^(02|03)[0-9a-f]{64}$/u.test(appPublicKeyHex)) throw new Error("MSFile import requires a verified app public key");
+      // 文件名按原文纯文本入库（斜杠、空白等不解析）；来源为已验证应用公钥。
+      const source = createBrowserMsFileSeedSource(new File([input.content.bytes], "file", { type: input.content.mime }));
+      const { seedHashHex } = await uploadToVolume({
+        volume, source, fileName: input.fileName,
+        sourceType: "import", sourcePublicKeyHex: appPublicKeyHex,
+        signal: bind(signal),
+      });
+      return { seedHashHex };
     },
     async hasLocal(seedHashHex, signal) {
-      return Boolean(await inspectLocalMsFileSeed({ store, seedHashHex, signal: bind(signal) }));
+      signal?.throwIfAborted();
+      return Boolean(await volume.statSeed(seedHashHex));
     },
     async readRange(seedHashHex, _taskId, offset, length, signal) {
-      const result = await readLocalMsFileRange({ store, seedHashHex, offset, length, signal: bind(signal) });
+      const result = await volume.readRange(seedHashHex, offset, length, bind(signal));
       if (!result) return {};
       const { fileSizeBytes, mediaType, bytes } = result;
       return { fileSizeBytes, mediaType, ...(bytes ? { content: binary(bytes) } : {}) };
     },
     async readLocal(seedHashHex, signal) {
       try {
-        const { seedBytes, parts, meta } = await readMsFileSeed({ store, seedHashHex, signal: bind(signal) });
+        const { seedBytes, parts, meta } = await readVolumeSeed({ volume, seedHashHex, signal: bind(signal) });
         const content = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
         let offset = 0;
         for (const part of parts) {
@@ -62,7 +69,7 @@ export function createBitfsConnectOperations(
       };
       return { fileSizeBytes: range.fileSizeBytes, mediaType: range.mediaType, ...(range.content ? { content: binary(range.content) } : {}) };
     },
-    discover: (seedHashHex, signal, manualPurchase) => buyer({ type: "bitfs-connect-buyer", appPublicKeyHex, action: "discover", seedHashHex, manualPurchase }, signal),
+    discover: (seedHashHex, signal) => buyer({ type: "bitfs-connect-buyer", appPublicKeyHex, action: "discover", seedHashHex }, signal),
     snapshot: (seedHashHex, signal, taskId) => buyer({ type: "bitfs-connect-buyer", appPublicKeyHex, action: "snapshot", seedHashHex, taskId }, signal),
     purchase: (seedHashHex, quote, signal, maxFullBlockPriceSatoshis) =>
       buyer({ type: "bitfs-connect-buyer", appPublicKeyHex, action: "purchase", seedHashHex,

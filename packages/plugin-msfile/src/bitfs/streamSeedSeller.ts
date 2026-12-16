@@ -52,7 +52,7 @@ export interface StreamSeedSellerDependencies {
   journal: BitfsJournal;
   signer: Signer;
   controlSigner: ControlSigner;
-  settings(): Readonly<MsFileSellerSettings>;
+  settings(seedHashHex: string): Readonly<MsFileSellerSettings>;
   nowMs(): number;
   canSell(): boolean;
   startNodeSession(input: StreamSeedNodeSessionInput): Promise<boolean>;
@@ -153,7 +153,7 @@ export function createStreamSeedSeller(deps: StreamSeedSellerDependencies) {
       endNode = { nodeId: verifiedEnd.record.nodeId, nodeSeedHashHex: verifiedEnd.record.nodeSeedHashHex };
     }
     const now = deps.nowMs();
-    const settings = deps.settings();
+    const settings = deps.settings(streamIdHex);
     const demandId = decodeMessageID(request.message_id);
     const message = await buildProgramQuote({
       programSeedHash: parseDigestHex(streamIdHex),
@@ -250,12 +250,10 @@ export function createStreamSeedSeller(deps: StreamSeedSellerDependencies) {
       }
       fileMeta = node.meta;
     }
-    if (BigInt(deps.settings().fullBlockPriceSatoshis) !== terms.fullBlockPriceSatoshis) {
-      throw new StreamSeedSellerError(CONTROL_ERROR_CODES.PRICE_MISMATCH, "StreamSeed current block price changed");
-    }
+    // 节目内完整块和尾块沿用签名节目单价，单独出售节点时才使用节点块价。
     const quoteNow = deps.nowMs();
     if (terms.expiresAtMs <= BigInt(quoteNow)) throw new StreamSeedSellerError(CONTROL_ERROR_CODES.QUOTE_EXPIRED, "StreamSeed ProgramQuote expired before node sale");
-    const settings = deps.settings();
+    const settings = deps.settings(nodeSeedHashHex);
     const kind1 = await createSellerQuote(bitfsWorkflowFacts(quoteNow), deps.signer, {
       seedHash: hexToBytes(nodeSeedHashHex),
       buyerPublicKey: hexToBytes(buyerPublicKeyHex),

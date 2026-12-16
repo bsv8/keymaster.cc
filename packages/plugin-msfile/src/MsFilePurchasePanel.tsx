@@ -35,13 +35,12 @@ export function MsFilePurchasePanel({ service, demand, maximumPrice, onPurchase 
         const samePurchase = purchase?.sessionId === quote.sessionId;
         // 报价长度仅为展示声明（未知填 0），不得据此判断空文件或禁用购买。
         const aboveLimit = maximumPrice === null || BigInt(quote.fullBlockPriceSatoshis) > BigInt(maximumPrice);
-        const hasArbiter = quote.supportedArbiterPublicKeys.length > 0;
         // 保留原报价按钮的购买状态判断，不增加费用预览、余额预检或新的准入条件。
         const blockedByOtherPurchase = Boolean(purchase && !samePurchase
           && purchase.phase !== "cancelled" && purchase.phase !== "refunded" && purchase.phase !== "failed" && purchase.phase !== "connection-closed");
-        const disabled = Boolean(starting || demand.existingPurchaseSessionId || demand.downloadReadOnly || demand.interrupted) || !service.startBitfsPurchase || !hasArbiter || aboveLimit || blockedByOtherPurchase || samePurchase;
+        const disabled = Boolean(starting || demand.existingPurchaseSessionId || demand.downloadReadOnly || demand.interrupted) || !service.startBitfsPurchase || aboveLimit || blockedByOtherPurchase || samePurchase;
         const reference = quoteContentReference(quote);
-        const label = aboveLimit ? translate("msfile.quote.overLimit") : !hasArbiter ? translate("msfile.quote.noArbitrator") : samePurchase ? purchase?.phase === "completed" ? translate("msfile.quote.completed") : translate("msfile.quote.viewProgress") : blockedByOtherPurchase ? purchase?.phase === "completed" ? translate("msfile.quote.alreadyPurchased") : translate("msfile.quote.finishCurrent") : translate("msfile.quote.buy");
+        const label = aboveLimit ? translate("msfile.quote.overLimit") : samePurchase ? purchase?.phase === "completed" ? translate("msfile.quote.completed") : translate("msfile.quote.viewProgress") : blockedByOtherPurchase ? purchase?.phase === "completed" ? translate("msfile.quote.alreadyPurchased") : translate("msfile.quote.finishCurrent") : translate("msfile.quote.buy");
         return <article className="msfile-quote-card" key={quote.sessionId}>
           <header><span>{translate("msfile.quote.seller")} <code title={quote.sellerPublicKeyHex}>{short(quote.sellerPublicKeyHex)}</code></span>
             <Button disabled={disabled} onClick={() => void begin(quote.sessionId)}>{starting === quote.sessionId ? translate("msfile.quote.preparingAction") : demand.existingPurchaseSessionId ? translate("msfile.quote.existing") : label}</Button></header>

@@ -2,8 +2,8 @@
 //
 // 中文说明：WebRTC Direct 由 bitcoin-libp2p SDK 完成 endpoint 校验、certhash
 // 校验、身份 pin、超时与取消；WSS/WS 由 host.dial 建立连接后再用
-// authenticateConnection 复核 PeerId 与压缩公钥。MSFile 供应商读取与 BitFS
-// 卖方会话共用同一策略，避免两套拨号校验漂移。
+// authenticateConnection 复核 PeerId 与压缩公钥。BitFS 卖方与仲裁会话
+// 共用同一策略，避免两套拨号校验漂移。
 
 import { multiaddr } from "@multiformats/multiaddr";
 import { authenticateConnection } from "bitcoin-libp2p/libp2p";
@@ -21,7 +21,7 @@ export interface AuthenticatedDialHost {
   dial(address: ReturnType<typeof multiaddr>, options?: { signal?: AbortSignal }): Promise<AuthenticatedDialConnection>;
 }
 
-/** WebRTC Direct 拨号默认超时；与供应商探测保持一致。 */
+/** WebRTC Direct 拨号默认超时。 */
 export const AUTHENTICATED_DIAL_WEBRTC_TIMEOUT_MS = 15_000;
 
 /**

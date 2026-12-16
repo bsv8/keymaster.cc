@@ -1,7 +1,7 @@
 // 页面网络执行器与 Worker 之间的内部契约。
 
 /** Window/Worker bridge 允许跨边界传递的错误领域。 */
-export type WindowP2pExecutorErrorDomain = "window-p2p" | "sat-transport" | "msfile-transport";
+export type WindowP2pExecutorErrorDomain = "window-p2p" | "sat-transport";
 
 /**
  * Window executor 的可序列化错误契约。

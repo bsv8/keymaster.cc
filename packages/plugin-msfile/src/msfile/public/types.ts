@@ -1,11 +1,20 @@
+import type { MsFileFileEntry, MsFileSourceType } from "@keymaster/contracts";
+export type { MsFileFileEntry };
+
 export interface MsFileSeedMeta {
   seedHashHex: string;
   fileName: string;
+  /** 用户可编辑的注释；为空字符串表示未填写。 */
+  description: string;
   mediaType: string;
   fileSizeBytes: string;
   blockCount: number;
   seedSizeBytes: string;
   storedAt: string;
+  /** 首次成功入库的来源类型与主体公钥（不变）。 */
+  sourceType: MsFileSourceType;
+  sourcePublicKeyHex: string;
+  createdAt: string;
 }
 
 /**
@@ -78,10 +87,19 @@ export type CommitContent = {
   seedHashHex: string;
   /** exact Seed 原文。 */
   seedBytes: Uint8Array;
-  /** 用户可见文件名。 */
+  /** 用户可见文件名（原文）。 */
   fileName: string;
   /** 用户可见 MIME 类型。 */
   mediaType: string;
+  /** 入库来源类型；BitFS 采购恒为 purchase（缺省）。 */
+  sourceType?: MsFileSourceType;
+  /**
+   * 购买方公钥：发起获取的钱包或应用，由调用方从原请求/任务恢复，
+   * 不能因后台执行改记当前钱包。仅本次新增时写入，已存在时保留原来源。
+   */
+  sourcePublicKeyHex: string;
+  /** 首次存入时间（ISO 8601）；缺省为提交时刻。 */
+  createdAt?: string;
   /** 取消本次提交。 */
   signal?: AbortSignal;
   /** 显式时钟，仅用于 meta.storedAt。 */

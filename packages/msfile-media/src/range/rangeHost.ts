@@ -131,7 +131,7 @@ interface ActiveRangeRequest {
   reader?: ReadableStreamDefaultReader<Uint8Array>;
   response?: MsFileRangeResponse;
   outputBytes: number;
-  supplierReadCountAtStart: number;
+  blockReadCountAtStart: number;
   pullInFlight: boolean;
   finished: boolean;
 }
@@ -360,7 +360,7 @@ class RangeHostSession implements MsFileRangeSessionHandle {
       port,
       controller: new AbortController(),
       outputBytes: 0,
-      supplierReadCountAtStart: this.source.snapshot().supplierReadCount,
+      blockReadCountAtStart: this.source.snapshot().blockReadCount,
       pullInFlight: false,
       finished: false,
     };
@@ -519,7 +519,7 @@ class RangeHostSession implements MsFileRangeSessionHandle {
         lastBlock: request.response && request.response.contentLength > 0 ? Math.floor((request.response.endByteExclusive - 1) / MSFILE_BLOCK_SIZE_BYTES) : null,
         status,
         outputBytes: request.outputBytes,
-        supplierReadCount: Math.max(0, this.source.snapshot().supplierReadCount - request.supplierReadCountAtStart),
+        blockReadCount: Math.max(0, this.source.snapshot().blockReadCount - request.blockReadCountAtStart),
       });
     }
     // 不在 postMessage(done/response) 后立即 close：部分浏览器会丢弃仍在

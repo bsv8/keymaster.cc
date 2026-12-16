@@ -12,7 +12,7 @@ export interface MsFileWorkerServiceDependencies extends Omit<MsFileServiceImplD
 export async function createMsFileWorkerService(deps: MsFileWorkerServiceDependencies) {
   const repository = await openMsFileRepository(deps.stores);
   deps.assertFresh();
-  const service = createMsFileService({ network: repository.getNetwork(), repository, transport: deps.transport, arbitrationServices: deps.arbitrationServices, localSource: createMsFileLocalContentSource(deps.volumes.system), appSource: key => createMsFileLocalContentSource(deps.volumes.app(key)), settingsService: deps.stores.settingsService, onSellerSettingsChanged: deps.onSellerSettingsChanged, notifyStateChange: deps.notifyStateChange });
+  const service = createMsFileService({ network: repository.getNetwork(), repository, arbitrationServices: deps.arbitrationServices, localSource: createMsFileLocalContentSource(deps.volumes.volume), settingsService: deps.stores.settingsService, onSellerSettingsChanged: deps.onSellerSettingsChanged, notifyStateChange: deps.notifyStateChange });
   try {
     await service.waitUntilInitialized();
     deps.assertFresh();

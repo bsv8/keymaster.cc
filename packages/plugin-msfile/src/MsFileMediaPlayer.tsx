@@ -27,11 +27,10 @@ interface MsFileMediaPlayerProps {
   canBlobDownload?: boolean;
   /** 当前播放任务的 token；改变即销毁旧媒体 session。 */
   taskToken: string;
-  /** 创建本媒体 Session 时固定的四项并发快照。 */
+  /** 创建本媒体 Session 时固定的三项并发快照。 */
   mediaBlockReadConcurrency: number;
   globalSeedReadConcurrency: number;
   globalBlockReadConcurrency: number;
-  globalStatConcurrency: number;
   onDownload?(): void;
   t(key: string, values?: Record<string, string | number | boolean | null | undefined>): string;
 }
@@ -94,7 +93,6 @@ export function MsFileMediaPlayer(props: MsFileMediaPlayerProps) {
     mediaBlockReadConcurrency,
     globalSeedReadConcurrency,
     globalBlockReadConcurrency,
-    globalStatConcurrency,
   } = props;
   const reader = useMsFileResources();
   const resourceId = useMsFileMediaResourceId();
@@ -109,7 +107,6 @@ export function MsFileMediaPlayer(props: MsFileMediaPlayerProps) {
     mediaBlockReadConcurrency,
     globalSeedReadConcurrency,
     globalBlockReadConcurrency,
-    globalStatConcurrency,
   });
   const resourceSnapshot = useResourceViewSelector<MsFileMediaSnapshot, MsFileMediaSnapshot | undefined>(
     reader,

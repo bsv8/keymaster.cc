@@ -11,10 +11,11 @@ import { listBitfsFundingPools } from "./fundingPools.js";
 import { bitfsContentLockKey, withBitfsContentLock, createBitfsRetainedContentStore, readBitfsDeletedHistory, readBitfsHiddenHistory } from "./purchaseRetention.js";
 import { createBitfsPurchaseTasks, type BitfsPurchaseTask } from "./purchaseTasks.js";
 import { createBitfsDemandMonitor } from "./demandMonitor.js";
-import { inspectLocalMsFileSeed } from "../storage/msfileSeedStore.js";
+import { subscribeMsFileVolumeChanges } from "./volumeChanges.js";
+
 import { prepareBitfsPoolRecoveryWithCurrentRevision } from "./funding.js";
 import { BitfsArbitrationWorkflow } from "./arbitrationWorkflow.js";
-import type { CoordinatorClientRequest, CoordinatorMsFileControl, CoordinatorResponse, MsFileErrorCode, ActiveKeyCrypto, BorrowedModuleFileStore, MsFileSellerSettings, SessionEpoch, ProtocolSpendService, P2pkhUtxoSnapshotResult, WocWorkerChainPort, ChannelPublishParams, ChannelPublishResult, ChannelMessageReceivedEventData, MsFileStreamSeedProgramSnapshot } from "@keymaster/contracts";
+import type { CoordinatorClientRequest, CoordinatorMsFileControl, CoordinatorResponse, MsFileErrorCode, ActiveKeyCrypto, BorrowedModuleFileStore, MsFileSellerSettings, MsFileVolume, SessionEpoch, ProtocolSpendService, P2pkhUtxoSnapshotResult, WocWorkerChainPort, ChannelPublishParams, ChannelPublishResult, ChannelMessageReceivedEventData, MsFileStreamSeedProgramSnapshot } from "@keymaster/contracts";
 import { normalizeMsFileSatoshiAmount, isValidMsFileHashHex } from "@keymaster/contracts";
 import type { WindowP2pExecutorOperation } from "@keymaster/contracts/window-p2p";
 import { BitfsSeedIndex, BitfsSellerRuntime, BitfsSellerSessionManager, createBitfsBuyerTask, createBitfsBuyerDownloadPlan, createBitfsLocalSellerContentResolver, BitfsTransactionBroadcaster, createBitfsJournal, createBitfsSessionJournal, createBitfsTransactionJournal, createBitfsVaultSigner, createBitfsWocChainPort, createMsFileLocalContentSource, readBitfsBuyerLocalPaymentState, assertBitfsBuyerCloseBinding, parseBitfsBuyerCloseBinding, createUnavailableBitfsSellerContentResolver, reconcileBitfsTransactions, reconcileBitfsSessionTransactions, readBitfsPoolSpendChain, prepareBitfsFunding, BitfsSellerProtocol, type BitfsSellerMatch, type BitfsBuyerTask, type BitfsSellerProtocolPort, type BitfsSellerStreamTransport, type BitfsFundingPrepareDeps, type BitfsTransactionJournal, type BitfsFundingLedger, type MsFileServiceImpl } from "../coordinator.js";
@@ -43,7 +44,8 @@ export interface BitfsWorkerDependencies {
   session(): { vaultStatus: string; activePublicKeyHex?: string; sessionEpoch: string; runGeneration: string };
   service(): MsFileServiceImpl | undefined;
   ensureService(): Promise<MsFileServiceImpl>;
-  files(purpose: "content" | "journal" | "staging", app?: string): BorrowedModuleFileStore;
+  files(purpose: "content"): MsFileVolume;
+  files(purpose: "journal" | "staging"): BorrowedModuleFileStore;
   woc(): WocWorkerChainPort | undefined;
   walletIdentity: WorkerFundingDependencies["walletIdentity"];
   effectiveFeeRate: WorkerFundingDependencies["effectiveFeeRate"];
@@ -94,6 +96,71 @@ const demandMonitorScope = () => { const current = deps.session(); return JSON.s
 
 /** 当前 owner 的 BitFS 卖方派生索引；钱包退出、切 Key 或卖方运行态撤销时丢弃。 */
 let msfileSellerIndex: BitfsSeedIndex | undefined;
+
+/** 索引增量维护失败后的后台恢复队列：合并受影响 Hash，代际隔离，后台对账重试。
+ * 不由购买广播触发，不查数据库之外的额外路径（reconcile 只查各本地仓状态）。 */
+const sellerIndexRecoveryHashes = new Set<string>();
+let sellerIndexRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
+let sellerIndexRecoveryRunning = false;
+
+function scheduleSellerIndexRecovery(index: BitfsSeedIndex, hashes: readonly string[]): void {
+  for (const hash of hashes) sellerIndexRecoveryHashes.add(hash);
+  if (sellerIndexRecoveryRunning || sellerIndexRecoveryTimer !== undefined) return;
+  const generation = index.currentGeneration();
+  sellerIndexRecoveryTimer = setTimeout(() => {
+    sellerIndexRecoveryTimer = undefined;
+    void drainSellerIndexRecovery(index, generation);
+  }, 250);
+}
+
+async function drainSellerIndexRecovery(index: BitfsSeedIndex, generation: number): Promise<void> {
+  if (sellerIndexRecoveryRunning) return;
+  sellerIndexRecoveryRunning = true;
+  try {
+    while (sellerIndexRecoveryHashes.size > 0) {
+      if (msfileSellerIndex !== index || index.currentGeneration() !== generation || msfileSellerIndexController?.signal.aborted) {
+        sellerIndexRecoveryHashes.clear();
+        return;
+      }
+      const batch = [...sellerIndexRecoveryHashes];
+      sellerIndexRecoveryHashes.clear();
+      const failed: string[] = [];
+      for (const hash of batch) {
+        if (msfileSellerIndex !== index || index.currentGeneration() !== generation || msfileSellerIndexController?.signal.aborted) {
+          sellerIndexRecoveryHashes.clear();
+          return;
+        }
+        try {
+          await index.reconcile(hash);
+        } catch (error) {
+          failed.push(hash);
+          traceBitfs("seller.index.reconcile.failed", () => ({ hash, error }));
+        }
+      }
+      if (failed.length > 0) {
+        for (const hash of failed) sellerIndexRecoveryHashes.add(hash);
+        sellerIndexRecoveryTimer = setTimeout(() => {
+          sellerIndexRecoveryTimer = undefined;
+          void drainSellerIndexRecovery(index, generation);
+        }, 5000);
+        return;
+      }
+    }
+  } finally {
+    sellerIndexRecoveryRunning = false;
+  }
+}
+
+// 文件仓事务提交后的统一变更（Worker 内直达）：维护失败记录受影响 Hash 并调度后台对账恢复，不回滚业务。
+subscribeMsFileVolumeChanges(change => {
+  const index = msfileSellerIndex;
+  if (index) {
+    void index.applyChange(change).catch(error => {
+      traceBitfs("seller.index.apply.failed", () => ({ error }));
+      scheduleSellerIndexRecovery(index, [...change.addedSeedHashes, ...change.unreferencedSeedHashes]);
+    });
+  }
+});
 /** StreamSeed 的持久存储、完整验证索引和卖方核心；与普通 BitFS 索引并存。 */
 let msfileStreamSeedStore: StreamSeedStore | undefined;
 let msfileStreamSeedIndex: StreamSeedIndex | undefined;
@@ -138,8 +205,11 @@ async function arbitrationWorkflow(service?: MsFileServiceImpl): Promise<BitfsAr
     const signer = createBitfsVaultSigner(cryptoPort);
     const flow = new BitfsArbitrationWorkflow({
       owner, sessions, store, content: deps.files("staging"), publishContent: async record => {
+        // 购买方从原任务恢复（应用任务记应用公钥，钱包任务记任务所属钱包），不改记当前钱包。
         const app = await purchaseDestinations(store).forTask(owner, record.seedHashHex, record.sessionId);
-        return createMsFileContent(deps.files("content", app));
+        const sourcePublicKeyHex = app ?? owner;
+        const content = createMsFileContent(deps.files("content"));
+        return { commit: (input: Omit<import("../msfile/public/types.js").CommitContent, "sourcePublicKeyHex">) => content.commit({ ...input, sourcePublicKeyHex } as import("../msfile/public/types.js").CommitContent) };
       }, contentForSession: record => buyerContentStore(owner, record.seedHashHex, record.sessionId), signer,
       broadcaster: new BitfsTransactionBroadcaster({ journal: transactions, chain: { async broadcast(input) { return deps.funding.chain(requireWoc(), network, transactions).broadcast(input); }, async lookupTransaction(txid) { return deps.funding.chain(requireWoc(), network, transactions).lookupTransaction(txid); } }, nowMs: () => Date.now() }),
       services: async () => (await runtime.getSettingsSnapshot()).arbitrationServices,
@@ -893,6 +963,8 @@ function equalMsfileBytes(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 function stopMsfileSellerRuntime(): void {
+  if (sellerIndexRecoveryTimer !== undefined) { clearTimeout(sellerIndexRecoveryTimer); sellerIndexRecoveryTimer = undefined; }
+  sellerIndexRecoveryHashes.clear();
   deps.stopSellerSubscriptions();
   arbitrationScope?.controller.abort();
   arbitrationScope = undefined;
@@ -1267,7 +1339,7 @@ async function configureMsfileSellerRuntime(
   service.setSellerRuntimeStatus("indexing");
   const controller = new AbortController();
   msfileSellerIndexController = controller;
-  const index = new BitfsSeedIndex();
+  const index = new BitfsSeedIndex({ volume: async () => deps.files("content") });
   msfileSellerIndex = index;
   try {
     const contentStore = deps.files("content");
@@ -1276,7 +1348,7 @@ async function configureMsfileSellerRuntime(
     const streamSeedIndex = new StreamSeedIndex();
     msfileStreamSeedStore = streamSeedStore;
     msfileStreamSeedIndex = streamSeedIndex;
-    await index.build(contentStore, controller.signal);
+    await index.build(controller.signal);
     try {
       await streamSeedIndex.build(streamSeedStore, controller.signal);
       await ensureMsfileStreamSeedBuyerState();
@@ -1333,22 +1405,30 @@ async function configureMsfileSellerRuntime(
     msfileBitfsBroadcaster = broadcaster;
     msfileSellerRuntime = new BitfsSellerRuntime({
       signer,
-      findContent(seedHashHex) {
-        const entry = index.get(seedHashHex);
-        return Promise.resolve(entry?.availability === "available" ? entry : undefined);
+      async findContent(seedHashHex, _signal?: AbortSignal, _sellerContext?: string) {
+        // 只查一次内存集合；命中后才读系统仓元数据。旧会话的 sellerContext 不再选仓。
+        if (!index.has(seedHashHex)) return undefined;
+        const stat = await contentStore.statSeed(seedHashHex);
+        return stat ? { fileName: stat.fileName, mediaType: stat.mediaType, fileSizeBytes: stat.fileSizeBytes } : undefined;
       },
       selectTransport: request => selectMsFileSellerTransport(request, deps.allowLoopback()),
       journal,
       sessions,
-      settings: () => service.describeState().sellerSettings,
+      settings: (seedHashHex) => service.sellerSettingsFor(seedHashHex),
       nowMs: Date.now,
     });
+    // 报价与交付都用系统仓内对应完整文件，不选仓。
     const sellerContent = woc
-      ? createBitfsLocalSellerContentResolver({
-        content: createMsFileLocalContentSource(contentStore),
-        nowMs: () => Date.now(),
-        blockHeight: () => deps.blockHeight(deps.network()),
-      })
+      ? {
+          ready: true,
+          async resolve(request: Parameters<ReturnType<typeof createBitfsLocalSellerContentResolver>["resolve"]>[0]) {
+            return createBitfsLocalSellerContentResolver({
+              content: createMsFileLocalContentSource(contentStore),
+              nowMs: () => Date.now(),
+              blockHeight: () => deps.blockHeight(deps.network()),
+            }).resolve(request);
+          },
+        }
       : createUnavailableBitfsSellerContentResolver();
     const arbitration = testMsfileSellerBridge?.protocol || (await service.getSettingsSnapshot()).arbitrationServices.length === 0 ? undefined : await arbitrationWorkflow(service);
     const protocolPort = testMsfileSellerBridge?.protocol ?? new BitfsSellerProtocol({
@@ -1436,7 +1516,7 @@ async function configureMsfileSellerRuntime(
       journal,
       signer,
       controlSigner,
-      settings: () => service.describeState().sellerSettings,
+      settings: seedHashHex => service.sellerSettingsFor(seedHashHex),
       nowMs: () => Date.now(),
       canSell: () => msfileStreamSeedSessionManager === streamSeedManager && protocolPort.ready && !controller.signal.aborted
         && deps.session().vaultStatus === "unlocked" && deps.session().activePublicKeyHex === ownerPublicKeyHex
@@ -1763,31 +1843,14 @@ async function handleMsfileSellerHashRequest(
 ): Promise<void> {
   if (deps.session().vaultStatus !== "unlocked" || !deps.session().activePublicKeyHex) return;
   const scope = demandMonitorScope();
-  demandMonitor.record(scope, request, Date.now(), async () => {
-    if (demandMonitorScope() !== scope || deps.session().vaultStatus !== "unlocked") return false;
-    const descriptor = await inspectLocalMsFileSeed({ store: deps.files("content"), seedHashHex: request.body.hash });
-    return descriptor !== null;
-  });
+  // 普通文件只做一次内存索引查询；监视器复用同一结果，广播路径不查仓、不读元数据。
+  const indexAtEntry = msfileSellerIndex;
+  const hitAtEntry = indexAtEntry?.has(request.body.hash) ?? false;
+  demandMonitor.record(scope, request, Date.now(), () => hitAtEntry);
   const runtime = msfileSellerRuntime;
   const manager = msfileSellerSessionManager;
   const protocolPort = msfileSellerProtocolPort;
   const service = deps.service();
-  await writeBitfsDiagnostic("seller-hash-request-entry.json", {
-    hash: request.body.hash,
-    from: request.from_public_key,
-    expiresAtMs: request.expires_at_ms,
-    hasRuntime: runtime !== undefined,
-    hasManager: manager !== undefined,
-    hasProtocol: protocolPort !== undefined,
-    protocolReady: protocolPort?.ready === true,
-    hasService: service !== undefined,
-    activeCount: manager?.activeCount(),
-    maxSales: service?.describeState().sellerSettings.maxConcurrentSales,
-    quoteLifetimeSeconds: service?.describeState().sellerSettings.quoteLifetimeSeconds,
-    observedAtMs: Date.now(),
-    owner: deps.session().activePublicKeyHex,
-    sessionEpoch: deps.session().sessionEpoch
-  });
   if (!runtime || !manager || !protocolPort || !service || !msfileSellerTransportAvailable()) {
     demandMonitor.updateQuote(scope, request.message_id, request.from_public_key, "not-quoted", "卖方运行态或传输尚未就绪");
     if (request.expires_at_ms > Date.now()) {
@@ -1805,37 +1868,22 @@ async function handleMsfileSellerHashRequest(
   if (deps.session().vaultStatus !== "unlocked" || !deps.session().activePublicKeyHex) return;
   const ownerPublicKeyHex = deps.session().activePublicKeyHex;
   const epoch = msfileSellerSessionEpoch;
+  if (await handleMsfileStreamSeedProgramRequest(request, request.body.hash)) return;
+  // 索引未命中即静默结束：不查库、不刷新索引、不解析售价。索引已在处理期间被
+  // 重建时按未命中处理，迟到结果不报价。
+  const hit = msfileSellerIndex === indexAtEntry ? hitAtEntry : false;
+  if (!hit) {
+    demandMonitor.updateQuote(scope, request.message_id, request.from_public_key, "unmatched", "未匹配到完整文件或有效连接方式，或需求已过期/重复");
+    return;
+  }
   if (manager.activeCount() >= service.describeState().sellerSettings.maxConcurrentSales + 16) {
     demandMonitor.updateQuote(scope, request.message_id, request.from_public_key, "failed", "卖方报价连接已达到并发上限");
     return;
   }
-  const index = msfileSellerIndex;
-  let indexedSeed = index?.get(request.body.hash);
-  if (index && (!indexedSeed || indexedSeed.availability !== "available")) {
-    try {
-      const contentStore = deps.files("content");
-      const indexGeneration = index.currentGeneration();
-      index.invalidate(request.body.hash);
-      await index.refresh(contentStore, request.body.hash, indexGeneration);
-      indexedSeed = index.get(request.body.hash);
-    } catch (error) {
-      demandMonitor.updateQuote(scope, request.message_id, request.from_public_key, "failed", error instanceof Error ? error.message : String(error));
-      console.warn("[msfile] seller hash request index refresh failed", error instanceof Error ? error.message : String(error));
-      return;
-    }
-  }
-  console.warn("[msfile] seller hash request", request.body.hash, indexedSeed?.availability ?? "missing");
-  await writeBitfsDiagnostic("seller-hash-request-index.json", {
-    hash: request.body.hash,
-    availability: indexedSeed?.availability ?? "missing",
-    fileName: indexedSeed?.fileName,
-    fileSizeBytes: indexedSeed?.fileSizeBytes,
-    blockCount: indexedSeed?.blockCount,
-  });
-  if (await handleMsfileStreamSeedProgramRequest(request, request.body.hash)) return;
   let match: BitfsSellerMatch | null;
   demandMonitor.updateQuote(scope, request.message_id, request.from_public_key, "preparing");
   try {
+    // 直接复用本次内存索引命中结果，不再重复查询 Hash 索引。
     match = await runtime.match(request);
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return;
@@ -1844,10 +1892,8 @@ async function handleMsfileSellerHashRequest(
     await writeBitfsDiagnostic("seller-hash-request-match.json", { hash: request.body.hash, error: error instanceof Error ? error.message : String(error) });
     return;
   }
-  await writeBitfsDiagnostic("seller-hash-request-match.json", { hash: request.body.hash, matched: match !== null });
   if (!match) {
     demandMonitor.updateQuote(scope, request.message_id, request.from_public_key, "unmatched", "未匹配到完整文件或有效连接方式，或需求已过期/重复");
-    console.warn("[msfile] seller hash request did not match", request.body.hash);
     return;
   }
   // 匹配期间重新装配或撤销运行态时，迟到结果不得创建会话。
@@ -1871,6 +1917,7 @@ async function handleMsfileSellerHashRequest(
       expectedPeerId: peerIdFromPublicKeyBytes(deps.hexToBytes(publicKeyHex)).toString(),
       quoteBytes: match.quoteBytes,
       seedHashHex: match.seedHashHex,
+      ...(match.sellerContext === undefined ? {} : { sellerContext: match.sellerContext }),
     });
     if (!started) demandMonitor.updateQuote(scope, request.message_id, request.from_public_key, "failed", "报价连接未建立：连接容量已满或运行会话已变化");
     else if (match.transport === "multiaddr") demandMonitor.updateQuote(scope, request.message_id, request.from_public_key, "quoted");
@@ -2707,20 +2754,29 @@ async function executeBitfsControlNow(
       value = null;
       break;
     }
-    case "bitfs.file.stored": {
-      if (!isValidMsFileHashHex(control.seedHashHex)) throw new Error("BitFS Seed Hash 无效");
+    case "msfile.volume.changed": {
+      if (!Array.isArray(control.addedSeedHashes) || !Array.isArray(control.updatedSeedHashes) || !Array.isArray(control.unreferencedSeedHashes)
+        || control.addedSeedHashes.length + control.updatedSeedHashes.length + control.unreferencedSeedHashes.length > 1_000_000
+        || [...control.addedSeedHashes, ...control.updatedSeedHashes, ...control.unreferencedSeedHashes].some(hash => !isValidMsFileHashHex(hash))) {
+        throw new Error("BitFS 文件仓变更无效");
+      }
+      // 元数据变更（改名/改备注）不进卖方索引与清价：集合不变，无需对账。
       const index = msfileSellerIndex;
-      if (index) {
-        index.invalidate(control.seedHashHex);
-        void index.refresh(deps.files("content"), control.seedHashHex, index.currentGeneration())
-          .catch(error => traceBitfs("seller.index.refresh.failed", () => ({ seedHashHex: control.seedHashHex, error })));
+      if (index && control.reconcile) {
+        scheduleSellerIndexRecovery(index, [...control.addedSeedHashes, ...control.unreferencedSeedHashes]);
+      } else if (index) {
+        void index.applyChange(control)
+          .catch(error => {
+            traceBitfs("seller.index.apply.failed", () => ({ error }));
+            scheduleSellerIndexRecovery(index, [...control.addedSeedHashes, ...control.unreferencedSeedHashes]);
+          });
       }
       const streamSeedIndex = msfileStreamSeedIndex;
       const streamSeedStore = msfileStreamSeedStore;
-      if (streamSeedIndex && streamSeedStore) {
+      if (streamSeedIndex && streamSeedStore) for (const seedHashHex of control.addedSeedHashes) {
         const generation = streamSeedIndex.currentGeneration();
         void (async () => {
-          const refreshed = await streamSeedIndex.refresh(streamSeedStore, control.seedHashHex, generation);
+          const refreshed = await streamSeedIndex.refresh(streamSeedStore, seedHashHex, generation);
           if (generation !== streamSeedIndex.currentGeneration()) return;
           const seller = msfileStreamSeedSeller;
           if (!seller) return;
@@ -2744,7 +2800,7 @@ async function executeBitfsControlNow(
               });
             }
           }
-        })().catch(error => traceBitfs("streamseed.index.refresh.failed", () => ({ seedHashHex: control.seedHashHex, error })));
+        })().catch(error => traceBitfs("streamseed.index.refresh.failed", () => ({ seedHashHex, error })));
       }
       value = null;
       break;
@@ -2899,11 +2955,11 @@ async function handleInboxWebRtc(webrtcBody: import("bsv8-channel-protocol/webrt
       const index = msfileSellerIndex;
       const context = demandMonitorScope();
       if (!index || !msfileSellerRuntime) throw new Error("BitFS seller index is unavailable");
-      const generation = index.currentGeneration();
       signal?.throwIfAborted();
-      await index.refresh(deps.files("content"), seedHashHex, generation);
+      // 显式维护对账（非广播触发）：按全部本地仓优先级修正该 Hash 的映射。
+      await index.reconcile(seedHashHex);
       signal?.throwIfAborted();
-      if (context !== demandMonitorScope() || index !== msfileSellerIndex || index.get(seedHashHex)?.availability !== "available") {
+      if (context !== demandMonitorScope() || index !== msfileSellerIndex || !index.has(seedHashHex)) {
         throw new Error("BitFS seller cannot locate the imported file");
       }
       const streamSeedIndex = msfileStreamSeedIndex;

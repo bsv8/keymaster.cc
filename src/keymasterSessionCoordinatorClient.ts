@@ -1535,9 +1535,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
     if (event.topic === "msfile.state") {
       return event.type === "msfile.state.changed"
         && Number.isSafeInteger(event.msfileRevision)
-        && event.msfileRevision >= 0
-        && Number.isSafeInteger(event.supplierGeneration)
-        && Array.isArray(event.pendingApprovals);
+        && event.msfileRevision >= 0;
     }
     if (event.topic === "sat.events") {
       return event.type === "sat.events.changed"

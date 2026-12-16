@@ -117,6 +117,7 @@ export type BitfsEvidenceName = BitfsFixedEvidenceName
   | `kind12-close-signature-${string}`
   | `kind1-request-quote-${string}`
   | `kind5-content-request-${string}`
+  | `delivery-verified-at-${string}`
   | `kind6-content-delivery-${string}`
   | `kind7-payment-update-${string}`
   | `kind7-payment-sign-digest-${string}`
@@ -321,7 +322,7 @@ const evidenceNames = new Set<BitfsFixedEvidenceName>([
 function assertSessionId(value: string): string { if (!SESSION_ID.test(value)) throw new TypeError("BitFS 会话 ID 不合法"); return value; }
 function assertEvidenceName(value: BitfsEvidenceName): BitfsEvidenceName {
   if (evidenceNames.has(value as BitfsFixedEvidenceName)
-    || /^(kind2-sign-digest|kind2-signature|kind5-sign-digest|kind5-signature|kind1-request-quote|kind5-content-request|kind6-content-delivery|kind7-payment-update|kind7-payment-sign-digest|kind7-payment-signature|kind12-close-sign-digest|kind12-close-signature|latest-payment-transaction|seller-speed-sample|kind10-retrieval-request|kind11-retrieval-response)-[0-9a-f]{64}$/u.test(value)) return value;
+    || /^(kind2-sign-digest|kind2-signature|kind5-sign-digest|kind5-signature|kind1-request-quote|kind5-content-request|delivery-verified-at|kind6-content-delivery|kind7-payment-update|kind7-payment-sign-digest|kind7-payment-signature|kind12-close-sign-digest|kind12-close-signature|latest-payment-transaction|seller-speed-sample|kind10-retrieval-request|kind11-retrieval-response)-[0-9a-f]{64}$/u.test(value)) return value;
   throw new TypeError("BitFS 证据名不合法");
 }
 function uniqueEvidence(values: readonly BitfsEvidenceName[]): BitfsEvidenceName[] { return [...new Set(values)].sort(); }

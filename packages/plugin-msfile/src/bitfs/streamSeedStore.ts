@@ -21,7 +21,7 @@ import {
   type VerifiedNode,
   type VerifiedProgram,
 } from "streamseed";
-import { listMsFileSeeds, readMsFileSeed, type MsFileSeedMeta } from "../storage/msfileSeedStore.js";
+import type { MsFileSeedMeta } from "../msfile/public/types.js";
 
 const FORMAT = "keymaster.streamseed-journal";
 const VERSION = 1;
@@ -191,7 +191,7 @@ export interface StreamSeedStore {
 }
 
 export function createStreamSeedStore(input: {
-  content: Pick<MsFileContent, "list" | "read">;
+  content: Pick<MsFileContent, "listSeedHashes" | "read">;
   journal: BorrowedModuleFileStore;
 }): StreamSeedStore {
   const { content, journal } = input;
@@ -632,7 +632,15 @@ export function createStreamSeedStore(input: {
     },
 
     async listStoredSeeds(signal) {
-      return (await content.list(signal)).map(entry => entry.seedHashHex);
+      const hashes: string[] = [];
+      let cursor: string | undefined;
+      do {
+        signal?.throwIfAborted();
+        const page = await content.listSeedHashes({ limit: 200, ...(cursor === undefined ? {} : { cursor }), ...(signal === undefined ? {} : { signal }) });
+        hashes.push(...page.hashes);
+        cursor = page.nextCursor;
+      } while (cursor !== undefined);
+      return hashes;
     },
 
     async claimNodeNotification(input, nowMs) {
@@ -714,7 +722,7 @@ async function verifyProgramFromContent(store: Pick<MsFileContent, "read">, stre
 async function verifyNodeFromContent(store: Pick<MsFileContent, "read">, program: VerifiedProgram, record: StreamSeedNodeRecord, signal?: AbortSignal): Promise<{ verified: VerifiedNode; bytes: Uint8Array; meta: MsFileSeedMeta }> {
   const read = await store.read(record.nodeSeedHashHex, signal);
   const bytes = concatParts(read.parts);
-  // readMsFileSeed has verified the MasterSeed Seed Hash and every Block. Reuse
+  // 内容完整读取已核对 MasterSeed Seed Hash 与全部 Block。复用
   // that accepted identity instead of hashing the same complete file twice.
   const verified = verifyNodeObjectWithSeedHash(bytes, parseDigestHex(record.nodeSeedHashHex), BigInt(record.nodeId), program);
   return { verified, bytes, meta: read.meta };

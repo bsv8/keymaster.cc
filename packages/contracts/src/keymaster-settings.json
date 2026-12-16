@@ -37,18 +37,12 @@
     },
     "msfile": {
       "collectorEnabled": true,
-      "priceLimits": {
-        "seedMaxPriceSatoshis": "200",
-        "blockMaxPriceSatoshis": "300"
-      },
       "readConcurrency": {
         "mediaBlockReadConcurrency": 2,
         "globalSeedReadConcurrency": 4,
-        "globalBlockReadConcurrency": 8,
-        "globalStatConcurrency": 4
+        "globalBlockReadConcurrency": 8
       },
       "buyer": {
-        "buyerAutoPurchaseEnabled": false,
         "maxFullBlockPriceSatoshis": "0",
         "maxConcurrentDownloads": 1,
         "refundDelayBlocks": 5,
@@ -146,18 +140,12 @@
     },
     "msfile": {
       "collectorEnabled": true,
-      "priceLimits": {
-        "seedMaxPriceSatoshis": "20",
-        "blockMaxPriceSatoshis": "30"
-      },
       "readConcurrency": {
         "mediaBlockReadConcurrency": 2,
         "globalSeedReadConcurrency": 4,
-        "globalBlockReadConcurrency": 8,
-        "globalStatConcurrency": 4
+        "globalBlockReadConcurrency": 8
       },
       "buyer": {
-        "buyerAutoPurchaseEnabled": false,
         "maxFullBlockPriceSatoshis": "0",
         "maxConcurrentDownloads": 1,
         "refundDelayBlocks": 5,

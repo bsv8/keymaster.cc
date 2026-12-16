@@ -3,12 +3,12 @@ import { useConnectApps } from "./AppContext.js";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePluginI18n, useResourceView } from "@keymaster/runtime";
-import { applicationCommandTerminal, type ApplicationConnection, type ApplicationConnectionsSnapshot, type ProtocolCommandRecord, type MsFilePendingApprovalView } from "@keymaster/contracts";
+import { applicationCommandTerminal, type ApplicationConnection, type ApplicationConnectionsSnapshot, type ProtocolCommandRecord } from "@keymaster/contracts";
 import { useConnectResources, useConnectScreenMask } from "./ConnectResourceContext.js";
 import { AppIcon } from "@keymaster/ui";
 import { Inbox } from "lucide-react";
 import { ApplicationRequestDetails, CommandCard } from "./ConnectCommandFeed.js";
-import { ApplicationAuthentication, MsFileApprovalSection } from "./ApplicationApprovals.js";
+import { ApplicationAuthentication } from "./ApplicationApprovals.js";
 import "./applicationCenter.css";
 import { useApplicationReminders } from "./applicationReminders.js";
 
@@ -40,8 +40,6 @@ export function ApplicationConnectionControls() {
   const { masked, isMasked } = useConnectScreenMask();
   // 完整钱包壳层装配后才接纳 App 主动拉起钱包的真实 opener。
   useEffect(() => { host.acceptOpener(window.opener); }, [host]);
-  const msfile = useResourceView<{ approvals: MsFilePendingApprovalView[] }>(useConnectResources(), "connect.msfile-approvals", []);
-  const msApprovals = msfile.data?.approvals ?? [];
   const pending = snapshot.commands.filter(needsAttention).filter(command => connectionFor(snapshot, command));
   const [open, setOpen] = useState(false);
   const { controller: reminders, sound } = useApplicationReminders();
@@ -53,7 +51,7 @@ export function ApplicationConnectionControls() {
   const notifications = useRef<Notification[]>([]);
   const originalTitle = useRef(document.title);
   const originalIcon = useRef<string | null>(null);
-  const attention = [...pending.map(value => ({ id: value.id })), ...msApprovals.map(value => ({ id: `msfile:${value.approvalId}` }))];
+  const attention = pending.map(value => ({ id: value.id }));
   const count = attention.length;
   const pendingKey = attention.map(value => value.id).join("|");
   function review() {
@@ -95,38 +93,32 @@ export function ApplicationConnectionControls() {
   return <>
     <span className="application-controls"><button type="button" aria-label={translate("connect.center.pendingButton", { value1: count })} aria-haspopup="dialog" aria-expanded={open && !masked} aria-controls="application-activity-dialog" onClick={() => review()}><span className="application-controls__icon"><Inbox size={16} aria-hidden="true" />{count > 0 ? <span className="application-controls__badge" aria-hidden="true">{count}</span> : null}</span><span className="application-controls__label">{translate("connect.center.pending")}</span></button></span>
     {createPortal(<>
-      {count && !masked ? <aside className={`application-alert ${seen ? "" : "is-unseen"}`} aria-label={translate("connect.center.alertLabel")}><strong><i />{translate("connect.center.alertCount", { count })}</strong><span>{[...pending.map(value => operationText(translate, value.method)), ...msApprovals.map(() => translate("connect.center.priceConfirmation"))].join(" · ")}</span><button type="button" onClick={() => review()}>{translate("connect.center.review")}</button>{sound === "failed" ? <small role="status">{translate("connect.center.soundFailed")}</small> : null}</aside> : null}
+      {count && !masked ? <aside className={`application-alert ${seen ? "" : "is-unseen"}`} aria-label={translate("connect.center.alertLabel")}><strong><i />{translate("connect.center.alertCount", { count })}</strong><span>{pending.map(value => operationText(translate, value.method)).join(" · ")}</span><button type="button" onClick={() => review()}>{translate("connect.center.review")}</button>{sound === "failed" ? <small role="status">{translate("connect.center.soundFailed")}</small> : null}</aside> : null}
       {reminder > 0 && !masked ? <aside className="application-automatic" role="status">{translate("connect.center.automatic", { value1: reminder })}<button type="button" onClick={() => setReminder(0)}>{translate("connect.center.dismiss")}</button></aside> : null}
       <dialog ref={dialog} id="application-activity-dialog" data-application-approval className="application-drawer" onCancel={() => setOpen(false)} onClose={() => setOpen(false)} aria-labelledby="application-approval-title">
         <header><h2 id="application-approval-title">{translate("connect.center.activity")} <small>{translate("connect.center.openCount", { count })}</small></h2><button type="button" aria-label={translate("connect.center.closeReview")} onClick={() => setOpen(false)}>✕</button></header>
         <div className="application-drawer-body">
           {(!snapshot.historyAvailable || snapshot.error) && <p role="alert">{translate("connect.center.historyUnavailable")}</p>}
-          {open && !masked && <ApplicationActivityGroups snapshot={snapshot} approvals={msApprovals} onInteraction={() => setSeen(true)} />}
+          {open && !masked && <ApplicationActivityGroups snapshot={snapshot} onInteraction={() => setSeen(true)} />}
         </div>
       </dialog>
     </>, document.body)}
   </>;
 }
 /** 按真实 App 身份分组；未验证的连接请求单独归组，不借用同来源 App 的身份。 */
-function ApplicationActivityGroups({ snapshot, approvals, onInteraction }: { snapshot: ApplicationConnectionsSnapshot; approvals: MsFilePendingApprovalView[]; onInteraction(): void }) {
+function ApplicationActivityGroups({ snapshot, onInteraction }: { snapshot: ApplicationConnectionsSnapshot; onInteraction(): void }) {
   const { t } = usePluginI18n();
-  type Group = { id: string; name: string; icon?: string; url?: string; commands: ProtocolCommandRecord[]; approvals: MsFilePendingApprovalView[] };
+  type Group = { id: string; name: string; icon?: string; url?: string; commands: ProtocolCommandRecord[] };
   const groups = new Map<string, Group>();
   const connectedApps = new Set(snapshot.connections.filter(connection => !connection.closedAt && connection.applicationKey).map(connection => connection.applicationKey));
   for (const command of snapshot.commands) {
     const id = command.applicationKey ?? `unverified:${command.origin}`;
     const app = snapshot.applications.find(app => app.key === command.applicationKey);
-    const group = groups.get(id) ?? { id, name: app?.display?.name ?? app?.name ?? t("connect.center.connectionRequest"), icon: app?.display?.icon, url: app?.verifiedUrl ?? command.origin, commands: [], approvals: [] };
+    const group = groups.get(id) ?? { id, name: app?.display?.name ?? app?.name ?? t("connect.center.connectionRequest"), icon: app?.display?.icon, url: app?.verifiedUrl ?? command.origin, commands: [] };
     group.commands.push(command); groups.set(id, group);
   }
-  for (const approval of approvals) {
-    // 内部文件价格审批没有经过 Connect 发布身份，不按 appId 认领某个 App 公钥。
-    const id = `msfile:${approval.appId}`;
-    const group = groups.get(id) ?? { id, name: approval.appName, commands: [], approvals: [] };
-    group.approvals.push(approval); groups.set(id, group);
-  }
   const latest = (group: Group) => Math.max(0, ...group.commands.map(command => command.updatedAt));
-  const waiting = (group: Group) => group.approvals.length > 0 || group.commands.some(command => needsAttention(command) && connectionFor(snapshot, command));
+  const waiting = (group: Group) => group.commands.some(command => needsAttention(command) && connectionFor(snapshot, command));
   const ordered = [...groups.values()].sort((a, b) => Number(waiting(b)) - Number(waiting(a)) || latest(b) - latest(a));
   return <div className="application-activity-groups">
     {!ordered.length && <p className="application-note">{t("connect.center.noHistory")}</p>}
@@ -140,9 +132,6 @@ function ApplicationActivityGroups({ snapshot, approvals, onInteraction }: { sna
           <span className="application-connection-light" data-connected={connected} role="img" aria-label={status} title={status} />
         </header>
         <ul>
-          {group.approvals.map(approval => <ActivityRow key={approval.approvalId} title={t("connect.center.changePriceLimit")} status={t("connect.center.waitingApproval")} pending onInteraction={onInteraction}>
-            <MsFileApprovalSection t={t} approvalId={approval.approvalId} />
-          </ActivityRow>)}
           {[...group.commands].sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)) || b.updatedAt - a.updatedAt).map(command => {
             const connection = connectionFor(snapshot, command);
             const title = operationText(t, command.method);
@@ -198,7 +187,6 @@ function ActivityRow({ id, title, status, origin, updatedAt, pending, onInteract
 export function ApplicationMaskStatus() {
   const { t, language } = usePluginI18n();
   const { snapshot } = useApplications();
-  const msfile = useResourceView<{ approvals: MsFilePendingApprovalView[] }>(useConnectResources(), "connect.msfile-approvals", []);
-  const count = snapshot.commands.filter(needsAttention).filter(command => connectionFor(snapshot, command)).length + (msfile.data?.approvals.length ?? 0);
+  const count = snapshot.commands.filter(needsAttention).filter(command => connectionFor(snapshot, command)).length;
   return <p className="wallet-screen-mask__pending" role="status" data-testid="mask-pending-count">{language() === "zh-CN" ? <>{t("connect.center.pending")} <strong>{count}</strong> {t("connect.center.items")}</> : <>{t("connect.center.pending")}: <strong>{count}</strong></>}</p>;
 }

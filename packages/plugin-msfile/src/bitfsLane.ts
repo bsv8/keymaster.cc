@@ -11,12 +11,12 @@ import { createBitfsArbitrationClient, type BitfsArbitrationTransport } from "./
 import { BitfsStreamRuntime } from "./bitfs/sellerStreamRuntime.js";
 import type { WindowWebRtcInterconnectContext } from "@keymaster/contracts/window-p2p";
 import { BitfsWebRtcStreamRuntime, type BitfsWebRtcHost } from "./bitfs/webrtcStreamRuntime.js";
-import type { MsFileSupplierRuntime } from "./supplierRuntime.js";
+import type { AuthenticatedDialHost } from "./authenticatedDial.js";
 import type {
   MsFileP2pLaneOperation
 } from "./executorTransport.js";
 
-type MsFileHost = ConstructorParameters<typeof MsFileSupplierRuntime>[0];
+type MsFileHost = AuthenticatedDialHost;
 
 export class BitfsP2pLane implements WindowP2pExecutorLane {
   readonly laneId = "bitfs";
@@ -134,7 +134,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
       const buyer = this.buyer;
       if (!buyer) throw new Error("BitFS buyer window is unavailable");
       signal.throwIfAborted();
-      if (value.action === "discover") return buyer.publishBitfsDemand(value.seedHashHex, value.manualPurchase, value.appPublicKeyHex);
+      if (value.action === "discover") return buyer.publishBitfsDemand(value.seedHashHex, value.appPublicKeyHex);
       if (value.action === "purchase") return buyer.startBitfsPurchase(value.seedHashHex, value.sessionId, value.maxFullBlockPriceSatoshis, value.requireNew, value.appPublicKeyHex);
       return buyer.getBitfsDemand(value.seedHashHex, value.taskId, value.appPublicKeyHex);
     }

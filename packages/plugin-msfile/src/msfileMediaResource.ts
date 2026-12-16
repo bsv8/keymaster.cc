@@ -17,7 +17,7 @@ export interface MsFileMediaResourceInput {
   /** 每次首页获取任务的内存 token；不把媒体字节放进 Resource Store。 */
   taskToken: string;
   seedHashHex: string;
-  /** MSFile 来源路由标识；可以是 local-bitfs 或 remote-proxy。 */
+  /** MSFile 来源路由标识；固定为本地来源。 */
   sourceId: string;
   fileSizeBytes: bigint;
   declaredMediaType: string;
@@ -25,7 +25,6 @@ export interface MsFileMediaResourceInput {
   mediaBlockReadConcurrency: number;
   globalSeedReadConcurrency: number;
   globalBlockReadConcurrency: number;
-  globalStatConcurrency: number;
 }
 
 let configuredService: MsFileFileService | undefined;
@@ -71,7 +70,6 @@ function sessionFor(args: readonly string[]): MsFileMediaSession {
     mediaBlockReadConcurrency,
     globalSeedReadConcurrency,
     globalBlockReadConcurrency,
-    globalStatConcurrency,
   } = input;
   const service = configuredService;
   const session = createMsFileNativeMediaSession({
@@ -87,7 +85,6 @@ function sessionFor(args: readonly string[]): MsFileMediaSession {
     mediaBlockReadConcurrency,
     globalSeedReadConcurrency,
     globalBlockReadConcurrency,
-    globalStatConcurrency,
   });
   sessions.set(token, { version: sourceEntry.version, session });
   return session;

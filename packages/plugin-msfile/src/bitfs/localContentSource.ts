@@ -1,20 +1,14 @@
 // Coordinator Worker 内的 local MSFile 内容来源。
 //
-// 本模块只持有 MSFile 绑定的当前文件区 文件句柄，不接触 Provider、
-// React 或 libp2p。local 读取永远不编码 `/msfile/1.0.0` Frame。
+// 本模块只持有 Runtime 绑定仓句柄，不接触 Provider、React 或 libp2p。
+// local 读取永远不编码 `/msfile/2.0.0` Frame；对外文件名只用末级名。
 
-import type { BorrowedModuleFileStore, MsFileSourceStat } from "@keymaster/contracts";
+import type { MsFileSourceStat, MsFileVolume } from "@keymaster/contracts";
 import { MSFILE_LOCAL_SOURCE_ID } from "@keymaster/contracts";
-import {
-  inspectLocalMsFileSeed,
-  readLocalMsFileBlock,
-  readLocalMsFileBlocks,
-  readLocalMsFileSeed,
-} from "../storage/msfileSeedStore.js";
 
 /** Worker-safe 的本地内容读取端口。 */
 export interface MsFileLocalContentSource {
-  /** 查询元数据提交标记。 */
+  /** 查询已提交内容描述（不读 Seed/Block 字节）。 */
   stat(seedHashHex: string, signal?: AbortSignal): Promise<Extract<MsFileSourceStat, { sourceKind: "local-bitfs"; status: "available" }> | null>;
   /** 读取原始 Seed 字节。 */
   readSeed(seedHashHex: string, signal?: AbortSignal): Promise<Uint8Array>;
@@ -25,26 +19,34 @@ export interface MsFileLocalContentSource {
 }
 
 /** 按当前文件区直接读取。 */
-export function createMsFileLocalContentSource(store: BorrowedModuleFileStore): MsFileLocalContentSource {
+export function createMsFileLocalContentSource(volume: MsFileVolume): MsFileLocalContentSource {
   return {
     async stat(seedHashHex, signal) {
-      const descriptor = await inspectLocalMsFileSeed({
-        store,
-        seedHashHex,
-        ...(signal === undefined ? {} : { signal }),
-      });
-      if (!descriptor) return null;
+      signal?.throwIfAborted();
+      const stat = await volume.statSeed(seedHashHex);
+      if (!stat) return null;
       return {
         sourceId: MSFILE_LOCAL_SOURCE_ID,
         sourceKind: "local-bitfs",
         status: "available",
-        recommendedFilename: descriptor.meta.fileName,
-        fileSizeBytes: descriptor.meta.fileSizeBytes,
-        mediaType: descriptor.meta.mediaType,
+        recommendedFilename: stat.fileName,
+        fileSizeBytes: stat.fileSizeBytes,
+        mediaType: stat.mediaType,
       };
     },
-    readSeed: (seedHashHex, signal) => readLocalMsFileSeed({ store, seedHashHex, signal }),
-    readBlock: (seedHashHex, blockHashHex, signal) => readLocalMsFileBlock({ store, seedHashHex, blockHashHex, signal }),
-    readBlocks: (seedHashHex, blockHashHexes, signal) => readLocalMsFileBlocks({ store, seedHashHex, blockHashHexes, signal }),
+    readSeed: (seedHashHex, signal) => {
+      signal?.throwIfAborted();
+      return volume.getSeedBytes(seedHashHex);
+    },
+    readBlock: (seedHashHex, blockHashHex, signal) => {
+      signal?.throwIfAborted();
+      return volume.getBlock(seedHashHex, blockHashHex);
+    },
+    readBlocks: (seedHashHex, blockHashHexes, signal) => {
+      signal?.throwIfAborted();
+      if (blockHashHexes.length > 64) throw new Error("a local block batch cannot exceed 64 hashes");
+      if (new Set(blockHashHexes).size !== blockHashHexes.length) throw new Error("a local block batch cannot contain duplicate hashes");
+      return volume.getBlocks(seedHashHex, blockHashHexes);
+    },
   };
 }

@@ -5,7 +5,6 @@
 
 import {
   isValidMsFileHashHex,
-  isValidMsFileSupplierPublicKeyHex,
   isValidMsFileSourceId,
   MSFILE_BLOCK_SIZE_BYTES,
   MSFILE_DIGEST_SIZE_BYTES,
@@ -116,9 +115,7 @@ export class MsFileVodSource {
   private initializing: Promise<void> | undefined;
 
   constructor(input: MsFileVodSourceInput, options: MsFileVodSourceOptions = {}) {
-    const validSource = input.sourceId !== undefined
-      ? input.supplierPublicKeyHex === undefined && isValidMsFileSourceId(input.sourceId)
-      : isValidMsFileSupplierPublicKeyHex(input.supplierPublicKeyHex);
+    const validSource = isValidMsFileSourceId(input.sourceId);
     if (!isValidMsFileHashHex(input.seedHashHex) || !validSource) {
       throw new MsFileMediaError("msfile_media_configuration");
     }

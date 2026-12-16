@@ -440,7 +440,7 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
       task.buyer = buyer;
       const purchaseTasks = await createBitfsPurchaseTasks(journal, support.identity().owner, task.nodeSeedHashHex).list();
       const activeTask = purchaseTasks.some(row => row.state === "active");
-      await (activeTask || (task.restored && purchaseTasks.length > 0) ? buyer.resume(task.nodeSeedHashHex) : buyer.download(task.nodeSeedHashHex));
+      await (activeTask || (task.restored && purchaseTasks.length > 0) ? buyer.resume(task.nodeSeedHashHex, true) : buyer.download(task.nodeSeedHashHex, true));
       const accepted = buyer.registerOffer({
         sessionId: task.sessionId!,
         seedHashHex: task.nodeSeedHashHex,
@@ -490,7 +490,6 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
         const settings = await options.service.getBitfsBuyerSettings();
         return {
           ...settings,
-          buyerAutoPurchaseEnabled: true,
           poolBlocks: settings.streamSeedPoolBlocks,
           maxFullBlockPriceSatoshis: quote.body.fullBlockPriceSatoshis.toString(10),
         };
@@ -536,12 +535,17 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
 
   async function commitNode(program: ProgramState, task: NodeTask, verified: BitfsVerifiedDownload, signal: AbortSignal): Promise<void> {
     const { seedHashHex, blockHashes, manifest } = verified;
+    // 购买方从节目级原请求恢复（绑定在 publishDemand 时写入）；无应用绑定即钱包发起。
+    const initiator = program.snapshot.requestMessageId
+      ? await purchaseDestinations(journal).read(seedHashHex, program.snapshot.requestMessageId)
+      : undefined;
     await options.content.commit({
       seedHashHex,
       seedBytes: verified.seedBytes,
       fileName: manifest.recommendedFilename,
       mediaType: manifest.mediaType ?? "application/octet-stream",
       signal,
+      sourcePublicKeyHex: initiator ?? support.identity().owner,
       readBlock: (_index, hash) => verified.readBlock(hash),
     });
     if (seedHashHex === program.streamIdHex) await store.registerProgram(program.streamIdHex, signal);

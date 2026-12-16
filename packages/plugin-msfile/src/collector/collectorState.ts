@@ -34,6 +34,8 @@ export interface CollectorDoc {
   /** 发送中批次，重启后恢复。 */
   inflight: CollectorInflight | null;
   meta: {
+    /** 缺省从头补齐，字符串为下一页游标，null 表示已完成。 */
+    backfillCursor?: string | null;
     /** 最近尝试提交的毫秒时间戳（ hourly 触发基准）。 */
     lastAttemptAt: number;
     /** 最近成功的毫秒时间戳。 */
@@ -92,6 +94,7 @@ function sanitizeDoc(value: unknown, defaultEnabled: boolean): CollectorDoc {
   }
   if (typeof record.meta === "object" && record.meta !== null) {
     const meta = record.meta as Record<string, unknown>;
+    if (typeof meta.backfillCursor === "string" || meta.backfillCursor === null) doc.meta.backfillCursor = meta.backfillCursor;
     if (typeof meta.lastAttemptAt === "number") doc.meta.lastAttemptAt = meta.lastAttemptAt;
     if (typeof meta.lastSuccessAt === "number" || meta.lastSuccessAt === null) doc.meta.lastSuccessAt = meta.lastSuccessAt as number | null;
     if (typeof meta.lastError === "string" || meta.lastError === null) doc.meta.lastError = meta.lastError as string | null;
@@ -136,14 +139,14 @@ export class CollectorStore {
     return this.#loadAttempt;
   }
 
-  /** 原子读改写：mutate 内同步修改文档，保存后返回其返回值。 */
-  update<T>(mutate: (doc: CollectorDoc) => T): Promise<T> {
+  /** 原子读改写：补齐时将分页读取也纳入队列，避免覆盖并发编辑，保存后返回其返回值。 */
+  update<T>(mutate: (doc: CollectorDoc) => T | Promise<T>): Promise<T> {
     const run = this.#queue.then(async () => {
       try {
         const doc = await this.#ensureLoaded();
         const enabled = doc.userEnabled;
         const endpoints = JSON.stringify(doc.config.endpoints);
-        const result = mutate(doc);
+        const result = await mutate(doc);
         const { config, userEnabled, ...state } = doc;
         if (enabled !== userEnabled || endpoints !== JSON.stringify(config.endpoints)) {
           if (userEnabled === undefined && !config.endpoints.length) {

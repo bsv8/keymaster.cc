@@ -6,7 +6,7 @@ import { DomainQueryError, queryDomain, type DomainDirectory, type DomainQuery }
 import { applicationKey, permissionKeyFor, requiresApplicationApproval, readApplicationPermissions, setApplicationPermission } from "./applicationPermissions.js";
 import { verifyLoginPublicationProof, PublicationProofValidationError } from "./publicationProof.js";
 import { projectNetworkIdentity, sameNetworkIdentity, type NetworkIdentity } from "@keymaster/contracts";
-import { requireUnlockedWalletIdentity, traceDev } from "@keymaster/contracts";
+import { requireUnlockedWalletIdentity, traceDev, assertMsFileFileName, MsFileVolumeError } from "@keymaster/contracts";
 import { createProviderDispatch } from "./providerDispatch.js";
 import { KeymasterConnectReceiver, type ReceiverRequest } from "keymaster-connect/server";
 import type * as ConnectPublic from "keymaster-connect/protocol";
@@ -277,7 +277,7 @@ export interface ConnectServiceDeps {
    */
   msfileService?: MsFileService;
   getMsfileService?: () => MsFileFileService | undefined;
-  getMsfileFiles?: () => import("@keymaster/contracts").MsFileConnectVolumes | undefined;
+  getMsfileFiles?: () => import("@keymaster/contracts").MsFileConnectFiles | undefined;
   getBitfsService?: () => BitfsConnectService | undefined;
   /** Keymaster 本地 catalog resolver；不得反向依赖 plugin-market。 */
   /** 延迟读取 resolver，避免 protocol -> apps capability 初始化循环。 */
@@ -3245,8 +3245,9 @@ export class ConnectServiceImpl implements ConnectService {
   }
 
   private async requireConnectFiles(rec: RequestRecord): Promise<MsFileConnectFiles> {
-    const { context } = await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
-    const files = this.deps.getMsfileFiles?.()?.forApp(context.appPublicKeyHex);
+    await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
+    // 共享系统仓：不按应用选仓；导入来源在调用时以已验证应用公钥记录。
+    const files = this.deps.getMsfileFiles?.();
     if (!files) throw protocolError("msfile_unavailable", "MSFile content service is unavailable");
     this.receiver.assertCurrent(rec.protocol);
     return files;
@@ -3275,11 +3276,29 @@ export class ConnectServiceImpl implements ConnectService {
 
   private async executeMsfileImport(rec: RequestRecord): Promise<{ seedHashHex: string }> {
     const input = rec.params as MethodParams<"msfile.import">;
+    const { context } = await this.requireMsfileContext(rec, rec.walletPublicKeyHex);
     await this.requireConnectFiles(rec);
-    rec.approvalSummary = `导入文件 ${input.fileName}（${input.content.bytes.byteLength} 字节）。`;
+    // 文件名按原文纯文本校验与展示：不裁剪、不折叠空白、不做路径转换。
+    let fileName: string;
+    try {
+      fileName = assertMsFileFileName(input.fileName);
+    } catch (cause) {
+      if (cause instanceof MsFileVolumeError) throw protocolError("invalid_request", cause.message);
+      throw cause;
+    }
+    rec.approvalSummary = `导入文件 ${fileName}（${input.content.bytes.byteLength} 字节）。`;
     await this.askForExecutionApproval(rec);
     const content = await this.requireConnectFiles(rec);
-    return content.importFile({ fileName: input.fileName, content: input.content }, rec.protocol.signal);
+    try {
+      return await content.importFile({ fileName, content: input.content }, rec.protocol.signal, context.appPublicKeyHex);
+    } catch (cause) {
+      // 重复导入保留可识别错误码；其他仓错误不一律当作重复。
+      const code = cause && typeof cause === "object" && "code" in cause ? (cause as { code?: unknown }).code : undefined;
+      if (code === "already-exists") {
+        throw protocolError("msfile_already_exists", "文件已存在：相同内容的 Seed Hash 已在系统仓中，本次导入未生效。");
+      }
+      throw cause;
+    }
   }
 
   private async executeMsfileReadOperation(rec: RequestRecord, open: boolean): Promise<ConnectPublic.MsFileContentResult | ConnectPublic.MsFileReadStatus> {
@@ -3500,7 +3519,7 @@ export class ConnectServiceImpl implements ConnectService {
     appPublicKeyHex: string,
   ): Promise<void> {
     const signal = this.deps.runtimeSignal;
-    const files = this.deps.getMsfileFiles?.()?.forApp(appPublicKeyHex);
+    const files = this.deps.getMsfileFiles?.();
     const trade = this.deps.getBitfsService?.();
     if (!signal || !files || !trade) return;
     const content = { hasLocal: files.hasLocal, snapshot: trade.forApp(appPublicKeyHex).snapshot };
@@ -3619,14 +3638,8 @@ export class ConnectServiceImpl implements ConnectService {
       await update?.({ phase: "available" });
       return result;
     }
-    const policy = await this.deps.getBitfsService?.()?.getBuyerSettings();
-    if (maxFullBlockPriceSatoshis === undefined && policy?.buyerAutoPurchaseEnabled) {
-      await update?.({ phase: "awaiting-approval" });
-      rec.approvalSummary = `允许按钱包自动购买设置发现并购买此文件，完整块上限 ${policy.maxFullBlockPriceSatoshis} 聪。`;
-      await this.askForExecutionApproval(rec, keepPurchaseAfterApproval);
-    }
     await update?.({ phase: "discovering" });
-    let request = await content.discover(seedHashHex, approvedSignal(), maxFullBlockPriceSatoshis !== undefined);
+    let request = await content.discover(seedHashHex, approvedSignal());
     // On testnet an online seller quoted within a few seconds in the Publish E2E.
     // Give discovery headroom without applying this limit to approvals or downloads.
     const quoteDeadline = Date.now() + 30_000;

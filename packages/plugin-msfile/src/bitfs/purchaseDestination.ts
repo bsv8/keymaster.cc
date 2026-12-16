@@ -3,7 +3,8 @@ import { sha256Bytes } from "bitcoin-libp2p/identity";
 import { Digest } from "masterseed";
 import { createBitfsPurchaseTasks } from "./purchaseTasks.js";
 
-// 报价可能直接触发采购。发布需求时先固定目的地，续传和仲裁按原任务读取。
+// 报价可能直接触发采购。发布需求时先固定发起方身份（钱包 system 或应用公钥），
+// 续传、仲裁与入库时按原任务读取并据此记录购买方；共享系统仓内不再决定读写位置。
 export function purchaseDestinations(journal: BorrowedModuleFileStore) {
   function path(seed: string, demand: string) {
     if (!/^[a-f0-9]{64}$/.test(seed) || !demand) throw new Error("无效的采购需求");
