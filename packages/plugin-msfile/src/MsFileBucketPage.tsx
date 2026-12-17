@@ -379,11 +379,25 @@ function SellerPricesSection({ service, onGlobalPricesChange, onSystemPricesChan
   );
 }
 
+/** 桶展示状态：仓内 status（可用性）× 浏览器实时读写权限派生；只显示可达状态，不宣称永久授权。 */
+type BucketDisplayState = "ok" | "needs-write" | "write-denied" | "needs-reauthorize" | "offline";
+
+function bucketDisplayState(bucket: MsFileBucketInfo): BucketDisplayState {
+  if (bucket.status === "offline") return "offline";
+  if (bucket.status === "permission-lost") return "needs-reauthorize";
+  // 实时读权限优先于落库状态：后台扫描尚未把桶置为 permission-lost 时，界面也须立即反映。
+  if (bucket.readPermission === "prompt" || bucket.readPermission === "denied") return "needs-reauthorize";
+  if (bucket.writePermission === "prompt") return "needs-write";
+  if (bucket.writePermission === "denied") return "write-denied";
+  return "ok";
+}
+
 function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; onChanged?: () => void }) {
   const { t } = usePluginI18n();
   const [buckets, setBuckets] = useState<MsFileBucketInfo[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pickerFallback, setPickerFallback] = useState<string | null>(null);
   const canPick = typeof window !== "undefined"
     && typeof (window as { showDirectoryPicker?: unknown }).showDirectoryPicker === "function";
 
@@ -398,13 +412,28 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
 
   useEffect(() => { void refreshList(); }, [refreshList]);
 
+  // 权限状态是浏览器实时授予的结果（用户可在浏览器设置中撤销、后台扫描会更新落库状态）：
+  // 窗口重新聚焦/可见时以及周期性地重查列表，使状态展示与恢复操作及时跟随真实权限。
+  useEffect(() => {
+    const refresh = () => { void refreshList(); };
+    const onVisibilityChange = () => { if (document.visibilityState === "visible") refresh(); };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const timer = setInterval(refresh, 30_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      clearInterval(timer);
+    };
+  }, [refreshList]);
+
   const authorize = async () => {
     if (!service.authorizeBucket) return;
     setBusy(true);
     setError(null);
     try {
-      const picker = (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
-      const handle = await picker();
+      const picker = (window as unknown as { showDirectoryPicker: (options?: { mode?: "read" | "readwrite" }) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
+      const handle = await picker({ mode: "readwrite" });
       await service.authorizeBucket(handle);
       await refreshList();
       onChanged?.();
@@ -437,14 +466,42 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
     setBusy(true);
     setError(null);
     try {
-      const picker = (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
-      const handle = await picker();
+      const picker = (window as unknown as { showDirectoryPicker: (options?: { mode?: "read" | "readwrite" }) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
+      const handle = await picker({ mode: "readwrite" });
       await service.reauthorizeBucket(bucketKey, handle);
+      setPickerFallback((current) => (current === bucketKey ? null : current));
       await refreshList();
       onChanged?.();
     } catch (cause) {
       if ((cause as { name?: string })?.name !== "AbortError") {
         setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 优先用已保存的原始句柄在本次点击手势内恢复读写权限（浏览器据此可提供长期授权选项）。 */
+  const restoreBucket = async (bucketKey: string) => {
+    if (!service.restoreBucketPermission) {
+      setPickerFallback(bucketKey);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await service.restoreBucketPermission(bucketKey);
+      setPickerFallback(null);
+      await refreshList();
+      onChanged?.();
+    } catch (cause) {
+      if ((cause as { name?: string })?.name !== "AbortError") {
+        setError(cause instanceof Error ? cause.message : String(cause));
+        // 浏览器未授予才回退重新选择目录（原句柄尚在，身份校验可通过）；原句柄已丢失时
+        // 重新选择必然无法验证身份，只保留错误提示引导移除后重新登记，不提供无效操作。
+        if ((cause as { code?: unknown })?.code !== "bucket-handle-missing") {
+          setPickerFallback(bucketKey);
+        }
       }
     } finally {
       setBusy(false);
@@ -477,28 +534,58 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
         </Button>
       </header>
       <p className="msfile-bucket__buckets-hint">{t("msfile.bucket.buckets.hint", { defaultValue: "授权目录中的文件将自动加入系统仓并参与售卖；移除桶不会删除磁盘上的原始文件。" })}</p>
+      {buckets.some((bucket) => ["needs-write", "write-denied", "needs-reauthorize"].includes(bucketDisplayState(bucket)))
+        ? <p className="msfile-bucket__buckets-hint">{t("msfile.bucket.buckets.restoreHint", { defaultValue: "恢复目录读写权限：为保证钱包在浏览器重启后仍能自动访问该目录，请在浏览器授权窗口中选择「每次访问时都允许」。" })}</p>
+        : null}
       {error ? <p role="alert">{error}</p> : null}
       {buckets.length ? (
         <ul className="msfile-bucket__buckets-list">
-          {buckets.map((bucket) => (
-            <li key={bucket.bucketKey} data-msfile-bucket-key={bucket.bucketKey}>
-              <strong>{bucket.name}</strong>
-              <span>{bucket.status}</span>
-              <span>{bucket.fileCount}</span>
-              <span>{bucket.lastScanAt ? new Date(bucket.lastScanAt).toLocaleString() : ""}</span>
-              {bucket.status === "permission-lost" && service.reauthorizeBucket ? (
-                <Button variant="ghost" disabled={busy || !canPick} onClick={() => void reauthorizeBucket(bucket.bucketKey)}>
-                  {t("msfile.bucket.buckets.reauthorize", { defaultValue: "重新授权" })}
+          {buckets.map((bucket) => {
+            const displayState = bucketDisplayState(bucket);
+            const stateLabel = displayState === "ok"
+              ? t("msfile.bucket.buckets.statusOk", { defaultValue: "正常（可读写）" })
+              : displayState === "offline"
+                ? t("msfile.bucket.buckets.statusOffline", { defaultValue: "目录离线" })
+                : displayState === "needs-write"
+                  ? t("msfile.bucket.buckets.statusNeedsWrite", { defaultValue: "需要写入授权" })
+                  : displayState === "write-denied"
+                    ? t("msfile.bucket.buckets.statusWriteDenied", { defaultValue: "写入权限被拒绝" })
+                    : t("msfile.bucket.buckets.statusNeedsReauthorize", { defaultValue: "需要重新授权" });
+            const needsRestore = displayState === "needs-write" || displayState === "write-denied" || displayState === "needs-reauthorize";
+            return (
+              <li key={bucket.bucketKey} data-msfile-bucket-key={bucket.bucketKey}>
+                <strong>{bucket.name}</strong>
+                <span>{stateLabel}</span>
+                <span>{bucket.fileCount}</span>
+                <span>{bucket.lastScanAt ? new Date(bucket.lastScanAt).toLocaleString() : ""}</span>
+                {needsRestore && service.restoreBucketPermission ? (
+                  <Button variant="ghost" disabled={busy} onClick={() => void restoreBucket(bucket.bucketKey)} data-msfile-bucket-restore={bucket.bucketKey}>
+                    {displayState === "needs-write"
+                      ? t("msfile.bucket.buckets.authorizeWrite", { defaultValue: "授权写入" })
+                      : t("msfile.bucket.buckets.reauthorize", { defaultValue: "重新授权" })}
+                  </Button>
+                ) : null}
+                {needsRestore && !service.restoreBucketPermission && service.reauthorizeBucket ? (
+                  <Button variant="ghost" disabled={busy || !canPick} onClick={() => void reauthorizeBucket(bucket.bucketKey)}>
+                    {t("msfile.bucket.buckets.reauthorize", { defaultValue: "重新授权" })}
+                  </Button>
+                ) : null}
+                {needsRestore && pickerFallback === bucket.bucketKey && service.reauthorizeBucket ? (
+                  <Button variant="ghost" disabled={busy || !canPick} onClick={() => void reauthorizeBucket(bucket.bucketKey)}>
+                    {t("msfile.bucket.buckets.reselect", { defaultValue: "重新选择目录" })}
+                  </Button>
+                ) : null}
+                <Button variant="ghost" disabled={busy} onClick={() => void refreshBucket(bucket.bucketKey)}>
+                  {displayState === "offline"
+                    ? t("msfile.bucket.buckets.recheck", { defaultValue: "重新检查" })
+                    : t("msfile.bucket.buckets.refresh", { defaultValue: "刷新" })}
                 </Button>
-              ) : null}
-              <Button variant="ghost" disabled={busy} onClick={() => void refreshBucket(bucket.bucketKey)}>
-                {t("msfile.bucket.buckets.refresh", { defaultValue: "刷新" })}
-              </Button>
-              <Button variant="ghost" disabled={busy} onClick={() => void removeBucket(bucket.bucketKey)}>
-                {t("msfile.bucket.buckets.remove", { defaultValue: "移除" })}
-              </Button>
-            </li>
-          ))}
+                <Button variant="ghost" disabled={busy} onClick={() => void removeBucket(bucket.bucketKey)}>
+                  {t("msfile.bucket.buckets.remove", { defaultValue: "移除" })}
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </section>

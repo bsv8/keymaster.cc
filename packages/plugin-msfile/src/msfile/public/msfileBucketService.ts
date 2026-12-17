@@ -17,7 +17,11 @@ export interface MsFileBucketUploadResult {
 export interface MsFileBucketInfo {
   bucketKey: string;
   name: string;
+  /** 仓内可用状态（online/permission-lost/offline），由扫描维护。 */
   status: string;
+  /** 当前浏览器对原目录句柄的实时权限查询结果；无权限 API 的句柄为 undefined。浏览器保存实际授权，钱包不以此字段认定永久授权。 */
+  readPermission?: PermissionState;
+  writePermission?: PermissionState;
   lastScanAt: number | null;
   fileCount: number;
 }
@@ -71,6 +75,11 @@ export interface MsFileBucketService {
   authorizeBucket?(handle: FileSystemDirectoryHandle, options?: { signal?: AbortSignal }): Promise<MsFileBucketInfo>;
   /** 针对已有桶重新授权：以原 bucketKey 替换句柄并补扫，保留位置与记录关联。 */
   reauthorizeBucket?(bucketKey: string, handle: FileSystemDirectoryHandle, options?: { signal?: AbortSignal }): Promise<MsFileBucketInfo>;
+  /**
+   * 用已保存的原始目录句柄恢复读写权限（须在窗口用户手势中调用，浏览器据此提供长期授权选项）；
+   * 成功后补扫并保留原桶身份、位置与记录。原句柄不可用或浏览器未授予时拒绝，由页面回退重新选择目录。
+   */
+  restoreBucketPermission?(bucketKey: string, options?: { signal?: AbortSignal }): Promise<MsFileBucketInfo>;
   /** 移除桶：删句柄与位置索引，保留用户磁盘原始文件。 */
   removeBucket?(bucketKey: string, options?: { signal?: AbortSignal }): Promise<void>;
   /** 手动刷新单个桶的扫描（与后台轮询同一套匹配语义）。 */

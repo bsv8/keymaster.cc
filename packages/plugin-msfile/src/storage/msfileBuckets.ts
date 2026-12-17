@@ -87,15 +87,45 @@ type PermissionCapableHandle = FileSystemHandle & {
   requestPermission?(descriptor?: { mode?: "read" | "readwrite" }): Promise<PermissionState>;
 };
 
-async function ensureReadPermission(handle: FileSystemHandle, allowPrompt: boolean): Promise<boolean> {
+/** 实时查询句柄权限（只查不申请）；无权限 API 的句柄（如 OPFS 的部分实现）视为 granted。 */
+async function queryPermissionState(
+  handle: FileSystemHandle,
+  mode: "read" | "readwrite",
+): Promise<PermissionState | undefined> {
+  const capable = handle as PermissionCapableHandle;
+  if (typeof capable.queryPermission !== "function") return undefined;
+  try {
+    return await capable.queryPermission({ mode });
+  } catch {
+    return "denied";
+  }
+}
+
+/**
+ * 确保句柄权限：先查询，prompt 且允许申请时才请求（请求须在窗口用户手势中；
+ * Worker 只查询不申请，见 listWritableBuckets）。无权限 API 视为 granted。
+ */
+async function ensurePermission(
+  handle: FileSystemHandle,
+  mode: "read" | "readwrite",
+  allowPrompt: boolean,
+): Promise<boolean> {
   const capable = handle as PermissionCapableHandle;
   if (typeof capable.queryPermission !== "function") return true;
-  let state = await capable.queryPermission({ mode: "read" });
+  let state = await queryPermissionState(handle, mode);
   if (state === "granted") return true;
   if (state === "prompt" && allowPrompt && typeof capable.requestPermission === "function") {
-    state = await capable.requestPermission({ mode: "read" });
+    state = await capable.requestPermission({ mode }).catch(() => "denied" as PermissionState);
   }
   return state === "granted";
+}
+
+async function ensureReadPermission(handle: FileSystemHandle, allowPrompt: boolean): Promise<boolean> {
+  return ensurePermission(handle, "read", allowPrompt);
+}
+
+async function ensureWritePermission(handle: FileSystemHandle, allowPrompt: boolean): Promise<boolean> {
+  return ensurePermission(handle, "readwrite", allowPrompt);
 }
 
 interface ScannedFile {
@@ -228,6 +258,18 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
     }));
   }
 
+  /** 原句柄的实时读写权限查询（只查不申请、不弹框）；句柄缺失或无权限 API 时字段缺省。 */
+  async function livePermissions(bucketKey: string): Promise<{ readPermission?: PermissionState; writePermission?: PermissionState }> {
+    const handle = await (await kv()).getBucketHandle(bucketKey).catch(() => undefined);
+    if (!handle) return {};
+    const readPermission = await queryPermissionState(handle, "read");
+    const writePermission = await queryPermissionState(handle, "readwrite");
+    return {
+      ...(readPermission !== undefined ? { readPermission } : {}),
+      ...(writePermission !== undefined ? { writePermission } : {}),
+    };
+  }
+
   async function bucketInfo(bucketKey: string): Promise<MsFileBucketInfo | undefined> {
     const rows = await deps.client.query(DOMAIN, "msfile.getBucket", [bucketKey]);
     if (!rows[0]) return undefined;
@@ -236,6 +278,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
       bucketKey: String(rows[0].bucket_key),
       name: String(rows[0].name),
       status: String(rows[0].status),
+      ...(await livePermissions(bucketKey)),
       lastScanAt: rows[0].last_scan_at === null || rows[0].last_scan_at === undefined ? null : Number(rows[0].last_scan_at),
       fileCount: Number(counts[0]?.n ?? 0),
     };
@@ -248,10 +291,11 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
       statementId: "msfile.countLocationsByBucket",
       params: [b.bucketKey],
     })));
-    return buckets.map((bucket, index) => ({
+    return await Promise.all(buckets.map(async (bucket, index) => ({
       ...bucket,
+      ...(await livePermissions(bucket.bucketKey)),
       fileCount: Number(counts[index]?.rows[0]?.n ?? 0),
-    }));
+    })));
   }
 
   async function isSameOrAncestor(candidate: FileSystemHandle, target: FileSystemHandle): Promise<boolean> {
@@ -268,7 +312,8 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
   async function authorize(handle: FileSystemDirectoryHandle, name?: string): Promise<MsFileBucketInfo> {
     requireGeneration();
     requireOwner();
-    if (!await ensureReadPermission(handle, true)) throw new Error("未获得目录读取权限");
+    // 新增目录即登记为可写目录：直接确认读写权限（选择器以 readwrite 申请），未授予不登记。
+    if (!await ensureWritePermission(handle, true)) throw new Error("未获得目录读写权限");
     const kvStore = await kv();
     for (const existing of await listBucketRows()) {
       const other = await kvStore.getBucketHandle(existing.bucketKey);
@@ -362,7 +407,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
     if (!(await isSameDirectoryEntry(previous, handle))) {
       throw new Error("所选目录与原桶目录不是同一目录，无法重新授权；如需改用新目录，请先移除旧桶再重新授权");
     }
-    if (!await ensureReadPermission(handle, true)) throw new Error("未获得目录读取权限");
+    if (!await ensureWritePermission(handle, true)) throw new Error("未获得目录读写权限");
     for (const other of await listBucketRows()) {
       if (other.bucketKey === bucketKey) continue;
       const otherHandle = await kvStore.getBucketHandle(other.bucketKey);
@@ -372,6 +417,35 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
       }
     }
     await kvStore.putBucketHandle(bucketKey, handle);
+    await scanBucket(bucketKey, { manual: true });
+    const info = await bucketInfo(bucketKey);
+    if (!info) throw new Error("文件桶登记失败");
+    return info;
+  }
+
+  /**
+   * 用已保存的原始句柄恢复读写权限：浏览器在「此前授予过、本次经用户手势请求」时会提供
+   * 长期授权选项（每次访问都允许）。成功后补扫恢复原桶（位置/索引/价格关联全部保留）；
+   * 浏览器未授予时明确拒绝并由页面回退重新选择目录（走 reauthorize 身份校验）；原句柄缺失则以 bucket-handle-missing 拒绝（无法验证身份，页面只能引导移除后重新登记）。
+   * 本函数必须在窗口用户手势中调用（Worker 无手势，不能申请）。
+   */
+  async function restoreBucketPermission(bucketKey: string): Promise<MsFileBucketInfo> {
+    requireGeneration();
+    requireOwner();
+    const existing = await deps.client.query(DOMAIN, "msfile.getBucket", [bucketKey]);
+    if (!existing[0]) throw new Error("文件桶不存在");
+    const handle = await (await kv()).getBucketHandle(bucketKey);
+    if (!handle) {
+      // 身份校验所需原句柄已丢失：重新选择同一目录也必然无法通过校验，界面不得提供该路径，
+      // 只引导移除该桶后按新目录重新登记（带 code 供页面区分失败类型）。
+      throw Object.assign(
+        new Error("原始目录句柄不可用，无法验证该目录身份；请移除该桶后重新授权目录"),
+        { code: "bucket-handle-missing" },
+      );
+    }
+    if (!await ensureWritePermission(handle, true)) {
+      throw new Error("浏览器未授予该目录的读写权限；请在浏览器授权窗口中允许访问，或重新选择目录");
+    }
     await scanBucket(bucketKey, { manual: true });
     const info = await bucketInfo(bucketKey);
     if (!info) throw new Error("文件桶登记失败");
@@ -480,6 +554,8 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
       await markBucketUnavailable(bucketKey, statusBefore, "permission-lost");
       return { bucketKey, status: "permission-lost", scannedFiles: 0, reused: 0, generated: 0, removed: 0, errors: 1 };
     }
+    // 启动/轮询/手动扫描只查不申请：读权限是扫描与售卖的门禁；写权限为 prompt/denied 时
+    // 仍可扫描读取（暂停写入由 listWritableBuckets 的实时查询收口，界面据 bucketInfo 展示）。
     if (!await ensureReadPermission(handle, false)) {
       await markBucketUnavailable(bucketKey, statusBefore, "permission-lost");
       return { bucketKey, status: "permission-lost", scannedFiles: 0, reused: 0, generated: 0, removed: 0, errors: 1 };
@@ -764,7 +840,9 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
         await markBucketUnavailable(bucketKey, statusBefore, "offline");
       } else if (outcome.errors === 0) {
         await deps.client.execute(DOMAIN, "msfile.updateBucketScan", ["online", now(), bucketKey]);
-      } else if (statusBefore === "offline") {
+      } else if (statusBefore === "offline" || statusBefore === "permission-lost") {
+        // 根可达且读权限已恢复（扫描能走到此处即已通过门禁）：局部文件/子树失败由位置级可用性收口，
+        // 不得把整个桶继续留在不可写状态，否则反复重新授权也无法写。
         await deps.client.execute(DOMAIN, "msfile.updateBucketStatus", ["online", bucketKey]);
       }
     }
@@ -886,18 +964,10 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
       if (bucket.status !== "online") { diagnostics.push({ bucketKey: bucket.bucketKey, status: bucket.status }); continue; }
       const handle = await kvStore.getBucketHandle(bucket.bucketKey);
       if (!handle) { diagnostics.push({ bucketKey: bucket.bucketKey, status: bucket.status, hasHandle: false }); continue; }
-      const capable = handle as FileSystemDirectoryHandle & {
-        queryPermission?(descriptor?: { mode?: "readwrite" }): Promise<PermissionState>;
-        requestPermission?(descriptor?: { mode?: "readwrite" }): Promise<PermissionState>;
-      };
-      let isWritable = true;
-      if (typeof capable.queryPermission === "function") {
-        let state = await capable.queryPermission({ mode: "readwrite" });
-        if (state === "prompt" && typeof capable.requestPermission === "function") {
-          state = await capable.requestPermission({ mode: "readwrite" }).catch(() => "denied" as PermissionState);
-        }
-        isWritable = state === "granted";
-      }
+      // Worker 只查询不申请：申请读写权限须在窗口用户手势中（authorize/restoreBucketPermission）；
+      // 无手势的 requestPermission 在 Worker 中不会授予，只会把 prompt 误判为拒绝。
+      const writeState = await queryPermissionState(handle, "readwrite");
+      const isWritable = writeState === undefined || writeState === "granted";
       diagnostics.push({ bucketKey: bucket.bucketKey, status: bucket.status, hasHandle: true, writable: isWritable });
       if (isWritable) writable.push({ bucketKey: bucket.bucketKey, handle });
     }
@@ -928,7 +998,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
     return first;
   }
 
-  return { authorize, reauthorize, listBuckets, removeBucket, scanBucket, scanAllBuckets, startPolling, pickWritableBucket, listWritableBuckets };
+  return { authorize, reauthorize, restoreBucketPermission, listBuckets, removeBucket, scanBucket, scanAllBuckets, startPolling, pickWritableBucket, listWritableBuckets };
 }
 
 export type MsFileBuckets = ReturnType<typeof createMsFileBuckets>;
