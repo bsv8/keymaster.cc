@@ -29,7 +29,9 @@ export {
 export {
   SQLITE_CHANNEL,
   SQLITE_DIAG_CHANNEL,
+  SQLITE_DIAG_VIEW_MAX_OFFSET,
   SQLITE_LEADER_LOCK,
+  clampDiagViewOffset,
   isSqliteDiagRequest,
   type SqliteDiagRequest,
   isSqliteChannelRequest,

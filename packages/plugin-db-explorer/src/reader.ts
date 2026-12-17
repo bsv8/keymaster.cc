@@ -1,5 +1,7 @@
 import { BOOTSTRAP_DATABASE_NAME, pluginDatabaseName } from "@keymaster/contracts";
-import { SQLITE_DIAG_CHANNEL, msFileKvDatabaseName, msFileSeedsDirectoryName, type SqliteDiagRequest } from "@keymaster/runtime/storage";
+import { SQLITE_DIAG_CHANNEL, SQLITE_DIAG_VIEW_MAX_OFFSET, msFileKvDatabaseName, msFileSeedsDirectoryName, type SqliteDiagRequest } from "@keymaster/runtime/storage";
+
+export { SQLITE_DIAG_VIEW_MAX_OFFSET };
 
 function belongsTo(name: string, generation: string) {
   if (name === BOOTSTRAP_DATABASE_NAME) return true;
@@ -128,18 +130,204 @@ export async function sqliteObjects(generation: string): Promise<SqliteDiagObjec
   return results[0]?.rows ?? [];
 }
 
+export interface SqliteColumnInfo {
+  cid: number;
+  name: string;
+  type: string;
+  /** 0=非主键，>0 为主键内顺序（联合主键按此序号排序）。 */
+  pk: number;
+  notnull: number;
+  dflt_value: unknown;
+}
+
+export interface SqliteForeignKeyInfo {
+  id: number;
+  seq: number;
+  table: string;
+  from: string;
+  /** null 表示引用目标表的主键（未显式声明列）。 */
+  to: string | null;
+  on_update: string | null;
+  on_delete: string | null;
+  match: string | null;
+}
+
+export interface SqliteIndexColumnInfo {
+  seqno: number;
+  cid: number;
+  /** null 表示表达式索引列（index_info 不给出列名）。 */
+  name: string | null;
+}
+
+export interface SqliteIndexInfo {
+  name: string;
+  unique: boolean;
+  /** SQLite index_list.origin：'c'=普通索引、'pk'=主键、'u'=唯一约束。 */
+  origin: string;
+  partial: boolean;
+  kind: "PRIMARY" | "UNIQUE" | "INDEX";
+  columns: SqliteIndexColumnInfo[];
+}
+
 export interface SqliteTableInfo {
-  columns: Array<Record<string, unknown>>;
-  foreignKeys: Array<Record<string, unknown>>;
-  indexes: Array<Record<string, unknown>>;
+  columns: SqliteColumnInfo[];
+  foreignKeys: SqliteForeignKeyInfo[];
+  indexes: SqliteIndexInfo[];
+}
+
+function diagNumber(value: unknown): number {
+  const n = typeof value === "number" ? value : typeof value === "bigint" ? Number(value) : Number(value ?? 0);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function diagText(value: unknown): string {
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function diagNullableText(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function diagFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === 1n || value === "1";
+}
+
+/** 按 SQLite `cid` 顺序规范列定义；不以数据行的键序推断结构。 */
+export function normalizeSqliteColumns(rows: ReadonlyArray<Record<string, unknown>>): SqliteColumnInfo[] {
+  return rows
+    .map(row => ({
+      cid: diagNumber(row.cid),
+      name: diagText(row.name),
+      type: diagText(row.type),
+      pk: diagNumber(row.pk),
+      notnull: diagNumber(row.notnull),
+      dflt_value: row.dflt_value ?? null,
+    }))
+    .sort((a, b) => a.cid - b.cid);
+}
+
+export function normalizeSqliteForeignKeys(rows: ReadonlyArray<Record<string, unknown>>): SqliteForeignKeyInfo[] {
+  return rows
+    .map(row => ({
+      id: diagNumber(row.id),
+      seq: diagNumber(row.seq),
+      table: diagText(row.table),
+      from: diagText(row.from),
+      to: diagNullableText(row.to),
+      on_update: diagNullableText(row.on_update),
+      on_delete: diagNullableText(row.on_delete),
+      match: diagNullableText(row.match),
+    }))
+    .sort((a, b) => a.id - b.id || a.seq - b.seq);
+}
+
+/**
+ * 把诊断通道的扁平索引行按索引名聚合：同一联合索引一行，
+ * 字段按 `seqno`（索引内顺序）排列；保留原名与唯一/主键/普通区分。
+ */
+export function groupSqliteIndexes(rows: ReadonlyArray<Record<string, unknown>>): SqliteIndexInfo[] {
+  const grouped = new Map<string, SqliteIndexInfo & { seen: Set<number> }>();
+  const order: string[] = [];
+  for (const row of rows) {
+    const name = diagText(row.index_name);
+    if (!name) continue;
+    let info = grouped.get(name);
+    if (!info) {
+      info = { name, unique: false, origin: "", partial: false, kind: "INDEX", columns: [], seen: new Set() };
+      grouped.set(name, info);
+      order.push(name);
+    }
+    if (diagFlag(row.unique)) info.unique = true;
+    if (diagFlag(row.partial)) info.partial = true;
+    const origin = diagText(row.origin);
+    if (origin && !info.origin) info.origin = origin;
+    const seqno = diagNumber(row.seqno);
+    if (!info.seen.has(seqno)) {
+      info.seen.add(seqno);
+      info.columns.push({ seqno, cid: diagNumber(row.cid), name: row.name === null || row.name === undefined ? null : String(row.name) });
+    }
+  }
+  return order.map(name => {
+    const info = grouped.get(name)!;
+    info.columns.sort((a, b) => a.seqno - b.seqno);
+    info.kind = info.origin === "pk" ? "PRIMARY" : info.unique ? "UNIQUE" : "INDEX";
+    const { seen: _seen, ...rest } = info;
+    return rest;
+  });
+}
+
+/** 主键徽章：单列主键为 `PK`，联合主键按 `pk` 序号为 `PK1`、`PK2`… */
+export function sqlitePkBadge(column: Pick<SqliteColumnInfo, "pk">, pkCount: number): string {
+  if (column.pk <= 0) return "";
+  return pkCount > 1 ? `PK${column.pk}` : "PK";
+}
+
+/**
+ * 按真实元数据计算每列徽章（顺序 PK、FK、UQ、IDX）：
+ * FK 来自外键定义，UQ 来自唯一索引/约束，IDX 来自普通索引；不按列名猜测。
+ */
+export function sqliteColumnBadges(info: Pick<SqliteTableInfo, "columns" | "foreignKeys" | "indexes">): Map<string, string[]> {
+  const pkCount = info.columns.filter(c => c.pk > 0).length;
+  const fkColumns = new Set(info.foreignKeys.map(fk => fk.from));
+  const uniqueColumns = new Set<string>();
+  const indexedColumns = new Set<string>();
+  for (const index of info.indexes) {
+    for (const column of index.columns) {
+      if (column.name === null) continue;
+      if (index.kind === "UNIQUE") uniqueColumns.add(column.name);
+      else if (index.kind === "INDEX") indexedColumns.add(column.name);
+    }
+  }
+  const badges = new Map<string, string[]>();
+  for (const column of info.columns) {
+    const list: string[] = [];
+    const pk = sqlitePkBadge(column, pkCount);
+    if (pk) list.push(pk);
+    if (fkColumns.has(column.name)) list.push("FK");
+    if (uniqueColumns.has(column.name)) list.push("UQ");
+    if (indexedColumns.has(column.name)) list.push("IDX");
+    badges.set(column.name, list);
+  }
+  return badges;
+}
+
+/** 对象导航分组键（仅展示分组，不改变权限或归属）。 */
+export type SqliteObjectGroupKey =
+  | "msfile" | "bitfs" | "apps" | "p2pkh" | "settings" | "protocol" | "ai" | "sat" | "vault"
+  | "publicViews" | "views" | "system" | "other";
+
+export const SQLITE_OBJECT_GROUP_ORDER: readonly SqliteObjectGroupKey[] = [
+  "msfile", "bitfs", "apps", "p2pkh", "settings", "protocol", "ai", "sat", "vault",
+  "publicViews", "views", "system", "other",
+];
+
+const SQLITE_TABLE_PREFIX_GROUPS: ReadonlyArray<readonly [string, SqliteObjectGroupKey]> = [
+  ["msfile_", "msfile"],
+  ["bitfs_", "bitfs"],
+  ["apps_", "apps"],
+  ["p2pkh_", "p2pkh"],
+  ["settings_", "settings"],
+  ["protocol_", "protocol"],
+  ["ai_", "ai"],
+  ["sat_", "sat"],
+  ["vault_", "vault"],
+];
+
+export function sqliteObjectGroupKey(object: Pick<SqliteDiagObject, "type" | "name">): SqliteObjectGroupKey {
+  if (object.type === "view") return object.name.startsWith("public_") ? "publicViews" : "views";
+  if (object.name === "schema_versions") return "system";
+  for (const [prefix, key] of SQLITE_TABLE_PREFIX_GROUPS) {
+    if (object.name.startsWith(prefix)) return key;
+  }
+  return "other";
 }
 
 export async function sqliteInfo(generation: string, table: string): Promise<SqliteTableInfo> {
   const results = await diagRequest<Array<{ rows: Array<Record<string, unknown>> }>>(generation, { action: "info", table });
   return {
-    columns: results[0]?.rows ?? [],
-    foreignKeys: results[1]?.rows ?? [],
-    indexes: results[2]?.rows ?? [],
+    columns: normalizeSqliteColumns(results[0]?.rows ?? []),
+    foreignKeys: normalizeSqliteForeignKeys(results[1]?.rows ?? []),
+    indexes: groupSqliteIndexes(results[2]?.rows ?? []),
   };
 }
 

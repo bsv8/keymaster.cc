@@ -2,6 +2,18 @@
 // 经 BroadcastChannel 把已注册语句请求送到 Leader 标签页的专用 DB Worker。
 import type { SqliteDomainDefinition, SqliteParams, SqliteStep, SqliteStepResult } from "@keymaster/contracts";
 
+/**
+ * VIEW 诊断分页偏移上限：前端页码可继续递增，但偏移超过上限后不得再返回数据，
+ * 避免被截断的 OFFSET 重复返回同一页（完整浏览大型视图需另行设计稳定分页）。
+ */
+export const SQLITE_DIAG_VIEW_MAX_OFFSET = 100_000;
+
+/** 返回可用的 VIEW 偏移；超过上限返回 null 表示已达诊断浏览上限。 */
+export function clampDiagViewOffset(requested: number | undefined): number | null {
+  const offset = Math.max(0, Math.floor(requested ?? 0));
+  return offset > SQLITE_DIAG_VIEW_MAX_OFFSET ? null : offset;
+}
+
 export const SQLITE_CHANNEL = "keymaster.sqlite.v1";
 export const SQLITE_DIAG_CHANNEL = "keymaster.sqlite.diag.v1";
 export const SQLITE_LEADER_LOCK = "keymaster.sqlite.leader.v1";

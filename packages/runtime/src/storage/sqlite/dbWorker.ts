@@ -10,7 +10,7 @@ import type {
 } from "@keymaster/contracts";
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
 import wasmUrl from "@sqlite.org/sqlite-wasm/sqlite3.wasm?url";
-import { sqlitePoolDirectory, type SqliteRpcOp, type SqliteWorkerRequest, type SqliteWorkerResponse } from "./protocol.js";
+import { clampDiagViewOffset, sqlitePoolDirectory, type SqliteRpcOp, type SqliteWorkerRequest, type SqliteWorkerResponse } from "./protocol.js";
 import { validateSqliteDomains } from "./validate.js";
 
 // SQLite authorizer 动作码（sqlite3.h）。
@@ -258,6 +258,10 @@ export function startSqliteDbWorker(): void {
             seqno: info.seqno === undefined ? null : info.seqno,
             cid: info.cid === undefined ? null : info.cid,
             name: info.name === undefined ? null : info.name,
+            // index_list 元数据：区分主键/唯一/普通索引与部分索引（消费端聚合展示）。
+            unique: idx.unique === undefined ? null : idx.unique,
+            origin: idx.origin === undefined ? null : idx.origin,
+            partial: idx.partial === undefined ? null : idx.partial,
           });
         }
       }
@@ -265,7 +269,9 @@ export function startSqliteDbWorker(): void {
     }
     const limit = Math.min(51, Math.max(1, Math.floor(request.limit ?? 51)));
     if (object.type === "view") {
-      const offset = Math.min(100_000, Math.max(0, Math.floor(request.offset ?? 0)));
+      // 超过诊断浏览上限时返回空页，禁止把偏移截断后重复返回同一页。
+      const offset = clampDiagViewOffset(request.offset);
+      if (offset === null) return [{ rows: [], changes: 0 }];
       return [runSql(`SELECT * FROM ${quoted} LIMIT ? OFFSET ?`, [limit, offset])];
     }
     const after = request.afterRowid === undefined ? -1 : Math.trunc(request.afterRowid);
