@@ -1,7 +1,7 @@
 import type { SignedPaymentExact } from "./signedPaymentOutbox.js";
 // Caller-owned transaction intentions and outcomes, not a UTXO pool. No balances,
 // selection, occupancy, manager-state inference or restoration from disk.
-import type { PluginDatabaseConnection, P2pkhPaymentLookupResult, ProtocolSpendInput, ProtocolSpendOutput } from "@keymaster/contracts";
+import type { SqliteDomainClient, P2pkhPaymentLookupResult, ProtocolSpendInput, ProtocolSpendOutput } from "@keymaster/contracts";
 import { traceDev, deriveP2pkhAddress } from "@keymaster/contracts";
 import { parseTx, type P2pkhUtxo } from "keymaster-utxo-manager";
 import { p2pkhAddressToScriptHex } from "./p2pkhTransactionParser.js";
@@ -41,7 +41,7 @@ export function unsignedFromExact(rawTxHex: string): UnsignedTx {
   inputs: tx.inputs.map(row => ({prevTxid: row.txid, prevVout: row.vout, sequence: row.sequence, scriptSig: bytes(row.scriptSigHex)})),
   outputs: tx.outputs.map(row => ({value: Number(row.value), script: bytes(row.scriptHex)}))};
 }
-export function createP2pkhSubmissionRuntime(connection: PluginDatabaseConnection): P2pkhSubmissionRuntime {
+export function createP2pkhSubmissionRuntime(connection: SqliteDomainClient): P2pkhSubmissionRuntime {
  const prior = instances.get(connection); if (prior) return prior;
  const submissions = new Map<string, RuntimeSubmission>(); let disposed = false;
  function active() {if (disposed) throw new Error("Transaction runtime revoked");}

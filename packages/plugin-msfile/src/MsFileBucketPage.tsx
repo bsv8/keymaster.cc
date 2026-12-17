@@ -1,5 +1,5 @@
 import { BITFS_WINDOW_CAPABILITY, MSFILE_LOCAL_SOURCE_ID, normalizeMsFileSatoshiAmount, sameWalletSession } from "@keymaster/contracts";
-import type { BitfsWindowService, MsFileFileEntry, MsFileSourceOption, MsFileSourceType } from "@keymaster/contracts";
+import type { BitfsWindowService, MsFileFileEntry, MsFileLocationEntry, MsFileSourceOption, MsFileSourceType } from "@keymaster/contracts";
 import { disposeMsFileMediaSessionNow } from "./msfileMediaResource.js";
 import { MsFileMediaPlayer } from "./MsFileMediaPlayer.js";
 import { MsFileHomeFileWidget } from "./MsFileHomeFileWidget.js";
@@ -23,6 +23,7 @@ import { isMsFileSeedStoreError } from "./storage/msfileSeedStore.js";
 import {
   MSFILE_BUCKET_SERVICE_CAPABILITY,
   createBrowserMsFileSeedSource,
+  type MsFileBucketInfo,
   type MsFileBucketService,
 } from "./msfileBucketService.js";
 import { useOptionalPluginCapability } from "webloom-framework/react";
@@ -55,7 +56,7 @@ interface BucketError {
 
 type ListPhase = "idle" | "loading" | "ready" | "failed";
 type UploadPhase = "idle" | "reading" | "uploading" | "done" | "failed" | "cancelled";
-type BusyAction = "preview" | "download" | "verify" | "delete" | "edit";
+type BusyAction = "preview" | "download" | "verify" | "edit";
 
 interface UploadFailure {
   fileName: string;
@@ -378,6 +379,132 @@ function SellerPricesSection({ service, onGlobalPricesChange, onSystemPricesChan
   );
 }
 
+function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; onChanged?: () => void }) {
+  const { t } = usePluginI18n();
+  const [buckets, setBuckets] = useState<MsFileBucketInfo[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canPick = typeof window !== "undefined"
+    && typeof (window as { showDirectoryPicker?: unknown }).showDirectoryPicker === "function";
+
+  const refreshList = useCallback(async () => {
+    if (!service.listBuckets) return;
+    try {
+      setBuckets(await service.listBuckets());
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [service]);
+
+  useEffect(() => { void refreshList(); }, [refreshList]);
+
+  const authorize = async () => {
+    if (!service.authorizeBucket) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const picker = (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
+      const handle = await picker();
+      await service.authorizeBucket(handle);
+      await refreshList();
+      onChanged?.();
+    } catch (cause) {
+      if ((cause as { name?: string })?.name !== "AbortError") {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refreshBucket = async (bucketKey: string) => {
+    if (!service.refreshBucket) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await service.refreshBucket(bucketKey);
+      await refreshList();
+      onChanged?.();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reauthorizeBucket = async (bucketKey: string) => {
+    if (!service.reauthorizeBucket) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const picker = (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
+      const handle = await picker();
+      await service.reauthorizeBucket(bucketKey, handle);
+      await refreshList();
+      onChanged?.();
+    } catch (cause) {
+      if ((cause as { name?: string })?.name !== "AbortError") {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeBucket = async (bucketKey: string) => {
+    if (!service.removeBucket) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await service.removeBucket(bucketKey);
+      await refreshList();
+      onChanged?.();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="msfile-bucket__buckets" aria-labelledby="msfile-buckets-title">
+      <header className="msfile-bucket__buckets-header">
+        <h4 id="msfile-buckets-title">{t("msfile.bucket.buckets.title", { defaultValue: "授权目录" })}</h4>
+        <Button variant="secondary" disabled={!canPick || busy} onClick={() => void authorize()} data-msfile-bucket="authorize">
+          {canPick
+            ? t("msfile.bucket.buckets.authorize", { defaultValue: "授权目录" })
+            : t("msfile.bucket.buckets.unsupported", { defaultValue: "此浏览器不支持目录授权" })}
+        </Button>
+      </header>
+      <p className="msfile-bucket__buckets-hint">{t("msfile.bucket.buckets.hint", { defaultValue: "授权目录中的文件将自动加入系统仓并参与售卖；移除桶不会删除磁盘上的原始文件。" })}</p>
+      {error ? <p role="alert">{error}</p> : null}
+      {buckets.length ? (
+        <ul className="msfile-bucket__buckets-list">
+          {buckets.map((bucket) => (
+            <li key={bucket.bucketKey} data-msfile-bucket-key={bucket.bucketKey}>
+              <strong>{bucket.name}</strong>
+              <span>{bucket.status}</span>
+              <span>{bucket.fileCount}</span>
+              <span>{bucket.lastScanAt ? new Date(bucket.lastScanAt).toLocaleString() : ""}</span>
+              {bucket.status === "permission-lost" && service.reauthorizeBucket ? (
+                <Button variant="ghost" disabled={busy || !canPick} onClick={() => void reauthorizeBucket(bucket.bucketKey)}>
+                  {t("msfile.bucket.buckets.reauthorize", { defaultValue: "重新授权" })}
+                </Button>
+              ) : null}
+              <Button variant="ghost" disabled={busy} onClick={() => void refreshBucket(bucket.bucketKey)}>
+                {t("msfile.bucket.buckets.refresh", { defaultValue: "刷新" })}
+              </Button>
+              <Button variant="ghost" disabled={busy} onClick={() => void removeBucket(bucket.bucketKey)}>
+                {t("msfile.bucket.buckets.remove", { defaultValue: "移除" })}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
 export function MsFileBucketPage() {
   const service = useOptionalPluginCapability(MSFILE_BUCKET_SERVICE_CAPABILITY);
   const trade = useOptionalPluginCapability(BITFS_WINDOW_CAPABILITY);
@@ -411,7 +538,8 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
   const [busy, setBusy] = useState<BusyState | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
-  const [deleteFileTarget, setDeleteFileTarget] = useState<MsFileFileEntry | null>(null);
+  const [infoLocations, setInfoLocations] = useState<MsFileLocationEntry[]>([]);
+  const [infoLocationsLoading, setInfoLocationsLoading] = useState(false);
   const [editFileTarget, setEditFileTarget] = useState<MsFileFileEntry | null>(null);
   const [infoTarget, setInfoTarget] = useState<MsFileFileEntry | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
@@ -420,7 +548,6 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
   const [mediaTypes, setMediaTypes] = useState<string[]>([]);
   const [minSizeMiB, setMinSizeMiB] = useState("");
   const [maxSizeMiB, setMaxSizeMiB] = useState("");
-  const [editFileName, setEditFileName] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editDescriptionTouched, setEditDescriptionTouched] = useState(false);
   const [acquireTab, setAcquireTab] = useState<"upload" | "seed">("upload");
@@ -675,7 +802,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
       dragDepthRef.current = 0;
       setDragActive(false);
       setBusy(null);
-      setDeleteFileTarget(null);
+      setInfoLocations([]);
       setEditFileTarget(null);
       setInfoTarget(null);
       setSearchQuery("");
@@ -1030,39 +1157,23 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
     }
   }, [bucketError, service, t]);
 
-  const confirmDeleteFile = useCallback(async () => {
-    const entry = deleteFileTarget;
-    setDeleteFileTarget(null);
-    if (!entry) return;
-    opControllerRef.current?.abort();
-    const controller = new AbortController();
-    opControllerRef.current = controller;
-    setBusy({ action: "delete", key: entry.seedHashHex });
+  const openInfo = useCallback(async (entry: MsFileFileEntry) => {
+    setInfoVerify(null);
+    setInfoTarget(entry);
+    setInfoLocations([]);
+    setInfoLocationsLoading(true);
     try {
-      await service.remove(entry.seedHashHex, { signal: controller.signal });
-      if (controller.signal.aborted) return;
-      if (preview?.seedHashHex === entry.seedHashHex) releasePreview();
-      setInfoTarget((previous) => previous?.seedHashHex === entry.seedHashHex ? null : previous);
-      setNotice({ kind: "ok", text: t("msfile.bucket.notice.deleteDone", { defaultValue: "文件已删除。" }) });
-      await refreshAfterMutation();
-      await reloadFilePrices();
-    } catch (cause) {
-      if (!controller.signal.aborted && !isCancellation(cause)) {
-        if (isMsFileSeedStoreError(cause) && cause.code === "not-found") await refreshAfterMutation();
-        setNotice({ kind: "error", text: bucketError(cause).message });
-      }
+      setInfoLocations(await service.listLocations(entry.seedHashHex));
+    } catch {
+      setInfoLocations([]);
     } finally {
-      if (opControllerRef.current === controller) {
-        opControllerRef.current = null;
-        setBusy(null);
-      }
+      setInfoLocationsLoading(false);
     }
-  }, [bucketError, deleteFileTarget, preview, refreshAfterMutation, releasePreview, reloadFilePrices, service, t]);
+  }, [service]);
 
   const openEditFile = useCallback((entry: MsFileFileEntry) => {
     setInfoTarget(null);
     setEditFileTarget(entry);
-    setEditFileName(entry.fileName);
     setEditDescription(entry.description);
     setEditDescriptionTouched(false);
     setEditError(null);
@@ -1075,7 +1186,6 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
       setEditError(t("msfile.bucket.error.descriptionTooLong", { defaultValue: "简介最多为 2048 个 UTF-8 字节。" }));
       return;
     }
-    const nextFileName = editFileName;
     setEditError(null);
     setEditFileTarget(null);
     opControllerRef.current?.abort();
@@ -1083,9 +1193,6 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
     opControllerRef.current = controller;
     setBusy({ action: "edit", key: fileEntry.seedHashHex });
     try {
-      if (nextFileName !== fileEntry.fileName) {
-        await service.rename(fileEntry.seedHashHex, nextFileName, { signal: controller.signal });
-      }
       // 注释框未动过则不覆盖已存注释。
       if (editDescriptionTouched) {
         await service.updateDescription(fileEntry.seedHashHex, editDescription);
@@ -1101,7 +1208,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
         setBusy(null);
       }
     }
-  }, [bucketError, editDescription, editDescriptionTouched, editFileName, editFileTarget, refreshAfterMutation, service, t]);
+  }, [bucketError, editDescription, editDescriptionTouched, editFileTarget, refreshAfterMutation, service, t]);
 
   const openPricing = useCallback((entry: MsFileFileEntry) => {
     setPricingTarget(entry);
@@ -1163,8 +1270,8 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
       case "preview": return t("msfile.bucket.status.previewing", { defaultValue: "正在读取文件块…" }) + suffix;
       case "download": return t("msfile.bucket.status.downloading", { defaultValue: "正在读取文件块…" }) + suffix;
       case "verify": return t("msfile.bucket.status.verifying", { defaultValue: "正在检查清单和文件块是否齐全…" });
-      case "edit": return t("msfile.bucket.status.editing", { defaultValue: "正在保存名称与介绍…" });
-      default: return t("msfile.bucket.status.deleting", { defaultValue: "正在删除…" });
+      case "edit": return t("msfile.bucket.status.editing", { defaultValue: "正在保存介绍…" });
+      default: return t("msfile.bucket.status.editing", { defaultValue: "正在保存介绍…" });
     }
   })();
 
@@ -1185,7 +1292,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
           className="msfile-bucket__name-button"
           title={t("msfile.bucket.info.open", { defaultValue: "查看文件信息" })}
           aria-haspopup="dialog"
-          onClick={() => { setInfoVerify(null); setInfoTarget(entry); }}
+          onClick={() => { void openInfo(entry); }}
         >
           {entry.fileName}
         </button>
@@ -1245,11 +1352,13 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
       <header className="msfile-bucket__header">
         <div>
           <h3 id="msfile-bucket-title">{t("msfile.bucket.title", { defaultValue: "本浏览器文件" })}</h3>
-          <p>{t("msfile.bucket.description", { defaultValue: "按 MasterSeed 格式存入本浏览器的种子与文件块；可直接下载、预览、校验或删除。" })}</p>
+          <p>{t("msfile.bucket.description", { defaultValue: "按 MasterSeed 格式存入本浏览器的种子与文件块；可直接下载、预览、校验。正式文件请在操作系统中整理，钱包通过扫描同步。" })}</p>
         </div>
       </header>
 
       <SellerPricesSection service={service} onGlobalPricesChange={setGlobalPrices} onSystemPricesChange={setSystemPrices} />
+
+      <BucketsPanel service={service} onChanged={() => void refreshAfterMutation()} />
 
       <div className="msfile-bucket__tabbed">
         <div className="msfile-bucket__tabs" role="tablist" aria-label={t("msfile.bucket.tabs.label", { defaultValue: "添加文件方式" })}>
@@ -1626,19 +1735,6 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
             >
               {t("msfile.bucket.action.edit", { defaultValue: "编辑" })}
             </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              disabled={!canOperate || busy !== null || infoTarget === null}
-              onClick={() => {
-                if (!infoTarget) return;
-                const target = infoTarget;
-                setInfoTarget(null);
-                setDeleteFileTarget(target);
-              }}
-            >
-              {t("msfile.bucket.action.delete", { defaultValue: "删除" })}
-            </Button>
           </div>
         )}
       >
@@ -1671,6 +1767,16 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
             })()}</dd>
             <dt>{t("msfile.bucket.info.status", { defaultValue: "状态" })}</dt>
             <dd><span>{t("msfile.bucket.info.statusReady", { defaultValue: "正常" })}</span></dd>
+            <dt>{t("msfile.bucket.info.locations", { defaultValue: "物理位置" })}</dt>
+            <dd>{infoLocationsLoading
+              ? "…"
+              : infoLocations.length
+                ? infoLocations.map((location) => (
+                  <span key={`${location.bucketKey}\n${location.relativePath}`} className="msfile-bucket__info-location">
+                    {location.bucketName} · <code>{location.relativePath}</code>
+                  </span>
+                ))
+                : "—"}</dd>
           </dl>
         ) : null}
         {infoVerify ? <p className="msfile-bucket__verify-result" role={infoVerify.kind === "ok" ? "status" : "alert"}>{infoVerify.text}</p> : null}
@@ -1728,28 +1834,8 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
       </Modal>
 
       <Modal
-        open={deleteFileTarget !== null}
-        title={t("msfile.bucket.action.deleteConfirmTitle", { defaultValue: "删除文件？" })}
-        onClose={() => setDeleteFileTarget(null)}
-        closeButtonLabel={t("msfile.bucket.action.cancel", { defaultValue: "取消" })}
-        footer={(
-          <div className="msfile-bucket__modal-actions">
-            <Button variant="secondary" size="sm" onClick={() => setDeleteFileTarget(null)}>{t("msfile.bucket.action.cancel", { defaultValue: "取消" })}</Button>
-            <Button variant="danger" size="sm" onClick={() => { void confirmDeleteFile(); }}>{t("msfile.bucket.action.deleteConfirm", { defaultValue: "删除" })}</Button>
-          </div>
-        )}
-      >
-        <p>{t("msfile.bucket.action.deleteConfirmBody", { defaultValue: "将删除此文件。删除后停止销售并清理其独立售价；BitFS 交易历史保留。重新获取将按新入库处理。" })}</p>
-        {deleteFileTarget ? (
-          <p className="msfile-bucket__hint">
-            {deleteFileTarget.fileName} · <code title={deleteFileTarget.seedHashHex}>{shortHex(deleteFileTarget.seedHashHex)}</code>
-          </p>
-        ) : null}
-      </Modal>
-
-      <Modal
         open={editFileTarget !== null}
-        title={t("msfile.bucket.action.editTitle", { defaultValue: "编辑名称与介绍" })}
+        title={t("msfile.bucket.action.editTitle", { defaultValue: "编辑介绍" })}
         onClose={() => setEditFileTarget(null)}
         closeButtonLabel={t("msfile.bucket.action.cancel", { defaultValue: "取消" })}
         footer={(
@@ -1759,16 +1845,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
           </div>
         )}
       >
-        <p>{t("msfile.bucket.action.editBody", { defaultValue: "修改此文件的文件名（原文保留）或注释。" })}</p>
-        <div className="msfile-bucket__field">
-          <label htmlFor="msfile-bucket-edit-name">{t("msfile.bucket.action.editFileName", { defaultValue: "文件名" })}</label>
-          <input
-            id="msfile-bucket-edit-name"
-            className="msfile-bucket__control"
-            value={editFileName}
-            onChange={(event) => setEditFileName(event.target.value)}
-          />
-        </div>
+        <p>{t("msfile.bucket.action.editBody", { defaultValue: "修改此文件的注释。文件名请在操作系统中修改，钱包将在扫描时同步。" })}</p>
         <div className="msfile-bucket__field">
           <label htmlFor="msfile-bucket-edit-description">{t("msfile.bucket.action.editDescription", { defaultValue: "简介" })}</label>
           <textarea
@@ -1778,7 +1855,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
             value={editDescription}
             onChange={(event) => { setEditDescription(event.target.value); setEditDescriptionTouched(true); }}
           />
-          <p className="msfile-bucket__hint">{t("msfile.bucket.action.editDescriptionSyncHint", { defaultValue: "启用采集后，文件名和注释会同步到搜索服务器；改名或修改备注后会重新上报。" })}</p>
+          <p className="msfile-bucket__hint">{t("msfile.bucket.action.editDescriptionSyncHint", { defaultValue: "启用采集后，文件名和注释会同步到搜索服务器；在操作系统中改名或修改备注后会重新上报。" })}</p>
         </div>
         {editError ? <p className="msfile-bucket__error" role="alert">{editError}</p> : null}
       </Modal>

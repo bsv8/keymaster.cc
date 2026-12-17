@@ -1,9 +1,9 @@
-import type { AssetDataChangedEvent, BackgroundTaskDefinition, PluginDatabaseConnection, VaultWalletState, WocService } from "@keymaster/contracts";
+import type { AssetDataChangedEvent, BackgroundTaskDefinition, SqliteDomainClient, VaultWalletState, WocService } from "@keymaster/contracts";
 import { createP2pkhCoordinatorTasks } from "./p2pkhCoordinatorTasks.js";
 export interface P2pkhWorkerTaskDependencies {
   walletState: VaultWalletState;
   woc: WocService;
-  database: PluginDatabaseConnection;
+  database: SqliteDomainClient;
   isNetworkEnabled(network: "main" | "test"): boolean;
   loadSettings(ownerPublicKeyHex?: string): Promise<void>;
   refreshUtxos(signal: AbortSignal): Promise<{ main?: number; test?: number }>;

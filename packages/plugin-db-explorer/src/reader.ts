@@ -1,7 +1,9 @@
 import { BOOTSTRAP_DATABASE_NAME, pluginDatabaseName } from "@keymaster/contracts";
+import { SQLITE_DIAG_CHANNEL, msFileKvDatabaseName, msFileSeedsDirectoryName, type SqliteDiagRequest } from "@keymaster/runtime/storage";
 
 function belongsTo(name: string, generation: string) {
   if (name === BOOTSTRAP_DATABASE_NAME) return true;
+  if (name === msFileKvDatabaseName(generation)) return true;
   const id = name.match(/^keymaster\.cc\.plugin\.[^.]+\.([a-z0-9][a-z0-9._-]{0,62})$/i)?.[1];
   return !!id && name === pluginDatabaseName(generation, id);
 }
@@ -98,4 +100,121 @@ export function format(value: unknown, full = false): string {
     }
     return item;
   }, 2) ?? "undefined";
+}
+
+// ---- 共享 SQLite 只读诊断（经 Leader 宿主转发到 DB Worker 的 diagnose 通道） ----
+
+export interface SqliteDiagObject { type: string; name: string; tbl_name: string }
+
+function diagRequest<T>(generation: string, request: Omit<SqliteDiagRequest, "kind" | "requestId" | "generation">): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const channel = new BroadcastChannel(SQLITE_DIAG_CHANNEL);
+    const requestId = `diag-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const timer = setTimeout(() => { channel.close(); reject(new Error("SQLite 诊断超时（Leader 未就绪）")); }, 15_000);
+    channel.onmessage = (event: MessageEvent) => {
+      const msg = event.data as { kind?: string; requestId?: string; ok?: boolean; results?: Array<{ rows: Record<string, unknown>[] }>; error?: string };
+      if (!msg || msg.requestId !== requestId) return;
+      clearTimeout(timer);
+      channel.close();
+      if (msg.ok) resolve(msg.results as T);
+      else reject(new Error(msg.error ?? "SQLite 诊断失败"));
+    };
+    channel.postMessage({ kind: "diag", requestId, generation, ...request });
+  });
+}
+
+export async function sqliteObjects(generation: string): Promise<SqliteDiagObject[]> {
+  const results = await diagRequest<Array<{ rows: SqliteDiagObject[] }>>(generation, { action: "objects" });
+  return results[0]?.rows ?? [];
+}
+
+export interface SqliteTableInfo {
+  columns: Array<Record<string, unknown>>;
+  foreignKeys: Array<Record<string, unknown>>;
+  indexes: Array<Record<string, unknown>>;
+}
+
+export async function sqliteInfo(generation: string, table: string): Promise<SqliteTableInfo> {
+  const results = await diagRequest<Array<{ rows: Array<Record<string, unknown>> }>>(generation, { action: "info", table });
+  return {
+    columns: results[0]?.rows ?? [],
+    foreignKeys: results[1]?.rows ?? [],
+    indexes: results[2]?.rows ?? [],
+  };
+}
+
+export interface SqlitePage {
+  rows: Array<Record<string, unknown>>;
+  nextAfterRowid?: number;
+  hasMore: boolean;
+}
+
+export async function sqlitePage(
+  generation: string,
+  table: string,
+  input: { afterRowid?: number; offset?: number; isView: boolean },
+): Promise<SqlitePage> {
+  const results = await diagRequest<Array<{ rows: Array<Record<string, unknown>> }>>(generation, {
+    action: "page",
+    table,
+    limit: 51,
+    ...(input.isView ? { offset: input.offset ?? 0 } : { afterRowid: input.afterRowid ?? -1 }),
+  });
+  const rows = results[0]?.rows ?? [];
+  const pageRows = rows.slice(0, 50);
+  const last = pageRows[pageRows.length - 1];
+  return {
+    rows: pageRows,
+    hasMore: rows.length > 50,
+    ...(last && typeof last.__diag_rowid === "number" ? { nextAfterRowid: last.__diag_rowid as number } : {}),
+  };
+}
+
+// ---- OPFS Seed 只读浏览（msfile-seeds-<generation>） ----
+
+async function seedsGenerationDir(generation: string, create: false): Promise<FileSystemDirectoryHandle> {
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle(msFileSeedsDirectoryName(generation), { create });
+}
+
+export async function seedPrefixes(generation: string): Promise<string[]> {
+  try {
+    const dir = await seedsGenerationDir(generation, false);
+    const names: string[] = [];
+    const iterable = dir as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> };
+    for await (const entry of iterable.values()) {
+      if (entry.kind === "directory") names.push(entry.name);
+    }
+    return names.sort();
+  } catch {
+    return [];
+  }
+}
+
+export interface SeedEntryInfo { hashHex: string; size: number }
+
+export async function seedsInPrefix(generation: string, prefix: string): Promise<SeedEntryInfo[]> {
+  const root = await seedsGenerationDir(generation, false);
+  const dir = await root.getDirectoryHandle(prefix, { create: false });
+  const out: SeedEntryInfo[] = [];
+  const iterable = dir as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> };
+  for await (const entry of iterable.values()) {
+    if (entry.kind !== "file" || !entry.name.endsWith(".seed")) continue;
+    const file = await (entry as FileSystemFileHandle).getFile();
+    out.push({ hashHex: entry.name.slice(0, -".seed".length), size: file.size });
+  }
+  return out.sort((a, b) => a.hashHex.localeCompare(b.hashHex));
+}
+
+export async function readSeedBlockHash(generation: string, hashHex: string, blockIndex: number): Promise<string> {
+  if (!/^[0-9a-f]{64}$/u.test(hashHex)) throw new Error("Seed Hash 无效");
+  if (!Number.isSafeInteger(blockIndex) || blockIndex < 0) throw new Error("Block 序号无效");
+  const root = await seedsGenerationDir(generation, false);
+  const dir = await root.getDirectoryHandle(hashHex.slice(0, 2), { create: false });
+  const handle = await dir.getFileHandle(`${hashHex}.seed`, { create: false });
+  const file = await handle.getFile();
+  const offset = blockIndex * 32;
+  if (offset + 32 > file.size) throw new Error("Block 序号超出 Seed 范围");
+  const bytes = new Uint8Array(await file.slice(offset, offset + 32).arrayBuffer());
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

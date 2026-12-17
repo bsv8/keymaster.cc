@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { BITFS_FILE_SETTINGS } from "../public/bitfs.js";
 import type { createMsFileWorkerLifecycle } from "../../workerLifecycle.js";
 import { assemblePlugin, bindApi } from "webloom-framework";
@@ -10,12 +10,11 @@ import {
 import { createMsFileConnectFiles } from "../../connectContent.js";
 import { createPublicMsFileService } from "../../publicMsFileService.js";
 import type { MsFileServiceImpl } from "../../msfileService.js";
-import type { ConnectionProvider } from "../../storage/rowStore.js";
 
 export default function createMsfileWorkerPlugin(ports: {
   lifecycle: Pick<ReturnType<typeof createMsFileWorkerLifecycle>, "volumes" | "service" | "startSeller" | "disposeInstance">;
   release(reason: string): void;
-  start(instanceId: string, stores: { ownerPublicKeyHex: string; database: ConnectionProvider; settingsService: () => import("@keymaster/contracts").SettingsService },
+  start(instanceId: string, stores: { ownerPublicKeyHex: string; sqliteClient: import("@keymaster/contracts").SqliteDomainClient; generation: string; settingsService: () => import("@keymaster/contracts").SettingsService },
     assertActive: () => void): Promise<MsFileServiceImpl>;
 }) {
   return assemblePlugin(contract, "shared-worker", async context => {
@@ -28,8 +27,10 @@ export default function createMsfileWorkerPlugin(ports: {
     };
     const ownerPublicKeyHex = wallet.snapshot().activePublicKeyHex;
     if (!ownerPublicKeyHex) throw new Error("MSFile requires an active owner");
-    const database = await ownDatabase(context.consumer, context.scope);
-    const service = await ports.start(context.instanceId, { ownerPublicKeyHex, database, settingsService: getSettingsService }, () => context.scope.assertActive());
+    const sqliteClient = await ownSqliteDatabase(context.consumer, context.scope);
+    const generation = wallet.snapshot().walletGeneration;
+    if (!generation) throw new Error("MSFile requires wallet generation");
+    const service = await ports.start(context.instanceId, { ownerPublicKeyHex, sqliteClient, generation, settingsService: getSettingsService }, () => context.scope.assertActive());
     context.scope.onRevoke(() => {
       if (ports.lifecycle.service() !== service) return;
       ports.release("unit-revoked");

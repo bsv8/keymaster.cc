@@ -1,4 +1,4 @@
-import type { PluginDatabaseConnection, P2pkhPaymentLookupResult } from "@keymaster/contracts";
+import type { SqliteDomainClient, P2pkhPaymentLookupResult } from "@keymaster/contracts";
 import type { FundingIdentity } from "./p2pkhUtxoManager.js";
 import type { SubmissionPlan } from "./p2pkhSubmissionRuntime.js";
 import { calcTxidFromRawTxHex } from "./p2pkhSigner.js";
@@ -21,7 +21,7 @@ function validateRow(row: SignedPaymentExact): void {
       calcTxidFromRawTxHex(row.rawTxHex) !== row.txid) throw new Error("Invalid signed staged payment record");
 }
 
-export function createSignedPaymentOutbox(connection: PluginDatabaseConnection) {
+export function createSignedPaymentOutbox(connection: SqliteDomainClient) {
   const repository = createP2pkhDatabaseRepository(connection);
   function sameOwner(row: SignedPaymentExact, scope: FundingIdentity): boolean {
     return row.plan.ownerPublicKeyHex === scope.ownerPublicKeyHex && row.plan.network === scope.network;

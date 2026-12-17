@@ -4,7 +4,7 @@
 export { ConnectCommandFeed, type ConnectCommandFeedProps } from "./ConnectCommandFeed.js";
 export { createConnectService, ConnectServiceImpl, type ConnectServiceDeps } from "./connectService.js";
 export { openConnectStorageRepository, openConnectApplicationRepository, openDomainDirectory } from "./storage/protocolStorageRepository.js";
-export { protocolDatabaseDefinition } from "./database.js";
+export { protocolSqliteDomain } from "./database.js";
 export { ProtocolValidationError, parseRequestMessage, assertMainnetP2pkhAddress, assertCompressedPubkeyHex } from "./protocolValidation.js";
 export { cborEncode, cborDecode, type CborValue, type CborMap } from "./protocolCbor.js";
 export { sha256Bytes, signCompactSecp256k1, verifyCompactSecp256k1, aesGcmEncrypt, aesGcmDecrypt, CIPHER_CONTEXT_V2 } from "./protocolCrypto.js";

@@ -23,7 +23,7 @@ export function createMsfileControl(deps: {
   session(): { vaultStatus: string; sessionEpoch: string; activePublicKeyHex?: string };
   service(): MsFileServiceImpl | undefined;
   ensureService(): Promise<MsFileServiceImpl>;
-  database(): PluginDatabaseConnection | (() => Promise<PluginDatabaseConnection> | PluginDatabaseConnection);
+  database(): import("@keymaster/contracts").SqliteDomainClient;
   content(): MsFileVolume;
   crypto(owner: string): ReturnType<CollectorHostDeps["crypto"]>;
   settingsService(): import("@keymaster/contracts").SettingsService;

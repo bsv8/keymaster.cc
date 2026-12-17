@@ -1,4 +1,4 @@
-import type { PluginDatabaseConnection, CoordinatorClientRequest, CoordinatorResponse, P2pkhTransactionBroadcastProvider } from "@keymaster/contracts";
+import type { SqliteDomainClient, CoordinatorClientRequest, CoordinatorResponse, P2pkhTransactionBroadcastProvider } from "@keymaster/contracts";
 import { traceDev, createLogger, isDefinitelyNotDispatchedBroadcastError, type LogContext } from "@keymaster/contracts";
 import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
 import { createWorkerProtocolEvidence } from "./workerProtocolEvidence.js";
@@ -7,7 +7,7 @@ import { parseP2pkhTransaction } from "./p2pkhTransactionParser.js";
 type BroadcastRequest = Extract<CoordinatorClientRequest, {kind: "p2pkh.broadcast"}> & {submission: {managerAllocationId: string}};
 export interface WorkerBroadcastDependencies {
  assertFresh(): void; signal?: AbortSignal; provider?: P2pkhTransactionBroadcastProvider;
- database(): PluginDatabaseConnection; sessionEpoch(): string;
+ database(): SqliteDomainClient; sessionEpoch(): string;
  abortNotDispatched(request: BroadcastRequest, reason: string): Promise<void>;
  publishChanged(event: {type: "asset.data-changed"; providerId: string; publicKeyHex: string; kinds: string[]}): void;
 }

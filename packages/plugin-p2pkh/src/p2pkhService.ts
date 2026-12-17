@@ -22,7 +22,7 @@ import type {
   CoordinatorValueResult,
   GlobalBalanceSnapshot,
   VaultWalletState,
-  PluginDatabaseConnection,
+  SqliteDomainClient,
   VaultService,
   WocService,
   P2pkhCoordinatorControl,
@@ -122,7 +122,7 @@ export interface P2pkhServiceDeps {
   signal?: AbortSignal;
   walletState: VaultWalletState;
   /** Host 已按 Runtime 绑定的本插件数据库连接。 */
-  database: PluginDatabaseConnection;
+  database: SqliteDomainClient;
   /** Worker-owned memory allocation pool; absent on Window facades. */
   utxoManager?: import("./p2pkhUtxoManager.js").P2pkhUtxoManager;
   submissions?: import("./p2pkhSubmissionRuntime.js").P2pkhSubmissionRuntime;

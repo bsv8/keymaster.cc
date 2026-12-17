@@ -4,19 +4,21 @@
 // 单行保存。单文件操作只点查对应行（notifyStored/备注修改/入队确认均
 // 不读取无关历史）；仅生成发送批次时允许一次读取全部待提交记录。
 // 采集端点归 collector_endpoints 表；启用开关仍是 Settings 标量。
-import type { SettingsService } from "@keymaster/contracts";
-import { idbRequest } from "@keymaster/runtime/storage";
-import {
-  MSFILE_FILES_STORE,
-  COLLECTOR_CONFIRMED_STORE,
-  COLLECTOR_DESCRIPTIONS_STORE,
-  COLLECTOR_INFLIGHT_ITEMS_STORE,
-  COLLECTOR_INFLIGHT_STORE,
-  COLLECTOR_META_STORE,
-  COLLECTOR_PENDING_STORE,
-  MSFILE_COLLECTOR_ENDPOINTS_STORE,
-} from "../database.js";
-import { resolveConnection, sameJson, type ConnectionProvider } from "../storage/rowStore.js";
+import type { SettingsService, SqliteDomainClient, SqliteStep } from "@keymaster/contracts";
+import { sameJson } from "../storage/rowStore.js";
+
+const DOMAIN = "msfile";
+
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+  return hex;
+}
 import { collectorSameRecord, type CollectorInflight } from "./collectorQueue.js";
 import type { CollectorRecord } from "./collectorCodec.js";
 
@@ -28,20 +30,19 @@ export interface CollectorPersistedConfig {
   enabled: boolean;
 }
 
-interface ConfirmedRow { seedHashHex: string; entry: CollectorRecord }
-interface PendingRow { seedHashHex: string; record: CollectorRecord }
-interface DescriptionRow { seedHashHex: string; description: string }
-interface InflightRow {
-  key: string;
-  remaining: string[];
-  gzipBase64: string;
-  signatureHex: string;
-  pubkeyHex: string;
-  trigger: string;
+function collectorRecordFromRow(row: Record<string, unknown>): CollectorRecord {
+  return {
+    seedHashHex: bytesToHex(row.seed_hash as Uint8Array),
+    fileName: String(row.file_name),
+    description: String(row.description),
+    fileSizeBytes: String(row.file_size_bytes),
+    mediaType: String(row.media_type),
+  };
 }
-interface InflightItemRow { seedHashHex: string; version: string; ord: number }
-interface MetaRow { key: string; value: unknown }
-interface EndpointRow { url: string; ord: number }
+
+function collectorRecordParams(record: CollectorRecord) {
+  return [hexToBytes(record.seedHashHex), record.fileName, record.description, record.fileSizeBytes, record.mediaType];
+}
 
 export interface CollectorMeta {
   /** 缺省从头补齐，字符串为下一页游标，null 表示已完成。 */
@@ -78,19 +79,12 @@ type CollectorMetaKey = (typeof META_KEYS)[number];
  */
 export class CollectorStore {
   #queue: Promise<void> = Promise.resolve();
-  private readonly connectionPromise: Promise<import("@keymaster/contracts").PluginDatabaseConnection>;
 
   constructor(
-    connectionProvider: ConnectionProvider,
+    private readonly client: SqliteDomainClient,
     private readonly defaultEnabled: boolean,
     private readonly settings: SettingsService,
-  ) {
-    this.connectionPromise = resolveConnection(connectionProvider);
-  }
-
-  async #connection() {
-    return this.connectionPromise;
-  }
+  ) {}
 
   #enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.#queue.then(operation);
@@ -112,50 +106,31 @@ export class CollectorStore {
 
   /** 自定义端点（仅用户添加部分，缺省地址由服务层合成）。 */
   async getEndpoints(): Promise<string[]> {
-    const connection = await this.#connection();
-    const rows = await connection.run([MSFILE_COLLECTOR_ENDPOINTS_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(MSFILE_COLLECTOR_ENDPOINTS_STORE).getAll() as IDBRequest<EndpointRow[]>));
-    return rows.sort((a, b) => (a.ord ?? 0) - (b.ord ?? 0)).map((row) => row.url);
+    const rows = await this.client.query(DOMAIN, "msfile.listCollectorEndpoints");
+    return rows.map((row) => String(row.url));
   }
 
   /** 替换自定义端点集合（集合本身小：仅用户添加项）。 */
   setEndpoints(endpoints: string[]): Promise<void> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      await connection.run([MSFILE_COLLECTOR_ENDPOINTS_STORE], "readwrite", async (tx) => {
-        const store = tx.objectStore(MSFILE_COLLECTOR_ENDPOINTS_STORE);
-        const existing = await idbRequest(store.getAll() as IDBRequest<EndpointRow[]>);
-        const keep = new Set(endpoints);
-        for (const row of existing) {
-          if (!keep.has(row.url)) await idbRequest(store.delete(row.url) as IDBRequest<undefined>);
-        }
-        for (let ord = 0; ord < endpoints.length; ord += 1) {
-          const current = existing.find((row) => row.url === endpoints[ord]!);
-          if (!current || current.ord !== ord) {
-            await idbRequest(store.put({ url: endpoints[ord]!, ord } satisfies EndpointRow) as IDBRequest<IDBValidKey>);
-          }
-        }
-      });
+      await this.client.transact(DOMAIN, [
+        { statementId: "msfile.clearCollectorEndpoints" },
+        ...endpoints.map((url, ord) => ({ statementId: "msfile.insertCollectorEndpoint", params: [url, ord] })),
+      ]);
     });
   }
 
   async getDescription(seedHashHex: string): Promise<string | undefined> {
-    const connection = await this.#connection();
-    const row = await connection.run([COLLECTOR_DESCRIPTIONS_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(COLLECTOR_DESCRIPTIONS_STORE).get(seedHashHex) as IDBRequest<DescriptionRow | undefined>));
-    return row?.description;
+    const rows = await this.client.query(DOMAIN, "msfile.getCollectorDescription", [hexToBytes(seedHashHex)]);
+    if (!rows[0]) return undefined;
+    return String(rows[0].description);
   }
 
   putDescription(seedHashHex: string, description: string): Promise<void> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      await connection.run([COLLECTOR_DESCRIPTIONS_STORE], "readwrite", async (tx) => {
-        const store = tx.objectStore(COLLECTOR_DESCRIPTIONS_STORE);
-        const current = await idbRequest(store.get(seedHashHex) as IDBRequest<DescriptionRow | undefined>);
-        if (current?.description !== description) {
-          await idbRequest(store.put({ seedHashHex, description } satisfies DescriptionRow) as IDBRequest<IDBValidKey>);
-        }
-      });
+      if (await this.getDescription(seedHashHex) !== description) {
+        await this.client.execute(DOMAIN, "msfile.upsertCollectorDescription", [hexToBytes(seedHashHex), description]);
+      }
     });
   }
 
@@ -165,23 +140,19 @@ export class CollectorStore {
    */
   upsertPending(record: CollectorRecord): Promise<"queued" | "noop"> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      return connection.run([COLLECTOR_CONFIRMED_STORE, COLLECTOR_PENDING_STORE], "readwrite", async (tx) => {
-        const confirmedRow = await idbRequest(
-          tx.objectStore(COLLECTOR_CONFIRMED_STORE).get(record.seedHashHex) as IDBRequest<ConfirmedRow | undefined>);
-        const pendingRow = await idbRequest(
-          tx.objectStore(COLLECTOR_PENDING_STORE).get(record.seedHashHex) as IDBRequest<PendingRow | undefined>);
-        const known = confirmedRow?.entry;
-        const queued = pendingRow?.record;
-        const matchesConfirmed = !!known && known.fileName === record.fileName && known.description === record.description;
-        if (matchesConfirmed && (!queued || collectorSameRecord(queued, record))) return "noop" as const;
-        if (!queued || !collectorSameRecord(queued, record)) {
-          await idbRequest(tx.objectStore(COLLECTOR_PENDING_STORE).put({
-            seedHashHex: record.seedHashHex, record: { ...record },
-          } satisfies PendingRow) as IDBRequest<IDBValidKey>);
-        }
-        return "queued" as const;
-      });
+      const seedBytes = hexToBytes(record.seedHashHex);
+      const [confirmedResult, pendingResult] = await this.client.transact(DOMAIN, [
+        { statementId: "msfile.getCollectorConfirmed", params: [seedBytes] },
+        { statementId: "msfile.getCollectorPending", params: [seedBytes] },
+      ]);
+      const known = confirmedResult?.rows[0] ? collectorRecordFromRow(confirmedResult.rows[0]) : undefined;
+      const queued = pendingResult?.rows[0] ? collectorRecordFromRow(pendingResult.rows[0]) : undefined;
+      const matchesConfirmed = !!known && known.fileName === record.fileName && known.description === record.description;
+      if (matchesConfirmed && (!queued || collectorSameRecord(queued, record))) return "noop" as const;
+      if (!queued || !collectorSameRecord(queued, record)) {
+        await this.client.execute(DOMAIN, "msfile.upsertCollectorPending", collectorRecordParams(record));
+      }
+      return "queued" as const;
     });
   }
 
@@ -191,38 +162,44 @@ export class CollectorStore {
    */
   applyDescription(seedHashHex: string, description: string): Promise<boolean> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      return connection.run(
-        [COLLECTOR_CONFIRMED_STORE, COLLECTOR_PENDING_STORE, COLLECTOR_DESCRIPTIONS_STORE],
-        "readwrite",
-        async (tx) => {
-          const descriptions = tx.objectStore(COLLECTOR_DESCRIPTIONS_STORE);
-          const currentDescription = await idbRequest(descriptions.get(seedHashHex) as IDBRequest<DescriptionRow | undefined>);
-          if (currentDescription?.description !== description) {
-            await idbRequest(descriptions.put({ seedHashHex, description } satisfies DescriptionRow) as IDBRequest<IDBValidKey>);
-          }
-          const pendingRow = await idbRequest(
-            tx.objectStore(COLLECTOR_PENDING_STORE).get(seedHashHex) as IDBRequest<PendingRow | undefined>);
-          const confirmedRow = await idbRequest(
-            tx.objectStore(COLLECTOR_CONFIRMED_STORE).get(seedHashHex) as IDBRequest<ConfirmedRow | undefined>);
-          const queued = pendingRow?.record;
-          const known = confirmedRow?.entry;
-          if (queued) {
-            if (queued.description === description && known?.description === description) return false;
-            if (queued.description !== description) {
-              await idbRequest(tx.objectStore(COLLECTOR_PENDING_STORE).put({
-                seedHashHex, record: { ...queued, description },
-              } satisfies PendingRow) as IDBRequest<IDBValidKey>);
-            }
-            return true;
-          }
-          if (!known || known.description === description) return false;
-          await idbRequest(tx.objectStore(COLLECTOR_PENDING_STORE).put({
-            seedHashHex, record: { ...known, description },
-          } satisfies PendingRow) as IDBRequest<IDBValidKey>);
-          return true;
-        },
-      );
+      const seedBytes = hexToBytes(seedHashHex);
+      const [descResult, pendingResult, confirmedResult] = await this.client.transact(DOMAIN, [
+        { statementId: "msfile.getCollectorDescription", params: [seedBytes] },
+        { statementId: "msfile.getCollectorPending", params: [seedBytes] },
+        { statementId: "msfile.getCollectorConfirmed", params: [seedBytes] },
+      ]);
+      const currentDescription = descResult?.rows[0] ? String(descResult.rows[0].description) : undefined;
+      const queued = pendingResult?.rows[0] ? collectorRecordFromRow(pendingResult.rows[0]) : undefined;
+      const known = confirmedResult?.rows[0] ? collectorRecordFromRow(confirmedResult.rows[0]) : undefined;
+      const steps: SqliteStep[] = [];
+      if (currentDescription !== description) {
+        steps.push({
+          statementId: "msfile.upsertCollectorDescription",
+          params: [seedBytes, description],
+        });
+      }
+      let changed = false;
+      if (queued) {
+        if (queued.description === description && known?.description === description) {
+          // 无待发送变化。
+        } else if (queued.description !== description) {
+          steps.push({
+            statementId: "msfile.upsertCollectorPending",
+            params: collectorRecordParams({ ...queued, description }),
+          });
+          changed = true;
+        } else {
+          changed = true;
+        }
+      } else if (known && known.description !== description) {
+        steps.push({
+          statementId: "msfile.upsertCollectorPending",
+          params: collectorRecordParams({ ...known, description }),
+        });
+        changed = true;
+      }
+      if (steps.length) await this.client.transact(DOMAIN, steps);
+      return changed;
     });
   }
 
@@ -234,75 +211,79 @@ export class CollectorStore {
    */
   applyBackfillPage(records: readonly CollectorRecord[], nextCursor: string | null): Promise<void> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      await connection.run(
-        [MSFILE_FILES_STORE, COLLECTOR_CONFIRMED_STORE, COLLECTOR_PENDING_STORE, COLLECTOR_DESCRIPTIONS_STORE, COLLECTOR_META_STORE],
-        "readwrite",
-        async (tx) => {
-          const files = tx.objectStore(MSFILE_FILES_STORE);
-          const confirmed = tx.objectStore(COLLECTOR_CONFIRMED_STORE);
-          const pending = tx.objectStore(COLLECTOR_PENDING_STORE);
-          const descriptions = tx.objectStore(COLLECTOR_DESCRIPTIONS_STORE);
-          for (const stale of records) {
-            const hash = stale.seedHashHex;
-            const current = await idbRequest(files.get(hash) as IDBRequest<{
-              fileName: string; description: string; mediaType: string; fileSizeBytes: string;
-            } | undefined>);
-            if (!current) continue;
-            const record: CollectorRecord = {
-              seedHashHex: hash,
-              fileName: current.fileName,
-              description: current.description,
-              mediaType: current.mediaType,
-              fileSizeBytes: current.fileSizeBytes,
-            };
-            const descriptionRow = await idbRequest(descriptions.get(hash) as IDBRequest<DescriptionRow | undefined>);
-            if (descriptionRow?.description !== record.description) {
-              await idbRequest(descriptions.put({ seedHashHex: hash, description: record.description } satisfies DescriptionRow) as IDBRequest<IDBValidKey>);
-            }
-            const knownRow = await idbRequest(confirmed.get(hash) as IDBRequest<ConfirmedRow | undefined>);
-            const known = knownRow?.entry;
-            const queuedRow = await idbRequest(pending.get(hash) as IDBRequest<PendingRow | undefined>);
-            const queued = queuedRow?.record;
-            const matchesConfirmed = !!known && known.fileName === record.fileName && known.description === record.description;
-            if (matchesConfirmed && (!queued || collectorSameRecord(queued, record))) continue;
-            if (!queued || !collectorSameRecord(queued, record)) {
-              await idbRequest(pending.put({ seedHashHex: hash, record: { ...record } } satisfies PendingRow) as IDBRequest<IDBValidKey>);
-            }
-          }
-          await idbRequest(tx.objectStore(COLLECTOR_META_STORE).put({
-            key: "backfillCursor", value: nextCursor,
-          } satisfies MetaRow) as IDBRequest<IDBValidKey>);
-        },
-      );
+      const readSteps: SqliteStep[] = [];
+      for (const stale of records) {
+        const seedBytes = hexToBytes(stale.seedHashHex);
+        readSteps.push(
+          { statementId: "msfile.getFileRow", params: [seedBytes] },
+          { statementId: "msfile.getCollectorDescription", params: [seedBytes] },
+          { statementId: "msfile.getCollectorConfirmed", params: [seedBytes] },
+          { statementId: "msfile.getCollectorPending", params: [seedBytes] },
+        );
+      }
+      const results = readSteps.length
+        ? await this.client.transact(DOMAIN, readSteps)
+        : [];
+      const steps: SqliteStep[] = [];
+      records.forEach((stale, index) => {
+        const hash = stale.seedHashHex;
+        const seedBytes = hexToBytes(hash);
+        const fileRow = results[index * 4]?.rows[0];
+        if (!fileRow) return;
+        const record: CollectorRecord = {
+          seedHashHex: hash,
+          fileName: String(fileRow.file_name),
+          description: String(fileRow.description),
+          mediaType: String(fileRow.media_type),
+          fileSizeBytes: String(fileRow.file_size_bytes),
+        };
+        const descriptionRow = results[index * 4 + 1]?.rows[0];
+        if ((descriptionRow ? String(descriptionRow.description) : undefined) !== record.description) {
+          steps.push({
+            statementId: "msfile.upsertCollectorDescription",
+            params: [seedBytes, record.description],
+          });
+        }
+        const known = results[index * 4 + 2]?.rows[0] ? collectorRecordFromRow(results[index * 4 + 2]!.rows[0]!) : undefined;
+        const queued = results[index * 4 + 3]?.rows[0] ? collectorRecordFromRow(results[index * 4 + 3]!.rows[0]!) : undefined;
+        const matchesConfirmed = !!known && known.fileName === record.fileName && known.description === record.description;
+        if (matchesConfirmed && (!queued || collectorSameRecord(queued, record))) return;
+        if (!queued || !collectorSameRecord(queued, record)) {
+          steps.push({
+            statementId: "msfile.upsertCollectorPending",
+            params: collectorRecordParams(record),
+          });
+        }
+      });
+      steps.push({
+        statementId: "msfile.upsertCollectorMeta",
+        params: ["backfillCursor", nextCursor, null],
+      });
+      await this.client.transact(DOMAIN, steps);
     });
   }
 
   /** 生成发送批次时读取全部待提交记录（协议允许一次提交全部待发送）。 */
   async loadPendingBatch(): Promise<CollectorRecord[]> {
-    const connection = await this.#connection();
-    const rows = await connection.run([COLLECTOR_PENDING_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(COLLECTOR_PENDING_STORE).getAll() as IDBRequest<PendingRow[]>));
-    return rows.map((row) => row.record);
+    const rows = await this.client.query(DOMAIN, "msfile.listCollectorPending");
+    return rows.map((row) => collectorRecordFromRow(row));
   }
 
   /** 待提交计数：只数 pending 表。 */
   async countPending(): Promise<number> {
-    const connection = await this.#connection();
-    return connection.run([COLLECTOR_PENDING_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(COLLECTOR_PENDING_STORE).count() as IDBRequest<number>));
+    const rows = await this.client.query(DOMAIN, "msfile.countCollectorPending");
+    return Number(rows[0]?.n ?? 0);
   }
 
   async getMeta(): Promise<CollectorMeta> {
-    const connection = await this.#connection();
-    const rows = await connection.run([COLLECTOR_META_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(COLLECTOR_META_STORE).getAll() as IDBRequest<MetaRow[]>));
+    const rows = await this.client.query(DOMAIN, "msfile.listCollectorMeta");
     const meta: CollectorMeta = { lastAttemptAt: 0, lastSuccessAt: null, lastError: null };
     for (const row of rows) {
-      if (row.key === "backfillCursor" && (typeof row.value === "string" || row.value === null)) meta.backfillCursor = row.value as string | null;
-      if (row.key === "lastAttemptAt" && typeof row.value === "number") meta.lastAttemptAt = row.value;
-      if (row.key === "lastSuccessAt" && (typeof row.value === "number" || row.value === null)) meta.lastSuccessAt = row.value as number | null;
-      if (row.key === "lastError" && (typeof row.value === "string" || row.value === null)) meta.lastError = row.value as string | null;
+      const key = String(row.key);
+      if (key === "backfillCursor") meta.backfillCursor = row.value_text === null || row.value_text === undefined ? null : String(row.value_text);
+      if (key === "lastAttemptAt" && row.value_int !== null && row.value_int !== undefined) meta.lastAttemptAt = Number(row.value_int);
+      if (key === "lastSuccessAt") meta.lastSuccessAt = row.value_int === null || row.value_int === undefined ? null : Number(row.value_int);
+      if (key === "lastError") meta.lastError = row.value_text === null || row.value_text === undefined ? null : String(row.value_text);
     }
     return meta;
   }
@@ -310,20 +291,28 @@ export class CollectorStore {
   /** 只写变化的 meta 键；值 undefined 表示删除该键（回补齐起点语义）。 */
   setMeta(partial: Partial<Record<CollectorMetaKey, unknown>>): Promise<void> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      await connection.run([COLLECTOR_META_STORE], "readwrite", async (tx) => {
-        const store = tx.objectStore(COLLECTOR_META_STORE);
-        for (const key of META_KEYS) {
-          if (!(key in partial)) continue;
-          const next = partial[key];
-          const current = await idbRequest(store.get(key) as IDBRequest<MetaRow | undefined>);
-          if (next === undefined) {
-            if (current) await idbRequest(store.delete(key) as IDBRequest<undefined>);
-          } else if (!sameJson(current?.value, next)) {
-            await idbRequest(store.put({ key, value: next } satisfies MetaRow) as IDBRequest<IDBValidKey>);
-          }
+      const rows = await this.client.query(DOMAIN, "msfile.listCollectorMeta");
+      const typedValue = (row: Record<string, unknown>): string | number | null => {
+        const key = String(row.key);
+        if (key === "lastAttemptAt" || key === "lastSuccessAt") return row.value_int === null || row.value_int === undefined ? null : Number(row.value_int);
+        return row.value_text === null || row.value_text === undefined ? null : String(row.value_text);
+      };
+      const currentByKey = new Map(rows.map((row) => [String(row.key), typedValue(row)] as const));
+      const steps: SqliteStep[] = [];
+      for (const key of META_KEYS) {
+        if (!(key in partial)) continue;
+        const next = partial[key];
+        if (next === undefined) {
+          if (currentByKey.has(key)) steps.push({ statementId: "msfile.deleteCollectorMeta", params: [key] });
+        } else if (!sameJson(currentByKey.get(key), next)) {
+          const isIntKey = key === "lastAttemptAt" || key === "lastSuccessAt";
+          steps.push({
+            statementId: "msfile.upsertCollectorMeta",
+            params: [key, isIntKey ? null : (next as string | null), isIntKey ? (next as number | null) : null],
+          });
         }
-      });
+      }
+      if (steps.length) await this.client.transact(DOMAIN, steps);
     });
   }
 
@@ -348,49 +337,44 @@ export class CollectorStore {
 
   /** 在途批次元信息（不读批次明细行）。 */
   async getInflightMeta(): Promise<CollectorInflightMeta | null> {
-    const connection = await this.#connection();
-    const row = await connection.run([COLLECTOR_INFLIGHT_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(COLLECTOR_INFLIGHT_STORE).get("current") as IDBRequest<InflightRow | undefined>));
-    if (!row) return null;
+    const rows = await this.client.query(DOMAIN, "msfile.getCollectorInflight");
+    if (!rows[0]) return null;
+    const remainingRows = await this.client.query(DOMAIN, "msfile.listCollectorInflightRemaining");
     return {
-      remaining: [...row.remaining],
-      gzipBase64: row.gzipBase64,
-      signatureHex: row.signatureHex,
-      pubkeyHex: row.pubkeyHex,
-      trigger: row.trigger,
+      remaining: remainingRows.map((row) => String(row.url)),
+      gzipBase64: String(rows[0].gzip_base64),
+      signatureHex: String(rows[0].signature_hex),
+      pubkeyHex: String(rows[0].pubkey_hex),
+      trigger: String(rows[0].trigger),
     };
   }
 
   /** 开始一个在途批次：元信息行 + 明细行 + 尝试 meta 同事务提交。 */
   beginInflight(inflight: CollectorInflight, attemptAtMs: number): Promise<void> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      await connection.run(
-        [COLLECTOR_INFLIGHT_STORE, COLLECTOR_INFLIGHT_ITEMS_STORE, COLLECTOR_META_STORE],
-        "readwrite",
-        async (tx) => {
-          const items = tx.objectStore(COLLECTOR_INFLIGHT_ITEMS_STORE);
-          const existing = await idbRequest(items.getAll() as IDBRequest<InflightItemRow[]>);
-          for (const item of existing) await idbRequest(items.delete(item.seedHashHex) as IDBRequest<undefined>);
-          let ord = 0;
-          for (const [seedHashHex, record] of Object.entries(inflight.records)) {
-            await idbRequest(items.put({
-              seedHashHex, version: JSON.stringify(record), ord: ord++,
-            } satisfies InflightItemRow) as IDBRequest<IDBValidKey>);
-          }
-          await idbRequest(tx.objectStore(COLLECTOR_INFLIGHT_STORE).put({
-            key: "current",
-            remaining: [...inflight.remaining],
-            gzipBase64: inflight.gzipBase64,
-            signatureHex: inflight.signatureHex,
-            pubkeyHex: inflight.pubkeyHex,
-            trigger: inflight.trigger,
-          } satisfies InflightRow) as IDBRequest<IDBValidKey>);
-          const meta = tx.objectStore(COLLECTOR_META_STORE);
-          await idbRequest(meta.put({ key: "lastAttemptAt", value: attemptAtMs } satisfies MetaRow) as IDBRequest<IDBValidKey>);
-          await idbRequest(meta.put({ key: "lastError", value: null } satisfies MetaRow) as IDBRequest<IDBValidKey>);
+      const steps: SqliteStep[] = [{ statementId: "msfile.clearCollectorInflightItems" }];
+      let ord = 0;
+      for (const [seedHashHex, record] of Object.entries(inflight.records)) {
+        steps.push({
+          statementId: "msfile.insertCollectorInflightItem",
+          params: [...collectorRecordParams(record).slice(0, 1), ord++, ...collectorRecordParams(record).slice(1)],
+        });
+        void seedHashHex;
+      }
+      steps.push(
+        {
+          statementId: "msfile.upsertCollectorInflight",
+          params: [inflight.gzipBase64, inflight.signatureHex, inflight.pubkeyHex, inflight.trigger],
         },
+        { statementId: "msfile.deleteCollectorInflightRemaining" },
+        ...inflight.remaining.map((url, remainingOrd) => ({
+          statementId: "msfile.insertCollectorInflightRemaining",
+          params: [remainingOrd, url],
+        })),
+        { statementId: "msfile.upsertCollectorMeta", params: ["lastAttemptAt", null, attemptAtMs] },
+        { statementId: "msfile.upsertCollectorMeta", params: ["lastError", null, null] },
       );
+      await this.client.transact(DOMAIN, steps);
     });
   }
 
@@ -401,64 +385,63 @@ export class CollectorStore {
    */
   takeNextInflightTarget(activeEndpoints: ReadonlySet<string>): Promise<string | null> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      return connection.run(
-        [COLLECTOR_INFLIGHT_STORE, COLLECTOR_INFLIGHT_ITEMS_STORE, COLLECTOR_CONFIRMED_STORE, COLLECTOR_PENDING_STORE],
-        "readwrite",
-        async (tx) => {
-          const inflightStore = tx.objectStore(COLLECTOR_INFLIGHT_STORE);
-          const row = await idbRequest(inflightStore.get("current") as IDBRequest<InflightRow | undefined>);
-          if (!row) return null;
-          const remaining = [...row.remaining];
-          while (remaining.length) {
-            const next = remaining.shift()!;
-            if (activeEndpoints.has(next)) {
-              await idbRequest(inflightStore.put({ ...row, remaining } satisfies InflightRow) as IDBRequest<IDBValidKey>);
-              return next;
-            }
-          }
-          // 全部目标已处理：只结清该批发送的版本，提交期间的新修改保留在 pending。
-          const items = await idbRequest(
-            tx.objectStore(COLLECTOR_INFLIGHT_ITEMS_STORE).getAll() as IDBRequest<InflightItemRow[]>);
-          const confirmed = tx.objectStore(COLLECTOR_CONFIRMED_STORE);
-          const pending = tx.objectStore(COLLECTOR_PENDING_STORE);
-          for (const item of items) {
-            let version: CollectorRecord;
-            try {
-              version = JSON.parse(item.version) as CollectorRecord;
-            } catch {
-              continue;
-            }
-            const currentRow = await idbRequest(pending.get(item.seedHashHex) as IDBRequest<PendingRow | undefined>);
-            const current = currentRow?.record;
-            if ((current && collectorSameRecord(current, version)) || !current) {
-              await idbRequest(confirmed.put({
-                seedHashHex: item.seedHashHex, entry: { ...version },
-              } satisfies ConfirmedRow) as IDBRequest<IDBValidKey>);
-              if (current) await idbRequest(pending.delete(item.seedHashHex) as IDBRequest<undefined>);
-            }
-          }
-          await idbRequest(tx.objectStore(COLLECTOR_INFLIGHT_ITEMS_STORE).clear() as IDBRequest<undefined>);
-          await idbRequest(inflightStore.delete("current") as IDBRequest<undefined>);
-          return null;
-        },
+      const metaRows = await this.client.query(DOMAIN, "msfile.getCollectorInflight");
+      if (!metaRows[0]) return null;
+      const remainingRows = await this.client.query(DOMAIN, "msfile.listCollectorInflightRemaining");
+      const remaining = remainingRows.map((r) => String(r.url));
+      while (remaining.length) {
+        const next = remaining.shift()!;
+        if (activeEndpoints.has(next)) {
+          await this.client.transact(DOMAIN, [
+            { statementId: "msfile.deleteCollectorInflightRemaining" },
+            ...remaining.map((url, remainingOrd) => ({
+              statementId: "msfile.insertCollectorInflightRemaining",
+              params: [remainingOrd, url],
+            })),
+          ]);
+          return next;
+        }
+      }
+      // 全部目标已处理：只结清该批发送的版本，提交期间的新修改保留在 pending。
+      const itemRows = await this.client.query(DOMAIN, "msfile.listCollectorInflightItems");
+      const items = itemRows.map((r) => collectorRecordFromRow(r));
+      const pendResults = items.length
+        ? await this.client.transact(DOMAIN, items.map((item) => ({ statementId: "msfile.getCollectorPending", params: [hexToBytes(item.seedHashHex)] })))
+        : [];
+      const steps: SqliteStep[] = [];
+      items.forEach((version, index) => {
+        const current = pendResults[index]?.rows[0] ? collectorRecordFromRow(pendResults[index]!.rows[0]!) : undefined;
+        if ((current && collectorSameRecord(current, version)) || !current) {
+          steps.push({
+            statementId: "msfile.upsertCollectorConfirmed",
+            params: collectorRecordParams(version),
+          });
+          if (current) steps.push({ statementId: "msfile.deleteCollectorPending", params: [hexToBytes(version.seedHashHex)] });
+        }
+      });
+      steps.push(
+        { statementId: "msfile.clearCollectorInflightItems" },
+        { statementId: "msfile.deleteCollectorInflight" },
       );
+      await this.client.transact(DOMAIN, steps);
+      return null;
     });
   }
 
   /** 过滤在途批次剩余目标（如删除端点/重置配置时）。 */
   filterInflightRemaining(keep: (url: string) => boolean): Promise<void> {
     return this.#enqueue(async () => {
-      const connection = await this.#connection();
-      await connection.run([COLLECTOR_INFLIGHT_STORE], "readwrite", async (tx) => {
-        const store = tx.objectStore(COLLECTOR_INFLIGHT_STORE);
-        const row = await idbRequest(store.get("current") as IDBRequest<InflightRow | undefined>);
-        if (!row) return;
-        const remaining = row.remaining.filter(keep);
-        if (remaining.length !== row.remaining.length) {
-          await idbRequest(store.put({ ...row, remaining } satisfies InflightRow) as IDBRequest<IDBValidKey>);
-        }
-      });
+      const rows = await this.client.query(DOMAIN, "msfile.getCollectorInflight");
+      if (!rows[0]) return;
+      const remainingRows = await this.client.query(DOMAIN, "msfile.listCollectorInflightRemaining");
+      const current = remainingRows.map((r) => String(r.url));
+      const remaining = current.filter(keep);
+      if (remaining.length !== current.length) {
+        await this.client.transact(DOMAIN, [
+          { statementId: "msfile.deleteCollectorInflightRemaining" },
+          ...remaining.map((url, ord) => ({ statementId: "msfile.insertCollectorInflightRemaining", params: [ord, url] })),
+        ]);
+      }
     });
   }
 }

@@ -1,9 +1,9 @@
 import type { BitfsFunding } from "@keymaster/plugin-p2pkh/public/funding";
 import type { BsvNetwork, ChainHeightSnapshot, WocWorkerChainPort } from "@keymaster/contracts";
-import type { ConnectionProvider } from "../../storage/rowStore.js";
+import type { SqliteDomainClient } from "@keymaster/contracts";
 
 interface Binding {
-  database: ConnectionProvider;
+  database: SqliteDomainClient;
   funding(): BitfsFunding;
   height(): ChainHeightSnapshot | undefined;
   chain(): WocWorkerChainPort | undefined;
@@ -51,7 +51,7 @@ export function createBitfsBindings(options: {
       return active.funding();
     },
     chain: () => active?.chain(),
-    database(): ConnectionProvider {
+    database(): SqliteDomainClient {
       if (!active) throw new Error("BitFS database is unavailable");
       return active.database;
     },

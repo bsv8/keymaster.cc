@@ -1568,6 +1568,10 @@ textarea.msfile-settings__control {
   word-break: break-all;
 }
 
+.msfile-bucket__info-location {
+  display: block;
+}
+
 .msfile-bucket__info-description {
   white-space: pre-wrap;
 }

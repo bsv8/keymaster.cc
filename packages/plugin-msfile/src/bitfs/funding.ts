@@ -10,9 +10,10 @@ import type {
   ProtocolSpendPreview,
   ProtocolSpendService,
 } from "@keymaster/contracts";
-import { idbRequest } from "@keymaster/runtime/storage";
-import { BITFS_FUNDING_ACCOUNTS_STORE, BITFS_FUNDING_POOLS_STORE, BITFS_FUNDING_TRANSACTIONS_STORE } from "./database.js";
-import { resolveConnection, sameJson, type ConnectionProvider } from "../storage/rowStore.js";
+import type { SqliteDomainClient, SqliteStep } from "@keymaster/contracts";
+import { isDbConflict, sameJson } from "../storage/rowStore.js";
+
+const DOMAIN = "bitfs";
 import type { BitfsSessionJournal } from "./sessionJournal.js";
 import type { BitfsTransactionJournal } from "./broadcast.js";
 
@@ -245,40 +246,106 @@ export async function prepareBitfsPoolRecoveryWithCurrentRevision(
   throw new Error("BitFS recovery registration did not settle");
 }
 
-interface FundingAccountRow {
-  network: BsvNetwork;
-  seedHashHex: string;
-  revision: number;
-  record: { ownerPublicKeyHex: string; updatedAt: string; utxos: BitfsDedicatedUtxo[] };
+type FundingRow = Record<string, unknown>;
+
+function optText(row: FundingRow, key: string): string | undefined {
+  return row[key] === null || row[key] === undefined ? undefined : String(row[key]);
 }
-interface FundingPoolRow { poolId: string; network: BsvNetwork; seedHashHex: string; ord: number; record: BitfsFundingPool }
-interface FundingTransactionRow { txid: string; network: BsvNetwork; seedHashHex: string; state: BitfsFundingTransactionState; ord: number; record: BitfsFundingTransaction }
+
+function fundingPoolFromRow(row: FundingRow, inputOutpoints: readonly string[]): BitfsFundingPool {
+  return {
+    poolId: String(row.pool_id),
+    fundingTxid: String(row.funding_txid),
+    openingOutpoint: String(row.opening_outpoint),
+    inputOutpoints: [...inputOutpoints],
+    state: String(row.state) as BitfsFundingPool["state"],
+    ...(optText(row, "recovery_txid") === undefined ? {} : { recoveryTxid: optText(row, "recovery_txid") }),
+  };
+}
+
+function fundingTxFromRow(row: FundingRow, inputOutpoints: readonly string[], expectedOutputs: BitfsFundingTransaction["expectedOutputs"]): BitfsFundingTransaction {
+  return {
+    txid: String(row.txid),
+    purpose: String(row.purpose) as BitfsFundingTransaction["purpose"],
+    state: String(row.state) as BitfsFundingTransactionState,
+    ...(optText(row, "p2pkh_submission_id") === undefined ? {} : { p2pkhSubmissionId: optText(row, "p2pkh_submission_id") }),
+    inputOutpoints: [...inputOutpoints],
+    expectedOutputs,
+    ...(optText(row, "pool_id") === undefined ? {} : { poolId: optText(row, "pool_id") }),
+    ...(optText(row, "max_fee_satoshis") === undefined ? {} : { maxFeeSatoshis: optText(row, "max_fee_satoshis") }),
+    ...(optText(row, "change_satoshis") === undefined ? {} : { changeSatoshis: optText(row, "change_satoshis") }),
+    ...(optText(row, "change_script_hex") === undefined ? {} : { changeScriptHex: optText(row, "change_script_hex") }),
+  };
+}
+
+function fundingUtxoFromRow(row: FundingRow): BitfsDedicatedUtxo {
+  return {
+    txid: String(row.txid),
+    vout: Number(row.vout),
+    valueSatoshis: String(row.value_satoshis),
+    scriptHex: String(row.script_hex),
+    state: String(row.state) as BitfsDedicatedUtxo["state"],
+    ...(optText(row, "split_txid") === undefined ? {} : { splitTxid: optText(row, "split_txid") }),
+    ...(optText(row, "pool_id") === undefined ? {} : { poolId: optText(row, "pool_id") }),
+    ...(optText(row, "spending_txid") === undefined ? {} : { spendingTxid: optText(row, "spending_txid") }),
+  };
+}
 
 /** 创建使用条件写与 Worker 内串行队列的资金账本；账户元数据与池/交易分行存储。 */
-export function createBitfsFundingLedger(connectionProvider: ConnectionProvider): BitfsFundingLedger {
-  if (!connectionProvider) throw new TypeError("BitFS 资金账本需要数据库连接");
+export function createBitfsFundingLedger(client: SqliteDomainClient): BitfsFundingLedger {
+  if (!client) throw new TypeError("BitFS 资金账本需要数据库连接");
   const queuedMutations = new Map<string, Promise<void>>();
   const queueKey = (seedHashHex: string, network: BsvNetwork) => `${assertNetwork(network)}:${assertHash(seedHashHex)}`;
 
-  async function loadAggregateAt(tx: IDBTransaction, owner: string, seed: string, network: BsvNetwork): Promise<{ account: BitfsFundingAccount; poolOrds: Map<string, number>; txOrds: Map<string, number> } | undefined> {
-    const accountRow = await idbRequest(tx.objectStore(BITFS_FUNDING_ACCOUNTS_STORE).get([network, seed]) as IDBRequest<FundingAccountRow | undefined>);
-    if (!accountRow) return undefined;
-    const range = IDBKeyRange.bound([network, seed, ""], [network, seed, "\uffff"]);
-    const [poolRows, txRows] = await Promise.all([
-      idbRequest(tx.objectStore(BITFS_FUNDING_POOLS_STORE).index("byAccount").getAll(range) as IDBRequest<FundingPoolRow[]>),
-      idbRequest(tx.objectStore(BITFS_FUNDING_TRANSACTIONS_STORE).index("byAccount").getAll(range) as IDBRequest<FundingTransactionRow[]>),
+  async function loadAggregate(owner: string, seed: string, network: BsvNetwork): Promise<{ account: BitfsFundingAccount; poolOrds: Map<string, number>; txOrds: Map<string, number> } | undefined> {
+    const [accountResult, utxoResult, poolResult, poolInputsResult, txResult, txInputsResult, txOutputsResult] = await client.transact(DOMAIN, [
+      { statementId: "bitfs.getFundingAccount", params: [network, seed] },
+      { statementId: "bitfs.listFundingUtxosByAccount", params: [network, seed] },
+      { statementId: "bitfs.listFundingPoolsByAccount", params: [network, seed] },
+      { statementId: "bitfs.listFundingPoolInputsByAccount", params: [network, seed] },
+      { statementId: "bitfs.listFundingTransactionsByAccount", params: [network, seed] },
+      { statementId: "bitfs.listFundingTxInputsByAccount", params: [network, seed] },
+      { statementId: "bitfs.listFundingTxOutputsByAccount", params: [network, seed] },
     ]);
+    const accountRow = accountResult?.rows[0];
+    if (!accountRow) return undefined;
+    const groupStrings = (rows: readonly FundingRow[] | undefined, keyField: string, valueField: string): Map<string, string[]> => {
+      const grouped = new Map<string, string[]>();
+      for (const row of rows ?? []) {
+        const key = String(row[keyField]);
+        (grouped.get(key) ?? grouped.set(key, []).get(key)!).push(String(row[valueField]));
+      }
+      return grouped;
+    };
+    const poolInputs = groupStrings(poolInputsResult?.rows, "pool_id", "outpoint");
+    const txInputs = groupStrings(txInputsResult?.rows, "txid", "outpoint");
+    const txOutputs = new Map<string, BitfsFundingTransaction["expectedOutputs"]>();
+    for (const row of txOutputsResult?.rows ?? []) {
+      const txid = String(row.txid);
+      (txOutputs.get(txid) ?? txOutputs.set(txid, []).get(txid)!).push({
+        txid: String(row.output_txid), vout: Number(row.vout),
+        valueSatoshis: String(row.value_satoshis), scriptHex: String(row.script_hex),
+      });
+    }
+    const poolRows = (poolResult?.rows ?? []).map((row) => ({
+      poolId: String(row.pool_id), ord: Number(row.ord),
+      record: fundingPoolFromRow(row, poolInputs.get(String(row.pool_id)) ?? []),
+    }));
+    const txRows = (txResult?.rows ?? []).map((row) => ({
+      txid: String(row.txid), ord: Number(row.ord),
+      record: fundingTxFromRow(row, txInputs.get(String(row.txid)) ?? [], txOutputs.get(String(row.txid)) ?? []),
+    }));
     poolRows.sort((a, b) => a.ord - b.ord);
     txRows.sort((a, b) => a.ord - b.ord);
     return {
       account: validateAccount({
-        ownerPublicKeyHex: accountRow.record.ownerPublicKeyHex,
+        ownerPublicKeyHex: String(accountRow.owner_public_key_hex),
         seedHashHex: seed,
         network,
         version: 1,
-        revision: accountRow.revision,
-        updatedAt: accountRow.record.updatedAt,
-        utxos: accountRow.record.utxos,
+        revision: Number(accountRow.revision),
+        updatedAt: String(accountRow.updated_at),
+        utxos: (utxoResult?.rows ?? []).map((row) => fundingUtxoFromRow(row)),
         transactions: txRows.map((row) => row.record),
         pools: poolRows.map((row) => row.record),
       }, owner, seed, network),
@@ -313,67 +380,100 @@ export function createBitfsFundingLedger(connectionProvider: ConnectionProvider)
     const seed = assertHash(input.seedHashHex);
     const network = assertNetwork(input.network);
     return serialize(queueKey(seed, network), async () => {
-      const connection = await resolveConnection(connectionProvider);
-      let committed: BitfsFundingAccount | undefined;
-      await connection.run([BITFS_FUNDING_ACCOUNTS_STORE, BITFS_FUNDING_POOLS_STORE, BITFS_FUNDING_TRANSACTIONS_STORE], "readwrite", async (tx) => {
-        const loaded = await loadAggregateAt(tx, owner, seed, network);
-        const current = loaded?.account ?? emptyAccount(owner, seed, network, input.nowMs);
-        const priorPoolOrds = loaded?.poolOrds ?? new Map<string, number>();
-        const priorTxOrds = loaded?.txOrds ?? new Map<string, number>();
-        if (input.expectedRevision !== undefined && current.revision !== input.expectedRevision) {
-          throw new BitfsFundingError("revision_conflict", "BitFS 资金账本已被另一个操作更新，请重新读取");
-        }
-        const candidate = input.change(current);
-        const next = validateAccount({
-          ...candidate,
-          revision: current.revision + 1,
-          updatedAt: iso(input.nowMs),
-        }, owner, seed, network);
-        const accounts = tx.objectStore(BITFS_FUNDING_ACCOUNTS_STORE);
-        const storedRow = await idbRequest(accounts.get([network, seed]) as IDBRequest<FundingAccountRow | undefined>);
-        if ((storedRow?.revision ?? 0) !== current.revision) {
-          throw new BitfsFundingError("revision_conflict", "BitFS 资金账本已被另一个操作更新，请重新读取");
-        }
-        await idbRequest(accounts.put({
-          network, seedHashHex: seed, revision: next.revision,
-          record: { ownerPublicKeyHex: next.ownerPublicKeyHex, updatedAt: next.updatedAt, utxos: next.utxos },
-        } satisfies FundingAccountRow) as IDBRequest<IDBValidKey>);
-        const poolsStore = tx.objectStore(BITFS_FUNDING_POOLS_STORE);
-        const nextPools = new Map(next.pools.map((pool) => [pool.poolId, pool]));
-        for (const pool of current.pools) {
-          if (!nextPools.has(pool.poolId)) await idbRequest(poolsStore.delete(pool.poolId) as IDBRequest<undefined>);
-        }
-        let maxPoolOrd = priorPoolOrds.size ? Math.max(...priorPoolOrds.values()) : -1;
-        for (const pool of next.pools) {
-          const prior = current.pools.find((item) => item.poolId === pool.poolId);
-          if (!prior || !sameJson(prior, pool)) {
-            const ord = priorPoolOrds.get(pool.poolId) ?? ++maxPoolOrd;
-            await idbRequest(poolsStore.put({ poolId: pool.poolId, network, seedHashHex: seed, ord, record: pool } satisfies FundingPoolRow) as IDBRequest<IDBValidKey>);
-          }
-        }
-        const txStore = tx.objectStore(BITFS_FUNDING_TRANSACTIONS_STORE);
-        const nextTxs = new Map(next.transactions.map((item) => [item.txid, item]));
-        for (const item of current.transactions) {
-          if (!nextTxs.has(item.txid)) await idbRequest(txStore.delete(item.txid) as IDBRequest<undefined>);
-        }
-        let maxTxOrd = priorTxOrds.size ? Math.max(...priorTxOrds.values()) : -1;
-        for (const item of next.transactions) {
-          const prior = current.transactions.find((candidateItem) => candidateItem.txid === item.txid);
-          if (!prior || !sameJson(prior, item)) {
-            const ord = priorTxOrds.get(item.txid) ?? ++maxTxOrd;
-            await idbRequest(txStore.put({ txid: item.txid, network, seedHashHex: seed, state: item.state, ord, record: item } satisfies FundingTransactionRow) as IDBRequest<IDBValidKey>);
-          }
-        }
-        committed = next;
+      const loaded = await loadAggregate(owner, seed, network);
+      const current = loaded?.account ?? emptyAccount(owner, seed, network, input.nowMs);
+      const priorPoolOrds = loaded?.poolOrds ?? new Map<string, number>();
+      const priorTxOrds = loaded?.txOrds ?? new Map<string, number>();
+      if (input.expectedRevision !== undefined && current.revision !== input.expectedRevision) {
+        throw new BitfsFundingError("revision_conflict", "BitFS 资金账本已被另一个操作更新，请重新读取");
+      }
+      const candidate = input.change(current);
+      const next = validateAccount({
+        ...candidate,
+        revision: current.revision + 1,
+        updatedAt: iso(input.nowMs),
+      }, owner, seed, network);
+      const steps: SqliteStep[] = [];
+      if (loaded) {
+        steps.push({
+          statementId: "bitfs.upsertFundingAccountCas",
+          params: [network, seed, next.ownerPublicKeyHex, 1, next.revision, next.updatedAt, current.revision],
+          expectChanges: 1,
+        });
+      } else {
+        steps.push({
+          statementId: "bitfs.insertFundingAccount",
+          params: [network, seed, next.ownerPublicKeyHex, 1, next.revision, next.updatedAt],
+          expectChanges: 1,
+        });
+      }
+      steps.push({ statementId: "bitfs.deleteFundingUtxosByAccount", params: [network, seed] });
+      next.utxos.forEach((utxo, ord) => {
+        steps.push({
+          statementId: "bitfs.insertFundingUtxo",
+          params: [network, seed, ord, utxo.txid, utxo.vout, utxo.valueSatoshis, utxo.scriptHex, utxo.state, utxo.splitTxid ?? null, utxo.poolId ?? null, utxo.spendingTxid ?? null],
+        });
       });
+      const nextPools = new Map(next.pools.map((pool) => [pool.poolId, pool]));
+      for (const pool of current.pools) {
+        if (!nextPools.has(pool.poolId)) steps.push({ statementId: "bitfs.deleteFundingPool", params: [pool.poolId] });
+      }
+      let maxPoolOrd = priorPoolOrds.size ? Math.max(...priorPoolOrds.values()) : -1;
+      for (const pool of next.pools) {
+        const prior = current.pools.find((item) => item.poolId === pool.poolId);
+        if (!prior || !sameJson(prior, pool)) {
+          const ord = priorPoolOrds.get(pool.poolId) ?? ++maxPoolOrd;
+          steps.push({
+            statementId: "bitfs.upsertFundingPool",
+            params: [pool.poolId, network, seed, ord, pool.fundingTxid, pool.openingOutpoint, pool.state, pool.recoveryTxid ?? null],
+          });
+          steps.push({ statementId: "bitfs.deleteFundingPoolInputs", params: [pool.poolId] });
+          pool.inputOutpoints.forEach((outpoint, inputOrd) => {
+            steps.push({ statementId: "bitfs.insertFundingPoolInput", params: [pool.poolId, inputOrd, outpoint] });
+          });
+        }
+      }
+      const nextTxs = new Map(next.transactions.map((item) => [item.txid, item]));
+      for (const item of current.transactions) {
+        if (!nextTxs.has(item.txid)) steps.push({ statementId: "bitfs.deleteFundingTransaction", params: [item.txid] });
+      }
+      let maxTxOrd = priorTxOrds.size ? Math.max(...priorTxOrds.values()) : -1;
+      for (const item of next.transactions) {
+        const prior = current.transactions.find((candidateItem) => candidateItem.txid === item.txid);
+        if (!prior || !sameJson(prior, item)) {
+          const ord = priorTxOrds.get(item.txid) ?? ++maxTxOrd;
+          steps.push({
+            statementId: "bitfs.upsertFundingTransaction",
+            params: [item.txid, network, seed, item.purpose, item.state, ord, item.p2pkhSubmissionId ?? null, item.poolId ?? null, item.maxFeeSatoshis ?? null, item.changeSatoshis ?? null, item.changeScriptHex ?? null],
+          });
+          steps.push({ statementId: "bitfs.deleteFundingTxInputs", params: [item.txid] });
+          item.inputOutpoints.forEach((outpoint, inputOrd) => {
+            steps.push({ statementId: "bitfs.insertFundingTxInput", params: [item.txid, inputOrd, outpoint] });
+          });
+          steps.push({ statementId: "bitfs.deleteFundingTxOutputs", params: [item.txid] });
+          item.expectedOutputs.forEach((output, outputOrd) => {
+            steps.push({ statementId: "bitfs.insertFundingTxOutput", params: [item.txid, outputOrd, output.txid, output.vout, output.valueSatoshis, output.scriptHex] });
+          });
+        }
+      }
+      try {
+        await client.transact(DOMAIN, steps);
+      } catch (error) {
+        // CAS 冲突或并发首创撞键：以再读修订号为准收敛为 revision_conflict。
+        const raced = await loadAggregate(owner, seed, network).catch(() => undefined);
+        if (isDbConflict(error) || (raced !== undefined && raced.account.revision !== current.revision)) {
+          throw new BitfsFundingError("revision_conflict", "BitFS 资金账本已被另一个操作更新，请重新读取");
+        }
+        throw error;
+      }
+      const committed = next;
       traceBitfs("funding.ledger.committed", () => ({ account: committed }));
       return committed!;
     });
   }
 
   async function readAccount(owner: string, seed: string, network: BsvNetwork): Promise<BitfsFundingAccount | undefined> {
-    const connection = await resolveConnection(connectionProvider);
-    const loaded = await connection.run([BITFS_FUNDING_ACCOUNTS_STORE, BITFS_FUNDING_POOLS_STORE, BITFS_FUNDING_TRANSACTIONS_STORE], "readonly", (tx) => loadAggregateAt(tx, owner, seed, network));
+    const loaded = await loadAggregate(owner, seed, network);
     return loaded?.account;
   }
 

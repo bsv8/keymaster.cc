@@ -1,71 +1,15 @@
 import { DomainSettingsError, validateDomainDirectory, type DomainDirectory, type DomainService } from "../domain.js";
 import type { AppDirectoryDocument, AppDirectoryRepository } from "../appDirectoryTypes.js";
-import { sameNetworkIdentity, type PluginDatabaseConnection, type SettingsService } from "@keymaster/contracts";
-import { idbRequest } from "@keymaster/runtime/storage";
+import { sameNetworkIdentity, type AppSourceEntry, type SqliteDomainClient, type SqliteStep, type SqliteValue, type SettingsService } from "@keymaster/contracts";
 import type {
   ConnectSessionRecord, ProtocolCommandRecord, ProtocolFeePoolDeliveryRecord,
   ProtocolFeePoolRecord, ProtocolConnectPaymentRecord, ProtocolOriginSettingsRecord, ConnectStorageRepository,
   ApplicationConnectionEvent, ConnectedApplication, ProtocolMethod, ConnectMsFileReadRecord,
 } from "@keymaster/contracts";
-import {
-  PROTOCOL_APPLICATIONS_STORE,
-  PROTOCOL_COMMANDS_BY_ORIGIN_UPDATED_INDEX,
-  PROTOCOL_COMMANDS_STORE,
-  PROTOCOL_DIRECTORY_APPS_STORE,
-  PROTOCOL_DIRECTORY_DELETED_STORE,
-  PROTOCOL_DIRECTORY_FAVORITES_STORE,
-  PROTOCOL_DIRECTORY_META_KEY,
-  PROTOCOL_DIRECTORY_META_STORE,
-  PROTOCOL_DIRECTORY_SOURCES_STORE,
-  PROTOCOL_DOMAIN_SERVICES_STORE,
-  PROTOCOL_EVENTS_STORE,
-  PROTOCOL_FEE_POOLS_BY_ORIGIN_INDEX,
-  PROTOCOL_FEE_POOLS_STORE,
-  PROTOCOL_FEE_POOL_DELIVERIES_BY_ORIGIN_INDEX,
-  PROTOCOL_FEE_POOL_DELIVERIES_STORE,
-  PROTOCOL_MSFILEREADS_STORE,
-  PROTOCOL_ORIGINS_STORE,
-  PROTOCOL_PAYMENTS_BY_APP_STATUS_INDEX,
-  PROTOCOL_PAYMENTS_BY_ORIGIN_INDEX,
-  PROTOCOL_PAYMENTS_STORE,
-  PROTOCOL_PERMISSION_METHODS_STORE,
-  PROTOCOL_SESSIONS_BY_ORIGIN_INDEX,
-  PROTOCOL_SESSIONS_STORE,
-} from "../database.js";
 
 export const CONNECT_STORAGE_VERSION = 1;
 
-interface ApplicationRow { appPublicKeyHex: string; record: ConnectedApplication }
-interface PermissionRow { appPublicKeyHex: string; method: ProtocolMethod; updatedAt: number }
-type EventRow = ApplicationConnectionEvent;
-interface OriginRow { origin: string; record: ProtocolOriginSettingsRecord }
-interface FeePoolRow { poolKey: string; origin: string; record: ProtocolFeePoolRecord }
-interface FeePoolDeliveryRow { id: string; origin: string; record: ProtocolFeePoolDeliveryRecord }
-interface PaymentRow {
-  paymentKey: string;
-  appPublicKeyHex: string;
-  clientRequestId: string;
-  origin: string;
-  networkIdentityJson?: string;
-  status: string;
-  revision: number;
-  record: ProtocolConnectPaymentRecord;
-}
-interface DirectoryMetaRow { key: string; revision: number; sequence: number }
-interface DirectoryAppRow { appPublicKeyHex: string; entry: AppDirectoryDocument["apps"][string] }
-interface DirectorySourceRow { appPublicKeyHex: string; sourceId: string; publication: AppDirectoryDocument["sources"][string][string]["publication"]; sequence: number }
-interface DirectoryKeyRow { appPublicKeyHex: string }
-interface SessionRow {
-  sessionId: string;
-  origin: string;
-  networkIdentityJson: string;
-  ownerPublicKeyHex: string;
-  authorizationId?: string;
-  revokedAt: number | null;
-  record: ConnectSessionRecord;
-}
-interface CommandRow { id: string; origin: string; createdAt: number; updatedAt: number; record: ProtocolCommandRecord }
-interface MsfileReadRow { key: string; origin: string; clientRequestId: string; seedHashHex: string; record: ConnectMsFileReadRecord }
+const DOMAIN = "protocol";
 
 function conflict(): Error { return Object.assign(new Error("Connect document revision conflict"), { code: "storage_conflict" }); }
 
@@ -79,41 +23,65 @@ function stable(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join(",")}}`;
 }
 
-/** 联合索引/主键的前缀范围：[prefix...] 到 [prefix..., 最大字符串]。 */
-function prefixRange(parts: IDBValidKey[]): IDBKeyRange {
-  return IDBKeyRange.bound(parts as IDBValidKey, [...parts, "\uffff"] as IDBValidKey);
+function parseRecord<T>(json: unknown): T {
+  return JSON.parse(String(json)) as T;
 }
 
-/** 沿索引游标收集行（方向由请求决定）；只等待本事务内的请求。 */
-function collectCursor<T>(request: IDBRequest<IDBCursorWithValue | null>): Promise<T[]> {
-  return new Promise<T[]>((resolve, reject) => {
-    const rows: T[] = [];
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) { resolve(rows); return; }
-      rows.push(cursor.value as T);
-      cursor.continue();
-    };
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB cursor failed"));
-  });
+function optText(value: unknown): string | undefined {
+  return value === null || value === undefined ? undefined : String(value);
 }
 
-function paymentRow(record: ProtocolConnectPaymentRecord, revision: number): PaymentRow {
-  return {
-    paymentKey: record.key,
-    appPublicKeyHex: record.appPublicKeyHex,
-    clientRequestId: record.clientRequestId,
-    origin: record.origin,
-    networkIdentityJson: JSON.stringify(record.networkIdentity),
-    status: record.status,
-    revision,
-    record: structuredClone(record),
-  };
+function cleanRecord<T extends object>(value: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value as Record<string, unknown>)) if (v !== undefined) out[key] = v;
+  return out as T;
 }
 
-function sameStoredNetwork(row: PaymentRow, identity: ProtocolConnectPaymentRecord["networkIdentity"]): boolean {
-  if (!row.networkIdentityJson) return false;
-  try { return sameNetworkIdentity(JSON.parse(row.networkIdentityJson), identity); } catch { return false; }
+/** 由发布头行 + URL/文件子行组装整份发布（子行已按 ord 排序，不跨来源拼接）。 */
+function publicationFromParts(
+  appPublicKeyHex: string,
+  header: Record<string, unknown>,
+  urlRows: readonly Record<string, unknown>[],
+  fileRows: readonly Record<string, unknown>[],
+): AppSourceEntry {
+  return cleanRecord({
+    appVersion: String(header.app_version),
+    appPublicKeyHex,
+    name: optText(header.name),
+    description: optText(header.description),
+    icon: optText(header.icon),
+    urls: urlRows.map(row => cleanRecord({
+      url: String(row.url),
+      origin: String(row.origin),
+      display: {
+        name: String(row.display_name),
+        description: String(row.display_description),
+        icon: String(row.display_icon),
+      },
+      verifiedAt: row.verified_at === null || row.verified_at === undefined ? undefined : Number(row.verified_at),
+    })),
+    files: fileRows.map(row => cleanRecord({
+      indexseedhashhex: String(row.indexseedhashhex),
+      display: {
+        name: String(row.display_name),
+        description: String(row.display_description),
+        icon: String(row.display_icon),
+      },
+      verifiedAt: row.verified_at === null || row.verified_at === undefined ? undefined : Number(row.verified_at),
+    })),
+  }) as AppSourceEntry;
+}
+
+function urlParams(url: AppSourceEntry["urls"][number]): SqliteValue[] {
+  return [url.url, url.origin, url.display.name, url.display.description, url.display.icon, url.verifiedAt ?? null];
+}
+
+function fileParams(file: AppSourceEntry["files"][number]): SqliteValue[] {
+  return [file.indexseedhashhex, file.display.name, file.display.description, file.display.icon, file.verifiedAt ?? null];
+}
+
+function networkKeyOf(identity: ProtocolConnectPaymentRecord["networkIdentity"]): string {
+  return `${identity.bsvNetwork}:${identity.publicKeyHex.toLowerCase()}`;
 }
 
 function assertReadKey(key: string): void {
@@ -121,14 +89,25 @@ function assertReadKey(key: string): void {
 }
 
 /**
- * Connect 自有数据库仓储（细则 §三 protocol 行）：应用、许可、事件、来源、费用池、
- * 交付、付款、目录、会话、命令、文件读取与域名服务各一行一事务，索引只覆盖
- * 实际查询路径。目录整份文档只在仓储装配层组装，写入按行差异替换并在同一
- * 事务内完成 forgetKey 级联。连接由装配统一调度，本仓储不关闭连接。
- * 应用打开方式是标量设置，仍走 Settings 服务（由调用方注入）；未注入时该组
- * 方法明确失败，不猜测缺省。
+ * Connect 自有数据库仓储（共享 SQLite 的 protocol 域）：应用、许可、事件、来源、
+ * 费用池、交付、付款、目录、会话、命令、文件读取与域名服务均为行级记录，
+ * 写入按行差异替换并在同一事务内完成（目录写含 forgetKey 级联，付款 claim
+ * 与 revision 条件写由守卫语句原子完成）。连接由装配统一调度签发受限客户端。
+ * 应用打开方式仍走 Settings 服务（由调用方注入）；未注入时该组方法明确失败。
  */
-export function openConnectApplicationRepository(connection: PluginDatabaseConnection, settings?: SettingsService): { repository: ConnectStorageRepository; appDirectory: AppDirectoryRepository } {
+export function openConnectApplicationRepository(client: SqliteDomainClient, settings?: SettingsService): { repository: ConnectStorageRepository; appDirectory: AppDirectoryRepository } {
+  const loadFeePoolDelivery = async (id: string): Promise<ProtocolFeePoolDeliveryRecord | null> => {
+    const rows = await client.query(DOMAIN, "protocol.getFeePoolDelivery", [id]);
+    return rows[0] ? parseRecord<ProtocolFeePoolDeliveryRecord>(rows[0].record_json) : null;
+  };
+  const loadConnectPayment = async (key: string): Promise<ProtocolConnectPaymentRecord | null> => {
+    const rows = await client.query(DOMAIN, "protocol.getPayment", [key]);
+    return rows[0] ? parseRecord<ProtocolConnectPaymentRecord>(rows[0].record_json) : null;
+  };
+  const loadConnectRead = async (key: string): Promise<ConnectMsFileReadRecord | undefined> => {
+    const rows = await client.query(DOMAIN, "protocol.getConnectRead", [key]);
+    return rows[0] ? parseRecord<ConnectMsFileReadRecord>(rows[0].record_json) : undefined;
+  };
   const repository: ConnectStorageRepository = {
     async getApplicationOpenMode() {
       if (!settings) throw new Error("Application open mode settings unavailable");
@@ -142,405 +121,481 @@ export function openConnectApplicationRepository(connection: PluginDatabaseConne
       if (!settings) throw new Error("Application open mode settings unavailable");
       await settings.clear(["connect.applicationOpenMode"]);
     },
-    listApplicationEvents: async () => {
-      const rows = await connection.run([PROTOCOL_EVENTS_STORE], "readonly", tx =>
-        idbRequest(tx.objectStore(PROTOCOL_EVENTS_STORE).getAll() as IDBRequest<EventRow[]>));
-      return rows
-        .map(row => structuredClone(row))
-        .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    async listApplicationEvents() {
+      const rows = await client.query(DOMAIN, "protocol.listEvents");
+      return rows.map((row) => parseRecord<ApplicationConnectionEvent>(row.record_json));
     },
     async putApplicationEvent(event) {
-      await connection.run([PROTOCOL_EVENTS_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_EVENTS_STORE).put(structuredClone(event)) as IDBRequest<IDBValidKey>);
-      });
+      await client.execute(DOMAIN, "protocol.insertEvent", [
+        event.id,
+        event.applicationKey,
+        event.at,
+        event.kind ?? null,
+        event.method ?? null,
+        JSON.stringify(event),
+      ]);
     },
-    listApplications: async () => {
-      const rows = await connection.run([PROTOCOL_APPLICATIONS_STORE], "readonly", tx =>
-        idbRequest(tx.objectStore(PROTOCOL_APPLICATIONS_STORE).getAll() as IDBRequest<ApplicationRow[]>));
-      return rows.map(row => structuredClone(row.record));
+    async listApplications() {
+      const rows = await client.query(DOMAIN, "protocol.listApplications");
+      return rows.map((row) => parseRecord<ConnectedApplication>(row.record_json));
     },
     async putApplication(application) {
-      await connection.run([PROTOCOL_APPLICATIONS_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_APPLICATIONS_STORE).put({ appPublicKeyHex: application.key, record: structuredClone(application) }) as IDBRequest<IDBValidKey>);
-      });
+      await client.execute(DOMAIN, "protocol.upsertApplication", [
+        application.key,
+        JSON.stringify(application),
+      ]);
     },
-    getApplicationPermissions: async key => connection.run([PROTOCOL_PERMISSION_METHODS_STORE], "readonly", async tx => {
-      const rows = await idbRequest(tx.objectStore(PROTOCOL_PERMISSION_METHODS_STORE).getAll(prefixRange([key])) as IDBRequest<PermissionRow[]>);
+    async getApplicationPermissions(key) {
+      const rows = await client.query(DOMAIN, "protocol.listPermissionsByApp", [key]);
       if (!rows.length) return null;
-      return { key, methods: rows.map(row => row.method), updatedAt: Math.max(...rows.map(row => row.updatedAt)) };
-    }),
-    async setApplicationPermission(key, method, enabled) {
-      await connection.run([PROTOCOL_PERMISSION_METHODS_STORE, PROTOCOL_EVENTS_STORE], "readwrite", async tx => {
-        const at = Date.now();
-        const permissions = tx.objectStore(PROTOCOL_PERMISSION_METHODS_STORE);
-        const writes: Promise<unknown>[] = [];
-        if (enabled) writes.push(idbRequest(permissions.put({ appPublicKeyHex: key, method, updatedAt: at }) as IDBRequest<IDBValidKey>));
-        else writes.push(idbRequest(permissions.delete([key, method]) as IDBRequest<undefined>));
-        writes.push(idbRequest(tx.objectStore(PROTOCOL_EVENTS_STORE).put({
-          id: crypto.randomUUID(), applicationKey: key, at,
-          kind: enabled ? "permission-granted" : "permission-revoked", method,
-        }) as IDBRequest<IDBValidKey>));
-        await Promise.all(writes);
-      });
+      return {
+        key,
+        methods: rows.map((row) => String(row.method)) as ProtocolMethod[],
+        updatedAt: Math.max(...rows.map((row) => Number(row.updated_at))),
+      };
     },
-    listCommands: async () => {
-      const rows = await connection.run([PROTOCOL_COMMANDS_STORE], "readonly", tx =>
-        idbRequest(tx.objectStore(PROTOCOL_COMMANDS_STORE).getAll() as IDBRequest<CommandRow[]>));
-      return rows
-        .map(row => row.record)
-        .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    async setApplicationPermission(key, method, enabled) {
+      const at = Date.now();
+      const event: ApplicationConnectionEvent = enabled
+        ? { id: crypto.randomUUID(), applicationKey: key, at, kind: "permission-granted", method }
+        : { id: crypto.randomUUID(), applicationKey: key, at, kind: "permission-revoked", method };
+      await client.transact(DOMAIN, [
+        enabled
+          ? { statementId: "protocol.upsertPermission", params: [key, method, at] }
+          : { statementId: "protocol.deletePermission", params: [key, method] },
+        {
+          statementId: "protocol.insertEvent",
+          params: [event.id, event.applicationKey, event.at, event.kind ?? null, event.method ?? null, JSON.stringify(event)],
+        },
+      ]);
+    },
+    async listCommands() {
+      const rows = await client.query(DOMAIN, "protocol.listCommands");
+      return rows.map((row) => parseRecord<ProtocolCommandRecord>(row.record_json));
     },
     async putCommand(record) {
-      await connection.run([PROTOCOL_COMMANDS_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_COMMANDS_STORE).put({
-          id: record.id, origin: record.origin, createdAt: record.createdAt, updatedAt: record.updatedAt,
-          record: structuredClone(record),
-        }) as IDBRequest<IDBValidKey>);
-      });
+      await client.execute(DOMAIN, "protocol.upsertCommand", [
+        record.id,
+        record.origin,
+        record.createdAt,
+        record.updatedAt,
+        JSON.stringify(record),
+      ]);
     },
-    getCommand: async id => connection.run([PROTOCOL_COMMANDS_STORE], "readonly", async tx => {
-      const row = await idbRequest(tx.objectStore(PROTOCOL_COMMANDS_STORE).get(id) as IDBRequest<CommandRow | undefined>);
-      return row ? structuredClone(row.record) : null;
-    }),
-    listCommandsByOrigin: async origin => connection.run([PROTOCOL_COMMANDS_STORE], "readonly", async tx => {
-      const index = tx.objectStore(PROTOCOL_COMMANDS_STORE).index(PROTOCOL_COMMANDS_BY_ORIGIN_UPDATED_INDEX);
-      const rows = await collectCursor<CommandRow>(index.openCursor(prefixRange([origin]), "prev") as IDBRequest<IDBCursorWithValue | null>);
-      return rows.map(row => structuredClone(row.record));
-    }),
-    getOrigin: async origin => connection.run([PROTOCOL_ORIGINS_STORE], "readonly", async tx => {
-      const row = await idbRequest(tx.objectStore(PROTOCOL_ORIGINS_STORE).get(origin) as IDBRequest<OriginRow | undefined>);
-      return row ? structuredClone(row.record) : null;
-    }),
+    async getCommand(id) {
+      const rows = await client.query(DOMAIN, "protocol.getCommand", [id]);
+      return rows[0] ? parseRecord<ProtocolCommandRecord>(rows[0].record_json) : null;
+    },
+    async listCommandsByOrigin(origin) {
+      const rows = await client.query(DOMAIN, "protocol.listCommandsByOrigin", [origin]);
+      return rows.map((row) => parseRecord<ProtocolCommandRecord>(row.record_json));
+    },
+    async getOrigin(origin) {
+      const rows = await client.query(DOMAIN, "protocol.getOrigin", [origin]);
+      return rows[0] ? parseRecord<ProtocolOriginSettingsRecord>(rows[0].record_json) : null;
+    },
     async putOrigin(record) {
-      await connection.run([PROTOCOL_ORIGINS_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_ORIGINS_STORE).put({ origin: record.origin, record: structuredClone(record) }) as IDBRequest<IDBValidKey>);
-      });
+      await client.execute(DOMAIN, "protocol.upsertOrigin", [record.origin, JSON.stringify(record)]);
     },
-    listOrigins: async () => {
-      const rows = await connection.run([PROTOCOL_ORIGINS_STORE], "readonly", tx =>
-        idbRequest(tx.objectStore(PROTOCOL_ORIGINS_STORE).getAll() as IDBRequest<OriginRow[]>));
-      return rows.map(row => structuredClone(row.record));
+    async listOrigins() {
+      const rows = await client.query(DOMAIN, "protocol.listOrigins");
+      return rows.map((row) => parseRecord<ProtocolOriginSettingsRecord>(row.record_json));
     },
-    getFeePool: async key => connection.run([PROTOCOL_FEE_POOLS_STORE], "readonly", async tx => {
-      const row = await idbRequest(tx.objectStore(PROTOCOL_FEE_POOLS_STORE).get(key) as IDBRequest<FeePoolRow | undefined>);
-      return row ? structuredClone(row.record) : null;
-    }),
+    async getFeePool(key) {
+      const rows = await client.query(DOMAIN, "protocol.getFeePool", [key]);
+      return rows[0] ? parseRecord<ProtocolFeePoolRecord>(rows[0].record_json) : null;
+    },
     async putFeePool(record) {
-      await connection.run([PROTOCOL_FEE_POOLS_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_FEE_POOLS_STORE).put({ poolKey: record.poolKey, origin: record.origin, record: structuredClone(record) }) as IDBRequest<IDBValidKey>);
-      });
+      await client.execute(DOMAIN, "protocol.upsertFeePool", [record.poolKey, record.origin, JSON.stringify(record)]);
     },
     async deleteFeePool(key) {
-      await connection.run([PROTOCOL_FEE_POOLS_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_FEE_POOLS_STORE).delete(key) as IDBRequest<undefined>);
-      });
+      await client.execute(DOMAIN, "protocol.deleteFeePool", [key]);
     },
-    listFeePoolsByOrigin: async origin => connection.run([PROTOCOL_FEE_POOLS_STORE], "readonly", async tx => {
-      const rows = await idbRequest(tx.objectStore(PROTOCOL_FEE_POOLS_STORE).index(PROTOCOL_FEE_POOLS_BY_ORIGIN_INDEX).getAll(prefixRange([origin])) as IDBRequest<FeePoolRow[]>);
-      return rows.map(row => structuredClone(row.record));
-    }),
+    async listFeePoolsByOrigin(origin) {
+      const rows = await client.query(DOMAIN, "protocol.listFeePoolsByOrigin", [origin]);
+      return rows.map((row) => parseRecord<ProtocolFeePoolRecord>(row.record_json));
+    },
     async putFeePoolDelivery(record) {
-      await connection.run([PROTOCOL_FEE_POOL_DELIVERIES_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_FEE_POOL_DELIVERIES_STORE).put({ id: record.id, origin: record.origin, record: structuredClone(record) }) as IDBRequest<IDBValidKey>);
-      });
+      await client.execute(DOMAIN, "protocol.upsertFeePoolDelivery", [record.id, record.origin, JSON.stringify(record)]);
     },
-    getFeePoolDelivery: async id => connection.run([PROTOCOL_FEE_POOL_DELIVERIES_STORE], "readonly", async tx => {
-      const row = await idbRequest(tx.objectStore(PROTOCOL_FEE_POOL_DELIVERIES_STORE).get(id) as IDBRequest<FeePoolDeliveryRow | undefined>);
-      return row ? structuredClone(row.record) : null;
-    }),
-    listFeePoolDeliveriesByOrigin: async origin => connection.run([PROTOCOL_FEE_POOL_DELIVERIES_STORE], "readonly", async tx => {
-      const rows = await idbRequest(tx.objectStore(PROTOCOL_FEE_POOL_DELIVERIES_STORE).index(PROTOCOL_FEE_POOL_DELIVERIES_BY_ORIGIN_INDEX).getAll(prefixRange([origin])) as IDBRequest<FeePoolDeliveryRow[]>);
-      return rows.map(row => structuredClone(row.record));
-    }),
+    getFeePoolDelivery: loadFeePoolDelivery,
+    async listFeePoolDeliveriesByOrigin(origin) {
+      const rows = await client.query(DOMAIN, "protocol.listFeePoolDeliveriesByOrigin", [origin]);
+      return rows.map((row) => parseRecord<ProtocolFeePoolDeliveryRecord>(row.record_json));
+    },
     async settleFeePoolDelivery(id, settledTxid, settledAt) {
-      await connection.run([PROTOCOL_FEE_POOL_DELIVERIES_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(PROTOCOL_FEE_POOL_DELIVERIES_STORE);
-        const row = await idbRequest(store.get(id) as IDBRequest<FeePoolDeliveryRow | undefined>);
-        if (!row) throw new Error(`Protocol fee pool delivery not found: ${id}`);
-        await idbRequest(store.put({ ...row, record: { ...row.record, settledTxid, settledAt } }) as IDBRequest<IDBValidKey>);
-      });
+      const existing = await loadFeePoolDelivery(id);
+      if (!existing) throw new Error(`Protocol fee pool delivery not found: ${id}`);
+      await client.execute(DOMAIN, "protocol.updateFeePoolDelivery", [
+        JSON.stringify({ ...existing, settledTxid, settledAt }),
+        id,
+      ]);
     },
-    getConnectPayment: async key => connection.run([PROTOCOL_PAYMENTS_STORE], "readonly", async tx => {
-      const row = await idbRequest(tx.objectStore(PROTOCOL_PAYMENTS_STORE).get(key) as IDBRequest<PaymentRow | undefined>);
-      return row ? structuredClone(row.record) : null;
-    }),
+    getConnectPayment: loadConnectPayment,
     async getConnectPaymentEntry(key) {
-      return connection.run([PROTOCOL_PAYMENTS_STORE], "readonly", async tx => {
-        const row = await idbRequest(tx.objectStore(PROTOCOL_PAYMENTS_STORE).get(key) as IDBRequest<PaymentRow | undefined>);
-        return row ? { record: structuredClone(row.record), revision: row.revision } : null;
-      });
+      const rows = await client.query(DOMAIN, "protocol.getPayment", [key]);
+      return rows[0]
+        ? { record: parseRecord<ProtocolConnectPaymentRecord>(rows[0].record_json), revision: Number(rows[0].revision) }
+        : null;
     },
     async claimConnectPayment(record, options = {}) {
-      return connection.run([PROTOCOL_PAYMENTS_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(PROTOCOL_PAYMENTS_STORE);
-        const existing = await idbRequest(store.get(record.key) as IDBRequest<PaymentRow | undefined>);
-        if (existing) return { created: false, record: structuredClone(existing.record) };
-        if (options.maxPending !== undefined) {
-          const pending = await idbRequest(store.index(PROTOCOL_PAYMENTS_BY_APP_STATUS_INDEX).getAll(prefixRange([record.appPublicKeyHex, "pending"])) as IDBRequest<PaymentRow[]>);
-          const count = pending.filter(row => sameStoredNetwork(row, record.networkIdentity)).length;
-          if (count >= options.maxPending) throw new Error("payment-pending-limit");
-        }
-        await idbRequest(store.add(paymentRow(record, 1)) as IDBRequest<IDBValidKey>);
-        return { created: true, record: structuredClone(record) };
-      });
+      const networkKey = networkKeyOf(record.networkIdentity);
+      const maxPending = options.maxPending ?? null;
+      const results = await client.transact(DOMAIN, [{
+        statementId: "protocol.insertPaymentClaim",
+        params: [
+          record.key,
+          record.appPublicKeyHex,
+          record.clientRequestId,
+          record.origin,
+          networkKey,
+          record.status,
+          JSON.stringify(record),
+          record.key,
+          maxPending,
+          record.appPublicKeyHex,
+          networkKey,
+          maxPending,
+        ],
+      }]);
+      if ((results[0]?.changes ?? 0) > 0) return { created: true, record };
+      const existing = await loadConnectPayment(record.key);
+      if (existing) return { created: false, record: existing };
+      throw new Error("payment-pending-limit");
     },
     async putConnectPayment(record) {
-      await connection.run([PROTOCOL_PAYMENTS_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(PROTOCOL_PAYMENTS_STORE);
-        const existing = await idbRequest(store.get(record.key) as IDBRequest<PaymentRow | undefined>);
-        await idbRequest(store.put(paymentRow(record, (existing?.revision ?? 0) + 1)) as IDBRequest<IDBValidKey>);
-      });
+      await client.execute(DOMAIN, "protocol.upsertPayment", [
+        record.key,
+        record.appPublicKeyHex,
+        record.clientRequestId,
+        record.origin,
+        networkKeyOf(record.networkIdentity),
+        record.status,
+        JSON.stringify(record),
+      ]);
     },
     async putConnectPaymentIfRevision(record, revision) {
-      await connection.run([PROTOCOL_PAYMENTS_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(PROTOCOL_PAYMENTS_STORE);
-        const existing = await idbRequest(store.get(record.key) as IDBRequest<PaymentRow | undefined>);
-        if (!existing || existing.revision !== revision) throw conflict();
-        await idbRequest(store.put(paymentRow(record, revision + 1)) as IDBRequest<IDBValidKey>);
-      });
+      try {
+        await client.transact(DOMAIN, [{
+          statementId: "protocol.updatePaymentIfRevision",
+          params: [record.status, JSON.stringify(record), record.key, revision],
+          expectChanges: 1,
+        }]);
+      } catch (error) {
+        if ((error as { code?: string })?.code === "storage_conflict") throw conflict();
+        throw error;
+      }
     },
-    listConnectPaymentsByOrigin: async origin => connection.run([PROTOCOL_PAYMENTS_STORE], "readonly", async tx => {
-      const rows = await idbRequest(tx.objectStore(PROTOCOL_PAYMENTS_STORE).index(PROTOCOL_PAYMENTS_BY_ORIGIN_INDEX).getAll(prefixRange([origin])) as IDBRequest<PaymentRow[]>);
-      return rows.map(row => structuredClone(row.record));
-    }),
+    async listConnectPaymentsByOrigin(origin) {
+      const rows = await client.query(DOMAIN, "protocol.listPaymentsByOrigin", [origin]);
+      return rows.map((row) => parseRecord<ProtocolConnectPaymentRecord>(row.record_json));
+    },
     async claimConnectRead(key, status) {
       assertReadKey(key);
-      return connection.run([PROTOCOL_MSFILEREADS_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(PROTOCOL_MSFILEREADS_STORE);
-        const existing = await idbRequest(store.get(key) as IDBRequest<MsfileReadRow | undefined>);
-        if (existing) return structuredClone(existing.record);
-        await idbRequest(store.add({
-          key, origin: "", clientRequestId: status.clientRequestId, seedHashHex: status.seedHashHex,
-          record: structuredClone(status),
-        }) as IDBRequest<IDBValidKey>);
-        return undefined;
-      });
+      const existingRows = await client.query(DOMAIN, "protocol.getConnectRead", [key]);
+      if (existingRows[0]) return parseRecord<ConnectMsFileReadRecord>(existingRows[0].record_json);
+      const inserted = await client.execute(DOMAIN, "protocol.insertConnectRead", [
+        key,
+        status.clientRequestId,
+        status.seedHashHex,
+        JSON.stringify(status),
+      ]);
+      if (inserted.changes === 0) return loadConnectRead(key);
+      return undefined;
     },
     async getConnectRead(key) {
       assertReadKey(key);
-      return connection.run([PROTOCOL_MSFILEREADS_STORE], "readonly", async tx => {
-        const row = await idbRequest(tx.objectStore(PROTOCOL_MSFILEREADS_STORE).get(key) as IDBRequest<MsfileReadRow | undefined>);
-        return row ? structuredClone(row.record) : undefined;
-      });
+      const rows = await client.query(DOMAIN, "protocol.getConnectRead", [key]);
+      return rows[0] ? parseRecord<ConnectMsFileReadRecord>(rows[0].record_json) : undefined;
     },
     async putConnectRead(key, status) {
       assertReadKey(key);
-      await connection.run([PROTOCOL_MSFILEREADS_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(PROTOCOL_MSFILEREADS_STORE);
-        const existing = await idbRequest(store.get(key) as IDBRequest<MsfileReadRow | undefined>);
-        if (!existing || existing.clientRequestId !== status.clientRequestId || existing.seedHashHex !== status.seedHashHex) {
-          throw new Error("Unknown file operation");
-        }
-        await idbRequest(store.put({ ...existing, record: structuredClone(status) }) as IDBRequest<IDBValidKey>);
+      const results = await client.transact(DOMAIN, [{
+        statementId: "protocol.updateConnectRead",
+        params: [JSON.stringify(status), key, status.clientRequestId, status.seedHashHex],
+        expectChanges: 1,
+      }]).catch((error: unknown) => {
+        if ((error as { code?: string })?.code === "storage_conflict") throw new Error("Unknown file operation");
+        throw error;
       });
+      void results;
     },
     async putConnectSession(record) {
       if (!record.appPublicKeyHex || !record.authorizationId) throw new Error("Verified App identity required");
-      await connection.run([PROTOCOL_SESSIONS_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_SESSIONS_STORE).put({
-          sessionId: record.sessionId,
-          origin: record.origin,
-          networkIdentityJson: JSON.stringify(record.networkIdentity),
-          ownerPublicKeyHex: record.ownerPublicKeyHex,
-          authorizationId: record.authorizationId,
-          revokedAt: record.revokedAt,
-          record: structuredClone(record),
-        }) as IDBRequest<IDBValidKey>);
-      });
+      await client.execute(DOMAIN, "protocol.upsertSession", [
+        record.sessionId,
+        record.origin,
+        JSON.stringify(record.networkIdentity),
+        record.ownerPublicKeyHex,
+        record.authorizationId,
+        record.revokedAt ?? null,
+        JSON.stringify(record),
+      ]);
     },
     async getConnectSession(identity, origin, authorizationId) {
-      const rows = await connection.run([PROTOCOL_SESSIONS_STORE], "readonly", tx =>
-        idbRequest(tx.objectStore(PROTOCOL_SESSIONS_STORE).index(PROTOCOL_SESSIONS_BY_ORIGIN_INDEX).getAll(prefixRange([origin])) as IDBRequest<SessionRow[]>));
+      const rows = await client.query(DOMAIN, "protocol.listSessionsByOrigin", [origin]);
       const matches = rows
-        .map(row => row.record)
+        .map((row) => parseRecord<ConnectSessionRecord>(row.record_json))
         .filter(record => record.networkIdentity && sameNetworkIdentity(record.networkIdentity, identity) && record.ownerPublicKeyHex.toLowerCase() === identity.publicKeyHex.toLowerCase() && record.origin === origin && (!authorizationId || record.authorizationId === authorizationId));
       return matches.length === 1 ? matches[0]! : null;
     },
     listConnectSessions: async () => {
-      const rows = await connection.run([PROTOCOL_SESSIONS_STORE], "readonly", tx =>
-        idbRequest(tx.objectStore(PROTOCOL_SESSIONS_STORE).getAll() as IDBRequest<SessionRow[]>));
-      return rows.map(row => structuredClone(row.record));
+      const rows = await client.query(DOMAIN, "protocol.listSessions");
+      return rows.map((row) => parseRecord<ConnectSessionRecord>(row.record_json));
     },
-    listConnectSessionsByOrigin: async origin => connection.run([PROTOCOL_SESSIONS_STORE], "readonly", async tx => {
-      const rows = await idbRequest(tx.objectStore(PROTOCOL_SESSIONS_STORE).index(PROTOCOL_SESSIONS_BY_ORIGIN_INDEX).getAll(prefixRange([origin])) as IDBRequest<SessionRow[]>);
-      return rows.map(row => structuredClone(row.record));
-    }),
+    listConnectSessionsByOrigin: async (origin: string) => {
+      const rows = await client.query(DOMAIN, "protocol.listSessionsByOrigin", [origin]);
+      return rows.map((row) => parseRecord<ConnectSessionRecord>(row.record_json));
+    },
   };
-
-  const directoryStores = [
-    PROTOCOL_DIRECTORY_META_STORE,
-    PROTOCOL_DIRECTORY_APPS_STORE,
-    PROTOCOL_DIRECTORY_SOURCES_STORE,
-    PROTOCOL_DIRECTORY_DELETED_STORE,
-    PROTOCOL_DIRECTORY_FAVORITES_STORE,
-  ] as const;
 
   const appDirectory: AppDirectoryRepository = {
     async read() {
-      const { meta, appRows, sourceRows, deletedRows, favoriteRows } = await connection.run(directoryStores, "readonly", async tx => {
-        const [meta, appRows, sourceRows, deletedRows, favoriteRows] = await Promise.all([
-          idbRequest(tx.objectStore(PROTOCOL_DIRECTORY_META_STORE).get(PROTOCOL_DIRECTORY_META_KEY) as IDBRequest<DirectoryMetaRow | undefined>),
-          idbRequest(tx.objectStore(PROTOCOL_DIRECTORY_APPS_STORE).getAll() as IDBRequest<DirectoryAppRow[]>),
-          idbRequest(tx.objectStore(PROTOCOL_DIRECTORY_SOURCES_STORE).getAll() as IDBRequest<DirectorySourceRow[]>),
-          idbRequest(tx.objectStore(PROTOCOL_DIRECTORY_DELETED_STORE).getAll() as IDBRequest<DirectoryKeyRow[]>),
-          idbRequest(tx.objectStore(PROTOCOL_DIRECTORY_FAVORITES_STORE).getAll() as IDBRequest<DirectoryKeyRow[]>),
-        ]);
-        return { meta, appRows, sourceRows, deletedRows, favoriteRows };
-      });
+      const [metaResult, appsResult, appUrlsResult, appFilesResult, sourcesResult, pubUrlsResult, pubFilesResult, deletedResult, favoritesResult] = await client.transact(DOMAIN, [
+        { statementId: "protocol.readDirectoryMeta" },
+        { statementId: "protocol.listDirectoryApps" },
+        { statementId: "protocol.listDirectoryAppUrls" },
+        { statementId: "protocol.listDirectoryAppFiles" },
+        { statementId: "protocol.listDirectorySources" },
+        { statementId: "protocol.listPublicationUrls" },
+        { statementId: "protocol.listPublicationFiles" },
+        { statementId: "protocol.listDirectoryDeleted" },
+        { statementId: "protocol.listDirectoryFavorites" },
+      ]);
+      const meta = metaResult?.rows[0];
       if (!meta) return null;
-      if (!Number.isSafeInteger(meta.revision) || meta.revision < 1) throw new Error("Invalid directory revision");
-      const favorites = favoriteRows.map(row => row.appPublicKeyHex);
+      const revision = Number(meta.revision);
+      if (!Number.isSafeInteger(revision) || revision < 1) throw new Error("Invalid directory revision");
+      const favorites = (favoritesResult?.rows ?? []).map((row) => String(row.app_public_key_hex));
       const favoriteSet = new Set(favorites);
+      const groupBy = (rows: readonly Record<string, unknown>[] | undefined, keyOf: (row: Record<string, unknown>) => string) => {
+        const grouped = new Map<string, Record<string, unknown>[]>();
+        for (const row of rows ?? []) {
+          const key = keyOf(row);
+          (grouped.get(key) ?? grouped.set(key, []).get(key)!).push(row);
+        }
+        return grouped;
+      };
+      const appUrls = groupBy(appUrlsResult?.rows, (row) => String(row.app_public_key_hex));
+      const appFiles = groupBy(appFilesResult?.rows, (row) => String(row.app_public_key_hex));
+      const pubUrls = groupBy(pubUrlsResult?.rows, (row) => `${String(row.app_public_key_hex)}\u0000${String(row.source_id)}`);
+      const pubFiles = groupBy(pubFilesResult?.rows, (row) => `${String(row.app_public_key_hex)}\u0000${String(row.source_id)}`);
       const apps: AppDirectoryDocument["apps"] = {};
-      for (const row of appRows) {
-        apps[row.appPublicKeyHex] = { ...structuredClone(row.entry), favorite: favoriteSet.has(row.appPublicKeyHex) };
+      for (const row of appsResult?.rows ?? []) {
+        const key = String(row.app_public_key_hex);
+        const publication = publicationFromParts(key, row, appUrls.get(key) ?? [], appFiles.get(key) ?? []);
+        const selectedUrl = optText(row.selected_url);
+        const selectedFile = optText(row.selected_indexseedhashhex);
+        apps[key] = {
+          ...publication,
+          favorite: favoriteSet.has(key),
+          ...((selectedUrl !== undefined || selectedFile !== undefined)
+            ? { selected: cleanRecord({ url: selectedUrl, indexseedhashhex: selectedFile }) }
+            : {}),
+          ...(optText(row.source_id) !== undefined ? { sourceId: optText(row.source_id) } : {}),
+        } as AppDirectoryDocument["apps"][string];
       }
       const sources: AppDirectoryDocument["sources"] = {};
-      for (const row of sourceRows) {
-        (sources[row.appPublicKeyHex] ??= {})[row.sourceId] = {
-          sourceId: row.sourceId,
-          publication: structuredClone(row.publication),
-          sequence: row.sequence,
+      for (const row of sourcesResult?.rows ?? []) {
+        const appKey = String(row.app_public_key_hex);
+        const sourceId = String(row.source_id);
+        (sources[appKey] ??= {})[sourceId] = {
+          sourceId,
+          publication: publicationFromParts(appKey, row, pubUrls.get(`${appKey}\u0000${sourceId}`) ?? [], pubFiles.get(`${appKey}\u0000${sourceId}`) ?? []),
+          sequence: Number(row.sequence),
         };
       }
       return {
-        revision: meta.revision,
+        revision,
         document: {
           version: 1,
           apps,
           sources,
           favorites,
-          deletedKeys: deletedRows.map(row => row.appPublicKeyHex),
-          sequence: meta.sequence ?? 0,
+          deletedKeys: (deletedResult?.rows ?? []).map((row) => String(row.app_public_key_hex)),
+          sequence: Number(meta.sequence ?? 0),
         },
       };
     },
     async write(doc, { ifRevision, forgetKey }) {
-      return connection.run(
-        [...directoryStores, PROTOCOL_APPLICATIONS_STORE, PROTOCOL_PERMISSION_METHODS_STORE],
-        "readwrite",
-        async tx => {
-          const metaStore = tx.objectStore(PROTOCOL_DIRECTORY_META_STORE);
-          const appsStore = tx.objectStore(PROTOCOL_DIRECTORY_APPS_STORE);
-          const sourcesStore = tx.objectStore(PROTOCOL_DIRECTORY_SOURCES_STORE);
-          const deletedStore = tx.objectStore(PROTOCOL_DIRECTORY_DELETED_STORE);
-          const favoritesStore = tx.objectStore(PROTOCOL_DIRECTORY_FAVORITES_STORE);
-          const [meta, appRows, sourceRows, deletedRows, favoriteRows] = await Promise.all([
-            idbRequest(metaStore.get(PROTOCOL_DIRECTORY_META_KEY) as IDBRequest<DirectoryMetaRow | undefined>),
-            idbRequest(appsStore.getAll() as IDBRequest<DirectoryAppRow[]>),
-            idbRequest(sourcesStore.getAll() as IDBRequest<DirectorySourceRow[]>),
-            idbRequest(deletedStore.getAll() as IDBRequest<DirectoryKeyRow[]>),
-            idbRequest(favoritesStore.getAll() as IDBRequest<DirectoryKeyRow[]>),
-          ]);
-          if ((meta?.revision ?? undefined) !== ifRevision) throw conflict();
-          if (forgetKey && (!doc.deletedKeys.includes(forgetKey) || doc.apps[forgetKey])) throw new Error("Invalid application deletion");
-          const revision = (meta?.revision ?? 0) + 1;
-          const writes: Promise<unknown>[] = [];
+      const [metaResult, appsResult, appUrlsResult, appFilesResult, sourcesResult, pubUrlsResult, pubFilesResult, deletedResult, favoritesResult] = await client.transact(DOMAIN, [
+        { statementId: "protocol.readDirectoryMeta" },
+        { statementId: "protocol.listDirectoryApps" },
+        { statementId: "protocol.listDirectoryAppUrls" },
+        { statementId: "protocol.listDirectoryAppFiles" },
+        { statementId: "protocol.listDirectorySources" },
+        { statementId: "protocol.listPublicationUrls" },
+        { statementId: "protocol.listPublicationFiles" },
+        { statementId: "protocol.listDirectoryDeleted" },
+        { statementId: "protocol.listDirectoryFavorites" },
+      ]);
+      const meta = metaResult?.rows[0];
+      const currentRevision = meta ? Number(meta.revision) : undefined;
+      if (currentRevision !== ifRevision) throw conflict();
+      if (forgetKey && (!doc.deletedKeys.includes(forgetKey) || doc.apps[forgetKey])) throw new Error("Invalid application deletion");
+      const revision = (currentRevision ?? 0) + 1;
 
-          const favoriteSet = new Set(doc.favorites);
-          const currentApps = new Map(appRows.map(row => [row.appPublicKeyHex, row] as const));
-          for (const [key, app] of Object.entries(doc.apps)) {
-            const entry = { ...structuredClone(app), favorite: favoriteSet.has(key) };
-            const existing = currentApps.get(key);
-            if (!existing || stable(existing.entry) !== stable(entry)) {
-              writes.push(idbRequest(appsStore.put({ appPublicKeyHex: key, entry }) as IDBRequest<IDBValidKey>));
-            }
-          }
-          for (const row of appRows) {
-            if (!(row.appPublicKeyHex in doc.apps)) writes.push(idbRequest(appsStore.delete(row.appPublicKeyHex) as IDBRequest<undefined>));
-          }
+      const steps: SqliteStep[] = [{
+        statementId: "protocol.casDirectoryMeta",
+        params: [revision, doc.sequence, ifRevision ?? 0],
+        expectChanges: 1,
+      }];
 
-          const sourceKey = (app: string, sourceId: string) => `${app}\u0000${sourceId}`;
-          const currentSources = new Map(sourceRows.map(row => [sourceKey(row.appPublicKeyHex, row.sourceId), row] as const));
-          const nextSourceKeys = new Set<string>();
-          for (const [appKey, perSource] of Object.entries(doc.sources)) {
-            for (const [sourceId, accepted] of Object.entries(perSource ?? {})) {
-              const key = sourceKey(appKey, sourceId);
-              nextSourceKeys.add(key);
-              const existing = currentSources.get(key);
-              const value = { publication: accepted.publication, sequence: accepted.sequence };
-              if (!existing || stable({ publication: existing.publication, sequence: existing.sequence }) !== stable(value)) {
-                writes.push(idbRequest(sourcesStore.put({
-                  appPublicKeyHex: appKey, sourceId, publication: structuredClone(accepted.publication), sequence: accepted.sequence,
-                }) as IDBRequest<IDBValidKey>));
-              }
-            }
-          }
-          for (const row of sourceRows) {
-            if (!nextSourceKeys.has(sourceKey(row.appPublicKeyHex, row.sourceId))) {
-              writes.push(idbRequest(sourcesStore.delete([row.appPublicKeyHex, row.sourceId]) as IDBRequest<undefined>));
-            }
-          }
+      const groupBy = (rows: readonly Record<string, unknown>[] | undefined, keyOf: (row: Record<string, unknown>) => string) => {
+        const grouped = new Map<string, Record<string, unknown>[]>();
+        for (const row of rows ?? []) {
+          const key = keyOf(row);
+          (grouped.get(key) ?? grouped.set(key, []).get(key)!).push(row);
+        }
+        return grouped;
+      };
+      const appUrls = groupBy(appUrlsResult?.rows, (row) => String(row.app_public_key_hex));
+      const appFiles = groupBy(appFilesResult?.rows, (row) => String(row.app_public_key_hex));
+      const pubUrls = groupBy(pubUrlsResult?.rows, (row) => `${String(row.app_public_key_hex)}\u0000${String(row.source_id)}`);
+      const pubFiles = groupBy(pubFilesResult?.rows, (row) => `${String(row.app_public_key_hex)}\u0000${String(row.source_id)}`);
 
-          const currentDeleted = new Set(deletedRows.map(row => row.appPublicKeyHex));
-          for (const key of doc.deletedKeys) {
-            if (!currentDeleted.has(key)) writes.push(idbRequest(deletedStore.put({ appPublicKeyHex: key }) as IDBRequest<IDBValidKey>));
-          }
-          for (const key of currentDeleted) {
-            if (!doc.deletedKeys.includes(key)) writes.push(idbRequest(deletedStore.delete(key) as IDBRequest<undefined>));
-          }
+      const favoriteSet = new Set(doc.favorites);
+      const currentApps = new Map<string, AppDirectoryDocument["apps"][string]>();
+      for (const row of appsResult?.rows ?? []) {
+        const key = String(row.app_public_key_hex);
+        const publication = publicationFromParts(key, row, appUrls.get(key) ?? [], appFiles.get(key) ?? []);
+        const selectedUrl = optText(row.selected_url);
+        const selectedFile = optText(row.selected_indexseedhashhex);
+        currentApps.set(key, {
+          ...publication,
+          favorite: favoriteSet.has(key),
+          ...((selectedUrl !== undefined || selectedFile !== undefined)
+            ? { selected: cleanRecord({ url: selectedUrl, indexseedhashhex: selectedFile }) }
+            : {}),
+          ...(optText(row.source_id) !== undefined ? { sourceId: optText(row.source_id) } : {}),
+        } as AppDirectoryDocument["apps"][string]);
+      }
+      for (const [key, app] of Object.entries(doc.apps)) {
+        const entry = { ...app, favorite: favoriteSet.has(key) };
+        const existing = currentApps.get(key);
+        if (!existing || stable(existing) !== stable(entry)) {
+          steps.push({
+            statementId: "protocol.upsertDirectoryApp",
+            params: [
+              key, entry.appVersion, entry.name ?? null, entry.description ?? null, entry.icon ?? null,
+              entry.sourceId ?? null, entry.selected?.url ?? null, entry.selected?.indexseedhashhex ?? null,
+            ],
+          });
+          steps.push({ statementId: "protocol.deleteDirectoryAppUrls", params: [key] });
+          (entry.urls ?? []).forEach((url, ord) => {
+            steps.push({ statementId: "protocol.insertDirectoryAppUrl", params: [key, ord, ...urlParams(url)] });
+          });
+          steps.push({ statementId: "protocol.deleteDirectoryAppFiles", params: [key] });
+          (entry.files ?? []).forEach((file, ord) => {
+            steps.push({ statementId: "protocol.insertDirectoryAppFile", params: [key, ord, ...fileParams(file)] });
+          });
+        }
+      }
+      for (const key of currentApps.keys()) {
+        if (!(key in doc.apps)) steps.push({ statementId: "protocol.deleteDirectoryApp", params: [key] });
+      }
 
-          const currentFavorites = new Set(favoriteRows.map(row => row.appPublicKeyHex));
-          for (const key of favoriteSet) {
-            if (!currentFavorites.has(key)) writes.push(idbRequest(favoritesStore.put({ appPublicKeyHex: key }) as IDBRequest<IDBValidKey>));
+      const sourceKey = (app: string, sourceId: string) => `${app}\u0000${sourceId}`;
+      const currentSources = new Map<string, { publication: AppSourceEntry; sequence: number }>();
+      for (const row of sourcesResult?.rows ?? []) {
+        const appKey = String(row.app_public_key_hex);
+        const sourceId = String(row.source_id);
+        currentSources.set(sourceKey(appKey, sourceId), {
+          publication: publicationFromParts(appKey, row, pubUrls.get(sourceKey(appKey, sourceId)) ?? [], pubFiles.get(sourceKey(appKey, sourceId)) ?? []),
+          sequence: Number(row.sequence),
+        });
+      }
+      const nextSourceKeys = new Set<string>();
+      for (const [appKey, perSource] of Object.entries(doc.sources)) {
+        for (const [sourceId, accepted] of Object.entries(perSource ?? {})) {
+          const key = sourceKey(appKey, sourceId);
+          nextSourceKeys.add(key);
+          const existing = currentSources.get(key);
+          const value = { publication: accepted.publication, sequence: accepted.sequence };
+          if (!existing || stable(existing) !== stable(value)) {
+            const publication = accepted.publication;
+            steps.push({
+              statementId: "protocol.upsertDirectorySource",
+              params: [appKey, sourceId, publication.appVersion, publication.name ?? null, publication.description ?? null, publication.icon ?? null, accepted.sequence],
+            });
+            steps.push({ statementId: "protocol.deletePublicationUrls", params: [appKey, sourceId] });
+            (publication.urls ?? []).forEach((url, ord) => {
+              steps.push({ statementId: "protocol.insertPublicationUrl", params: [appKey, sourceId, ord, ...urlParams(url)] });
+            });
+            steps.push({ statementId: "protocol.deletePublicationFiles", params: [appKey, sourceId] });
+            (publication.files ?? []).forEach((file, ord) => {
+              steps.push({ statementId: "protocol.insertPublicationFile", params: [appKey, sourceId, ord, ...fileParams(file)] });
+            });
           }
-          for (const key of currentFavorites) {
-            if (!favoriteSet.has(key)) writes.push(idbRequest(favoritesStore.delete(key) as IDBRequest<undefined>));
-          }
+        }
+      }
+      for (const key of currentSources.keys()) {
+        if (!nextSourceKeys.has(key)) {
+          const sep = key.indexOf("\u0000");
+          steps.push({ statementId: "protocol.deleteDirectorySource", params: [key.slice(0, sep), key.slice(sep + 1)] });
+        }
+      }
 
-          writes.push(idbRequest(metaStore.put({ key: PROTOCOL_DIRECTORY_META_KEY, revision, sequence: doc.sequence }) as IDBRequest<IDBValidKey>));
+      const currentDeleted = new Set((deletedResult?.rows ?? []).map((row) => String(row.app_public_key_hex)));
+      for (const key of doc.deletedKeys) {
+        if (!currentDeleted.has(key)) steps.push({ statementId: "protocol.insertDirectoryDeleted", params: [key] });
+      }
+      for (const key of currentDeleted) {
+        if (!doc.deletedKeys.includes(key)) steps.push({ statementId: "protocol.deleteDirectoryDeleted", params: [key] });
+      }
 
-          if (forgetKey) {
-            writes.push(idbRequest(tx.objectStore(PROTOCOL_APPLICATIONS_STORE).delete(forgetKey) as IDBRequest<undefined>));
-            const permissionKeys = await idbRequest(tx.objectStore(PROTOCOL_PERMISSION_METHODS_STORE).getAllKeys(prefixRange([forgetKey])) as unknown as IDBRequest<IDBValidKey[]>);
-            const permissions = tx.objectStore(PROTOCOL_PERMISSION_METHODS_STORE);
-            for (const key of permissionKeys) writes.push(idbRequest(permissions.delete(key) as IDBRequest<undefined>));
-          }
+      const currentFavorites = new Set((favoritesResult?.rows ?? []).map((row) => String(row.app_public_key_hex)));
+      for (const key of favoriteSet) {
+        if (!currentFavorites.has(key)) steps.push({ statementId: "protocol.insertDirectoryFavorite", params: [key] });
+      }
+      for (const key of currentFavorites) {
+        if (!favoriteSet.has(key)) steps.push({ statementId: "protocol.deleteDirectoryFavorite", params: [key] });
+      }
 
-          await Promise.all(writes);
-          return revision;
-        },
-      );
+      if (forgetKey) {
+        steps.push({ statementId: "protocol.deleteApplication", params: [forgetKey] });
+        steps.push({ statementId: "protocol.deletePermissionsByApp", params: [forgetKey] });
+      }
+
+      await client.transact(DOMAIN, steps).catch((error: unknown) => {
+        if ((error as { code?: string })?.code === "storage_conflict") throw conflict();
+        throw error;
+      });
+      return revision;
     },
   };
 
   return { repository, appDirectory };
 }
 
-export function openConnectStorageRepository(connection: PluginDatabaseConnection, settings?: SettingsService): ConnectStorageRepository {
-  return openConnectApplicationRepository(connection, settings).repository;
+export function openConnectStorageRepository(client: SqliteDomainClient, settings?: SettingsService): ConnectStorageRepository {
+  return openConnectApplicationRepository(client, settings).repository;
 }
 
 /**
- * 第三方域名服务目录（细则 §三 protocol 行 + §47）：自定义服务按成员分行存于本插件
- * 数据库；内置 BSV8 服务不落盘，仍由查询路径按当前网络合成，校验时由
- * validateDomainDirectory 预置内置后缀与 ID，删除内置服务是无操作。
+ * 第三方域名服务目录：自定义服务按成员分行存于本插件数据库；内置 BSV8 服务
+ * 不落盘，仍由查询路径按当前网络合成，校验时由 validateDomainDirectory
+ * 预置内置后缀与 ID，删除内置服务是无操作。
  */
-export function openDomainDirectory(connection: PluginDatabaseConnection): DomainDirectory {
+export function openDomainDirectory(client: SqliteDomainClient): DomainDirectory {
   async function listRows(): Promise<DomainService[]> {
-    const rows = await connection.run([PROTOCOL_DOMAIN_SERVICES_STORE], "readonly", tx =>
-      idbRequest(tx.objectStore(PROTOCOL_DOMAIN_SERVICES_STORE).getAll() as IDBRequest<DomainService[]>));
-    return rows.map(row => structuredClone(row));
+    const rows = await client.query(DOMAIN, "protocol.listDomainServices");
+    return rows.map((row) => parseRecord<DomainService>(row.record_json));
   }
   return {
     list: () => listRows(),
     async save(service, editing) {
-      await connection.run([PROTOCOL_DOMAIN_SERVICES_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(PROTOCOL_DOMAIN_SERVICES_STORE);
-        const rows = await idbRequest(store.getAll() as IDBRequest<DomainService[]>);
-        if (rows.some(item => item.id === service.id) !== editing) {
-          throw new DomainSettingsError("域名服务设置已变更，请刷新后重试");
-        }
-        const next = rows.filter(item => item.id !== service.id);
-        next.push(structuredClone(service));
-        validateDomainDirectory(next);
-        await idbRequest(store.put(structuredClone(service)) as IDBRequest<IDBValidKey>);
-      });
+      const rows = await listRows();
+      if (rows.some(item => item.id === service.id) !== editing) {
+        throw new DomainSettingsError("域名服务设置已变更，请刷新后重试");
+      }
+      const next = rows.filter(item => item.id !== service.id);
+      next.push(service);
+      validateDomainDirectory(next);
+      await client.execute(DOMAIN, "protocol.upsertDomainService", [service.id, JSON.stringify(service)]);
     },
     async remove(id) {
-      await connection.run([PROTOCOL_DOMAIN_SERVICES_STORE], "readwrite", async tx => {
-        await idbRequest(tx.objectStore(PROTOCOL_DOMAIN_SERVICES_STORE).delete(id) as IDBRequest<undefined>);
-      });
+      await client.execute(DOMAIN, "protocol.deleteDomainService", [id]);
     },
   };
 }

@@ -1,5 +1,6 @@
 // 共享系统仓文件服务：Window 单元使用 Runtime 预绑定的系统仓句柄，
-// 对已存文件执行平铺分页列表/搜索、上传、读取、改名、注释与删除（均按哈希）。
+// 对已存文件执行平铺分页列表/搜索、上传、读取、位置查看与注释（均按哈希）。
+// 正式文件的改名/删除由用户在操作系统完成，钱包只经扫描对账。
 //
 // 服务不接触 Provider、凭据或浏览器持久化；所有 I/O 由仓句柄在短事务内完成。
 
@@ -141,16 +142,10 @@ export function createMsFileBucketService(deps: MsFileBucketServiceDeps): MsFile
       seedHashHex,
       ...(verifyOptions.signal === undefined ? {} : { signal: verifyOptions.signal }),
     }).catch((cause) => mapError(cause)),
-    remove: async (seedHashHex, removeOptions: { signal?: AbortSignal } = {}) => {
-      if (removeOptions.signal?.aborted) throw new MsFileSeedStoreError("cancelled", "删除已取消");
+    listLocations: async (seedHashHex, listOptions: { signal?: AbortSignal } = {}) => {
+      if (listOptions.signal?.aborted) throw new MsFileSeedStoreError("cancelled", "操作已取消");
       try {
-        await volume.removeFile(seedHashHex);
-      } catch (cause) { return mapError(cause); }
-    },
-    rename: async (seedHashHex, fileName, renameOptions = {}) => {
-      if (renameOptions.signal?.aborted) throw new MsFileSeedStoreError("cancelled", "操作已取消");
-      try {
-        return await volume.renameFile(seedHashHex, fileName);
+        return await volume.listLocations(seedHashHex);
       } catch (cause) { return mapError(cause); }
     },
     // 备注保存只写仓；采集重新上报由仓变更通知统一驱动（见 syncVolumeCollector）。

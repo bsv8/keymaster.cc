@@ -1,13 +1,13 @@
 // Worker 侧采集宿主：按 owner 持有采集服务实例，随会话世代自停。
 // 控制面在锁定时被顶层门禁拦截；定时器每次触发前复核存活，失效即自停。
 
-import type { ActiveKeyCrypto, PluginDatabaseConnection } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, SqliteDomainClient } from "@keymaster/contracts";
 import { CollectorService } from "./collectorService.js";
 
 export interface CollectorHostDeps {
   volume: import("@keymaster/contracts").MsFileVolume;
-  /** msfile 插件库连接（采集状态与端点同库）。 */
-  database: PluginDatabaseConnection | (() => Promise<PluginDatabaseConnection> | PluginDatabaseConnection);
+  /** 共享 SQLite 受限客户端（采集状态与端点同域）。 */
+  database: SqliteDomainClient;
   /** owner 的 Vault 签名能力。 */
   crypto: () => Promise<ActiveKeyCrypto>;
   /** 会话存活判定（epoch 一致且已解锁）。 */

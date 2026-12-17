@@ -3,3 +3,4 @@ export * from "./wallet.js";
 export * from "./runtime.js";
 export * from "./keys.js";
 export * from "./pluginDatabase.js";
+export * from "./sqliteDomain.js";

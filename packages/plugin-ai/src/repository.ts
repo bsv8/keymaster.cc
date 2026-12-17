@@ -1,9 +1,8 @@
-import type { BsvNetwork, PluginDatabaseConnection, VaultLocalSecretService, VaultSealedSecret } from "@keymaster/contracts";
+import type { BsvNetwork, SqliteDomainClient, SqliteRow, SqliteStep, VaultLocalSecretService, VaultSealedSecret } from "@keymaster/contracts";
 import { getAiDefaults } from "@keymaster/contracts";
-import { assertCursorQuery, decodePluginCursor, encodePluginCursor, idbRequest } from "@keymaster/runtime/storage";
+import { assertCursorQuery, decodePluginCursor, encodePluginCursor } from "@keymaster/runtime/storage";
 import type { Artifact, Conversation, Message, Selection, Settings } from "./types.js";
 import { recoverConversation, recoverSettings } from "./recovery.js";
-import { AI_ARTIFACTS_STORE, AI_CONVERSATIONS_INDEX, AI_CONVERSATIONS_STORE, AI_MESSAGES_STORE, AI_SETTINGS_STORE } from "./database.js";
 
 export function defaultSettings(network: BsvNetwork): Settings {
   const defaults = getAiDefaults(network);
@@ -24,6 +23,7 @@ export interface ConversationSummary {
 const SETTINGS_KEYS = ["configured", "enabled", "providers", "defaults", "systemPrompt", "disabledTools"] as const;
 type AiSettingsKey = (typeof SETTINGS_KEYS)[number];
 const CONVERSATIONS_QUERY = "ai-conversations-v1";
+const DOMAIN = "ai";
 
 interface SettingsRow { key: string; sealed: VaultSealedSecret; revision: number }
 interface ConversationRow { sessionId: string; createdAtMs: number; updatedAtMs: number; messageCount: number; revision: number; sealedSummary: VaultSealedSecret }
@@ -55,49 +55,31 @@ function makeSnapshot(revision: number, conversation: Conversation): Conversatio
   };
 }
 
-/** 在事务内逐项收集游标行；visit 只做同步收集，不等待事务外操作。 */
-async function collectCursor<T>(source: IDBObjectStore | IDBIndex, range: IDBKeyRange | null, direction: IDBCursorDirection, max: number): Promise<T[]> {
-  const values: T[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const request = source.openCursor(range, direction);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB cursor failed"));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) { resolve(); return; }
-      values.push(cursor.value as T);
-      if (values.length >= max) resolve();
-      else cursor.continue();
-    };
-  });
-  return values;
+function settingsRowFromSql(row: SqliteRow): SettingsRow {
+  return { key: String(row.key), sealed: JSON.parse(String(row.sealed_json)) as VaultSealedSecret, revision: Number(row.revision) };
 }
 
-/** 按 [sessionId, artifactId] 前缀收集附件行（artifactId 为字符串，不能用数值无穷界）。 */
-async function collectArtifacts(store: IDBObjectStore, sessionId: string): Promise<ArtifactRow[]> {
-  const rows: ArtifactRow[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const request = store.openCursor(IDBKeyRange.lowerBound([sessionId, ""]));
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB cursor failed"));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor || (cursor.key as unknown[])[0] !== sessionId) { resolve(); return; }
-      rows.push(cursor.value as ArtifactRow);
-      cursor.continue();
-    };
-  });
-  return rows;
+function conversationRowFromSql(row: SqliteRow): ConversationRow {
+  return {
+    sessionId: String(row.session_id),
+    createdAtMs: Number(row.created_at_ms),
+    updatedAtMs: Number(row.updated_at_ms),
+    messageCount: Number(row.message_count),
+    revision: Number(row.revision),
+    sealedSummary: JSON.parse(String(row.sealed_summary_json)) as VaultSealedSecret,
+  };
 }
 
 /**
  * AI 仓储：设置逐字段分行密封，会话摘要/消息/附件分表密封。
  * 连接由钱包装配统一调度（共享、生命周期所有），本仓储 dispose 只清内存
- * 状态并丢弃引用，不关闭连接。
+ * 状态并丢弃引用，不关闭连接。密封/解封仍经 Vault 按用途作用域完成。
  */
-export function createAiRepository(connection: PluginDatabaseConnection, secrets: VaultLocalSecretService, assertActive: () => void, network: () => BsvNetwork) {
-  let activeConnection: PluginDatabaseConnection | null = connection;
-  const db = (): PluginDatabaseConnection => {
-    if (!activeConnection) throw new Error("AI repository disposed");
-    return activeConnection;
+export function createAiRepository(client: SqliteDomainClient, secrets: VaultLocalSecretService, assertActive: () => void, network: () => BsvNetwork) {
+  let activeClient: SqliteDomainClient | null = client;
+  const db = (): SqliteDomainClient => {
+    if (!activeClient) throw new Error("AI repository disposed");
+    return activeClient;
   };
   let writes = Promise.resolve();
   const pendingPlaintext = new Set<Uint8Array>();
@@ -139,13 +121,11 @@ export function createAiRepository(connection: PluginDatabaseConnection, secrets
 
   async function readSummaryRows(payload: ConversationsCursorPayload | undefined, fetchCount: number): Promise<ConversationRow[]> {
     assertActive();
-    const rows = await db().run([AI_CONVERSATIONS_STORE], "readonly", async tx => {
-      const index = tx.objectStore(AI_CONVERSATIONS_STORE).index(AI_CONVERSATIONS_INDEX);
-      const range = payload ? IDBKeyRange.upperBound([payload.createdAtMs, payload.sessionId], true) : null;
-      return collectCursor<ConversationRow>(index, range, "prev", fetchCount);
-    });
+    const rows = payload
+      ? await db().query(DOMAIN, "ai.listConversationsAfter", [payload.createdAtMs, payload.sessionId, fetchCount])
+      : await db().query(DOMAIN, "ai.listConversationsFirst", [fetchCount]);
     assertActive();
-    return rows;
+    return rows.map(conversationRowFromSql);
   }
 
   async function summaryFromRow(row: ConversationRow): Promise<ConversationSummary> {
@@ -159,8 +139,7 @@ export function createAiRepository(connection: PluginDatabaseConnection, secrets
 
   async function settings(): Promise<Settings> {
     assertActive();
-    const rows = await db().run([AI_SETTINGS_STORE], "readonly", async tx =>
-      idbRequest(tx.objectStore(AI_SETTINGS_STORE).getAll() as IDBRequest<SettingsRow[]>));
+    const rows = (await db().query(DOMAIN, "ai.listSettings")).map(settingsRowFromSql);
     assertActive();
     const defaults = defaultSettings(network());
     const rowByKey = new Map(rows.map(row => [row.key, row] as const));
@@ -192,17 +171,21 @@ export function createAiRepository(connection: PluginDatabaseConnection, secrets
       }
       assertActive();
       const newRevisions = new Map<string, number>();
-      await db().run([AI_SETTINGS_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(AI_SETTINGS_STORE);
-        const currents = await Promise.all(sealedEntries.map(entry =>
-          idbRequest(store.get(entry.key) as IDBRequest<SettingsRow | undefined>)));
-        sealedEntries.forEach((entry, index) => {
-          const expected = observedSettings.get(entry.key) ?? 0;
-          if ((currents[index]?.revision ?? 0) !== expected) throw conflictError();
-          newRevisions.set(entry.key, expected + 1);
-        });
-        for (const entry of sealedEntries) store.put({ key: entry.key, sealed: entry.sealed, revision: newRevisions.get(entry.key)! });
+      const steps: SqliteStep[] = sealedEntries.map((entry) => {
+        const expected = observedSettings.get(entry.key) ?? 0;
+        newRevisions.set(entry.key, expected + 1);
+        return {
+          statementId: "ai.casSetting",
+          params: [entry.key, JSON.stringify(entry.sealed), expected + 1, expected],
+          expectChanges: 1,
+        };
       });
+      try {
+        await db().transact(DOMAIN, steps);
+      } catch (error) {
+        if ((error as { code?: string })?.code === "storage_conflict") throw conflictError();
+        throw error;
+      }
       assertActive();
       for (const entry of sealedEntries) {
         observedSettings.set(entry.key, newRevisions.get(entry.key)!);
@@ -214,18 +197,15 @@ export function createAiRepository(connection: PluginDatabaseConnection, secrets
   function resetSettings(): Promise<void> {
     return enqueue(async () => {
       assertActive();
-      await db().run([AI_SETTINGS_STORE], "readwrite", async tx => {
-        const store = tx.objectStore(AI_SETTINGS_STORE);
-        const rows = await idbRequest(store.getAll() as IDBRequest<SettingsRow[]>);
-        const rowByKey = new Map(rows.map(row => [row.key, row] as const));
-        for (const key of SETTINGS_KEYS) {
-          if ((rowByKey.get(key)?.revision ?? 0) !== (observedSettings.get(key) ?? 0)) throw conflictError();
-        }
-        for (const row of rows) {
-          if (!(SETTINGS_KEYS as readonly string[]).includes(row.key) && row.revision !== (observedSettings.get(row.key) ?? 0)) throw conflictError();
-        }
-        for (const row of rows) store.delete(row.key);
-      });
+      const rows = (await db().query(DOMAIN, "ai.listSettings")).map(settingsRowFromSql);
+      const rowByKey = new Map(rows.map(row => [row.key, row] as const));
+      for (const key of SETTINGS_KEYS) {
+        if ((rowByKey.get(key)?.revision ?? 0) !== (observedSettings.get(key) ?? 0)) throw conflictError();
+      }
+      for (const row of rows) {
+        if (!(SETTINGS_KEYS as readonly string[]).includes(row.key) && row.revision !== (observedSettings.get(row.key) ?? 0)) throw conflictError();
+      }
+      await db().execute(DOMAIN, "ai.clearSettings");
       assertActive();
       overrides = {};
       for (const key of SETTINGS_KEYS) observedSettings.set(key, 0);
@@ -289,32 +269,36 @@ export function createAiRepository(connection: PluginDatabaseConnection, secrets
   async function conversation(id: string): Promise<Conversation | undefined> {
     const sessionId = validConversationId(id);
     assertActive();
-    const data = await db().run([AI_CONVERSATIONS_STORE, AI_MESSAGES_STORE, AI_ARTIFACTS_STORE], "readonly", async tx => {
-      const summary = await idbRequest(tx.objectStore(AI_CONVERSATIONS_STORE).get(sessionId) as IDBRequest<ConversationRow | undefined>);
-      if (!summary) return undefined;
-      const messageRows = await idbRequest(tx.objectStore(AI_MESSAGES_STORE).getAll(IDBKeyRange.bound([sessionId, -Infinity], [sessionId, Infinity])) as IDBRequest<MessageRow[]>);
-      const artifactRows = await collectArtifacts(tx.objectStore(AI_ARTIFACTS_STORE), sessionId);
-      return { summary, messageRows, artifactRows };
-    });
+    const [summaryResult, messageResult, artifactResult] = await db().transact(DOMAIN, [
+      { statementId: "ai.getConversation", params: [sessionId] },
+      { statementId: "ai.listMessages", params: [sessionId] },
+      { statementId: "ai.listArtifacts", params: [sessionId] },
+    ]);
     assertActive();
-    if (!data) {
+    const summarySql = summaryResult?.rows[0];
+    if (!summarySql) {
       snapshots.delete(sessionId);
       observedSummaries.delete(sessionId);
       return undefined;
     }
-    const payload = await openJson<SummaryPayload>(summaryScope(sessionId), data.summary.sealedSummary);
+    const summary = conversationRowFromSql(summarySql);
+    const payload = await openJson<SummaryPayload>(summaryScope(sessionId), summary.sealedSummary);
     if (!payload || typeof payload !== "object" || typeof payload.title !== "string" || typeof payload.systemPrompt !== "string" || !payload.selection || typeof payload.selection !== "object") {
       throw new Error("AI 会话摘要无效");
     }
     const messages: Message[] = [];
-    for (const row of data.messageRows) messages.push(await openJson<Message>(messageScope(sessionId, row.seq), row.sealed));
+    for (const row of messageResult?.rows ?? []) {
+      messages.push(await openJson<Message>(messageScope(sessionId, Number(row.seq)), JSON.parse(String(row.sealed_json)) as VaultSealedSecret));
+    }
     const artifacts: Artifact[] = [];
-    for (const row of data.artifactRows) artifacts.push(await openJson<Artifact>(artifactScope(sessionId, row.artifactId), row.sealed));
-    const assembled: Conversation = { version: 1, id: sessionId, title: payload.title, createdAt: data.summary.createdAtMs, selection: payload.selection, systemPrompt: payload.systemPrompt, messages, artifacts };
+    for (const row of artifactResult?.rows ?? []) {
+      artifacts.push(await openJson<Artifact>(artifactScope(sessionId, String(row.artifact_id)), JSON.parse(String(row.sealed_json)) as VaultSealedSecret));
+    }
+    const assembled: Conversation = { version: 1, id: sessionId, title: payload.title, createdAt: summary.createdAtMs, selection: payload.selection, systemPrompt: payload.systemPrompt, messages, artifacts };
     const loaded = recoverConversation(assembled, sessionId);
     assertActive();
-    snapshots.set(sessionId, makeSnapshot(data.summary.revision, loaded));
-    observedSummaries.set(sessionId, data.summary.revision);
+    snapshots.set(sessionId, makeSnapshot(summary.revision, loaded));
+    observedSummaries.set(sessionId, summary.revision);
     return loaded;
   }
 
@@ -351,40 +335,55 @@ export function createAiRepository(connection: PluginDatabaseConnection, secrets
         sealedArtifacts.push({ artifact, sealed: await sealJson(artifactScope(sessionId, artifact.id), artifact) });
       }
       assertActive();
-      let newRevision = 0;
-      await db().run([AI_CONVERSATIONS_STORE, AI_MESSAGES_STORE, AI_ARTIFACTS_STORE], "readwrite", async tx => {
-        const conversations = tx.objectStore(AI_CONVERSATIONS_STORE);
-        const messagesStore = tx.objectStore(AI_MESSAGES_STORE);
-        const artifactsStore = tx.objectStore(AI_ARTIFACTS_STORE);
-        const current = await idbRequest(conversations.get(sessionId) as IDBRequest<ConversationRow | undefined>);
-        let baseRevision: number;
-        if (observedRevision !== undefined) {
-          baseRevision = observedRevision;
-          if ((current?.revision ?? 0) !== baseRevision) throw conflictError();
-        } else {
-          // Never observed: this must be a new conversation.
-          if (current) throw conflictError();
-          baseRevision = 0;
-        }
-        const sealed = sealedSummary ?? current?.sealedSummary;
-        if (!sealed) throw conflictError();
-        newRevision = baseRevision + 1;
-        conversations.put({
-          sessionId,
-          createdAtMs: conversation.createdAt,
-          updatedAtMs: Math.max(Date.now(), current?.updatedAtMs ?? 0),
-          messageCount: conversation.messages.length,
-          revision: newRevision,
-          sealedSummary: sealed,
+      const currentRows = await db().query(DOMAIN, "ai.getConversation", [sessionId]);
+      const current = currentRows[0] ? conversationRowFromSql(currentRows[0]) : undefined;
+      let baseRevision: number;
+      if (observedRevision !== undefined) {
+        baseRevision = observedRevision;
+        if ((current?.revision ?? 0) !== baseRevision) throw conflictError();
+      } else {
+        // Never observed: this must be a new conversation.
+        if (current) throw conflictError();
+        baseRevision = 0;
+      }
+      const sealed = sealedSummary ?? current?.sealedSummary;
+      if (!sealed) throw conflictError();
+      const newRevision = baseRevision + 1;
+      const updatedAtMs = Math.max(Date.now(), current?.updatedAtMs ?? 0);
+      const steps: SqliteStep[] = [];
+      if (current) {
+        steps.push({
+          statementId: "ai.updateConversationCas",
+          params: [conversation.createdAt, updatedAtMs, conversation.messages.length, newRevision, JSON.stringify(sealed), sessionId, baseRevision],
+          expectChanges: 1,
         });
-        for (const entry of sealedMessages) messagesStore.put({ sessionId, seq: entry.seq, messageId: entry.message.id, sealed: entry.sealed });
-        for (const seq of removedSeqs) messagesStore.delete([sessionId, seq]);
-        if (current && current.messageCount > conversation.messages.length) {
-          messagesStore.delete(IDBKeyRange.bound([sessionId, conversation.messages.length], [sessionId, Infinity]));
-        }
-        for (const entry of sealedArtifacts) artifactsStore.put({ sessionId, artifactId: entry.artifact.id, sealed: entry.sealed });
-        for (const artifactId of removedArtifactIds) artifactsStore.delete([sessionId, artifactId]);
-      });
+      } else {
+        steps.push({
+          statementId: "ai.insertConversation",
+          params: [sessionId, conversation.createdAt, updatedAtMs, conversation.messages.length, newRevision, JSON.stringify(sealed)],
+        });
+      }
+      for (const entry of sealedMessages) {
+        steps.push({ statementId: "ai.upsertMessage", params: [sessionId, entry.seq, entry.message.id, JSON.stringify(entry.sealed)] });
+      }
+      for (const seq of removedSeqs) {
+        steps.push({ statementId: "ai.deleteMessage", params: [sessionId, seq] });
+      }
+      if (current && current.messageCount > conversation.messages.length) {
+        steps.push({ statementId: "ai.deleteMessagesFrom", params: [sessionId, conversation.messages.length] });
+      }
+      for (const entry of sealedArtifacts) {
+        steps.push({ statementId: "ai.upsertArtifact", params: [sessionId, entry.artifact.id, JSON.stringify(entry.sealed)] });
+      }
+      for (const artifactId of removedArtifactIds) {
+        steps.push({ statementId: "ai.deleteArtifact", params: [sessionId, artifactId] });
+      }
+      try {
+        await db().transact(DOMAIN, steps);
+      } catch (error) {
+        if ((error as { code?: string })?.code === "storage_conflict") throw conflictError();
+        throw error;
+      }
       assertActive();
       snapshots.set(sessionId, makeSnapshot(newRevision, conversation));
       observedSummaries.set(sessionId, newRevision);
@@ -395,13 +394,11 @@ export function createAiRepository(connection: PluginDatabaseConnection, secrets
     const sessionId = validConversationId(id);
     return enqueue(async () => {
       assertActive();
-      await db().run([AI_CONVERSATIONS_STORE, AI_MESSAGES_STORE, AI_ARTIFACTS_STORE], "readwrite", async tx => {
-        tx.objectStore(AI_CONVERSATIONS_STORE).delete(sessionId);
-        tx.objectStore(AI_MESSAGES_STORE).delete(IDBKeyRange.bound([sessionId, -Infinity], [sessionId, Infinity]));
-        const artifactRows = await collectArtifacts(tx.objectStore(AI_ARTIFACTS_STORE), sessionId);
-        const artifactsStore = tx.objectStore(AI_ARTIFACTS_STORE);
-        for (const row of artifactRows) artifactsStore.delete([sessionId, row.artifactId]);
-      });
+      await db().transact(DOMAIN, [
+        { statementId: "ai.deleteConversation", params: [sessionId] },
+        { statementId: "ai.deleteMessagesBySession", params: [sessionId] },
+        { statementId: "ai.deleteArtifactsBySession", params: [sessionId] },
+      ]);
       assertActive();
       snapshots.delete(sessionId);
       observedSummaries.delete(sessionId);
@@ -419,7 +416,7 @@ export function createAiRepository(connection: PluginDatabaseConnection, secrets
     deleteConversation,
     dispose() {
       // Shared lifecycle-owned connection: drop the reference, never close it.
-      activeConnection = null;
+      activeClient = null;
       for (const bytes of pendingPlaintext) bytes.fill(0);
       pendingPlaintext.clear();
       observedSettings.clear();

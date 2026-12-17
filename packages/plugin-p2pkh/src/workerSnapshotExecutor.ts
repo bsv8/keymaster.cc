@@ -1,14 +1,14 @@
-import type { PluginDatabaseConnection, CoordinatorResponse, P2pkhUtxoSnapshotResult, AssetDataChangedEvent } from "@keymaster/contracts";
+import type { SqliteDomainClient, CoordinatorResponse, P2pkhUtxoSnapshotResult, AssetDataChangedEvent } from "@keymaster/contracts";
 import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
 import type { P2pkhUtxoSnapshotStore } from "./p2pkhUtxoSnapshot.js";
 
 type SnapshotInput = { ownerPublicKeyHex: string; network: "main" | "test" };
-export async function readWorkerP2pkhResource(connection: PluginDatabaseConnection, input: SnapshotInput) {
+export async function readWorkerP2pkhResource(connection: SqliteDomainClient, input: SnapshotInput) {
   const repository = createP2pkhStateRepository(await openP2pkhStateRepository(connection));
   return repository.getResource(`p2pkh:${input.network}`);
 }
 interface SnapshotPorts {
-  database: PluginDatabaseConnection;
+  database: SqliteDomainClient;
   snapshots?: P2pkhUtxoSnapshotStore;
   assertFresh(): void;
   epoch(): string;

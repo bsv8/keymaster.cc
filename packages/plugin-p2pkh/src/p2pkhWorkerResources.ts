@@ -1,9 +1,9 @@
 import { deriveP2pkhAddress } from "@keymaster/contracts";
-import type { PluginDatabaseConnection, P2pkhUtxoSnapshotResult } from "@keymaster/contracts";
+import type { SqliteDomainClient, P2pkhUtxoSnapshotResult } from "@keymaster/contracts";
 
 import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
 import type { P2pkhUtxoSnapshotStore, P2pkhUtxoSnapshotResource } from "./p2pkhUtxoSnapshot.js";
-export async function ensureWorkerP2pkhResources(connection: PluginDatabaseConnection, ownerPublicKeyHex: string, bsvNetwork: "main" | "test"): Promise<P2pkhUtxoSnapshotResource[]> {
+export async function ensureWorkerP2pkhResources(connection: SqliteDomainClient, ownerPublicKeyHex: string, bsvNetwork: "main" | "test"): Promise<P2pkhUtxoSnapshotResource[]> {
   const repository = createP2pkhStateRepository(await openP2pkhStateRepository(connection));
   const existing = await repository.listAddresses();
   const networks: Array<"main" | "test"> = bsvNetwork === "test" ? ["test"] : ["main"];
@@ -29,7 +29,7 @@ export async function ensureWorkerP2pkhResources(connection: PluginDatabaseConne
 
 
 export interface P2pkhWorkerRefreshDependencies {
-  database: PluginDatabaseConnection;
+  database: SqliteDomainClient;
   ownerPublicKeyHex: string;
   bsvNetwork: "main" | "test";
   snapshots: P2pkhUtxoSnapshotStore;

@@ -1,15 +1,19 @@
-import { syncVolumePricing } from "./volumePricing.js";
 import { syncVolumeCollector, type CollectorVolumeRecord } from "./volumeCollector.js";
 import { createMsFileVolumes } from "./storage/msFileVolumes.js";
-import type { ConnectionProvider } from "./storage/rowStore.js";
+import { createMsFileBucketsForGeneration } from "./storage/msfileBuckets.js";
+import { openMsFileKv, type MsFileBlockKv } from "@keymaster/runtime/storage";
 import { emitMsFileVolumeChange } from "./bitfs/volumeChanges.js";
 import { createMsFileWorkerService } from "./msfileWorkerService.js";
 import type { MsFileServiceImpl } from "./msfileService.js";
 
 export interface MsFileWorkerStores {
   ownerPublicKeyHex: string;
-  /** msfile 插件库连接（由 Worker 装配经 Runtime 绑定）。 */
-  database: ConnectionProvider;
+  /** 共享 SQLite 受限客户端（卷引擎、仓储与桶服务经此读写）。 */
+  sqliteClient: import("@keymaster/contracts").SqliteDomainClient;
+  /** 售价端口（bitfs 域真值）；宿主装配在 ensure 时补齐。 */
+  sellerPricing?: import("./bitfs/sellerPricing.js").BitfsSellerPricingPort;
+  /** 当前钱包代次（OPFS/KV 按代次隔离）。 */
+  generation: string;
   /** Settings 统一读写入口。按需解析：setup 时作用域可能未就绪。 */
   settingsService: () => import("@keymaster/contracts").SettingsService;
 }
@@ -84,18 +88,33 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
     const pending = (async () => {
       let candidate: MsFileServiceImpl | undefined;
       const lifetime = new AbortController();
-      const files: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(lifetime.signal, crypto.randomUUID(), boundStores.database, async change => {
+      let kvPromise: Promise<MsFileBlockKv> | undefined;
+      const openKv = () => kvPromise ??= openMsFileKv(boundStores.generation);
+      const bucketsForPick = createMsFileBucketsForGeneration({
+        client: boundStores.sqliteClient,
+        generation: () => boundStores.generation,
+        ownerPublicKeyHex: () => owner,
+      });
+      const files: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(lifetime.signal, crypto.randomUUID(), {
+        client: boundStores.sqliteClient,
+        kv: openKv,
+        generation: () => boundStores.generation,
+        pickWritableBucket: () => bucketsForPick.pickWritableBucket(),
+        pickWritableBuckets: (input) => bucketsForPick.listWritableBuckets(input),
+        onBlockMismatch: (bucketKey, relativePath) => {
+          void bucketsForPick.scanBucket(bucketKey, { manual: true, mismatchPaths: new Set([relativePath]) }).catch((cause) => console.error("MSFile rescanned bucket after block mismatch failed", cause));
+        },
+      }, async change => {
         emitMsFileVolumeChange(change);
-        await syncVolumePricing(change, lifetime.signal,
-          hash => candidate ? candidate.resetSellerFilePrice(hash) : Promise.resolve());
+        // 独立售价不随变为不可用而清除（#11），本层只转发可用性变更。
         if (ports.collectorNotify) {
           await syncVolumeCollector(files.volume, change, ports.collectorNotify);
         }
       });
       try {
         candidate = await createMsFileWorkerService({
-          volumes: files, arbitrationServices: ports.arbitrationServices?.(),
-          stores: { ...boundStores, network: ports.network() }, assertFresh,
+          volumes: files, sellerPricing: boundStores.sellerPricing, arbitrationServices: ports.arbitrationServices?.(),
+          stores: { ...boundStores, database: boundStores.sqliteClient, network: ports.network() }, assertFresh,
           onSellerSettingsChanged: settings => ports.configureSeller(candidate!, owner, settings), notifyStateChange: ports.changed,
         });
         assertFresh();

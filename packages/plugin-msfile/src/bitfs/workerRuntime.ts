@@ -12,7 +12,7 @@ import { bitfsContentLockKey, withBitfsContentLock, readBitfsDeletedHistory, rea
 import { createBitfsStagingContent } from "./windowContent.js";
 import { createBitfsStorePort } from "./bitfsStorePort.js";
 import { listSchedulerTaskSnapshots } from "./schedulerHost/store.js";
-import type { ConnectionProvider } from "../storage/rowStore.js";
+import type { SqliteDomainClient } from "@keymaster/contracts";
 import { createBitfsPurchaseTasks, type BitfsPurchaseTask } from "./purchaseTasks.js";
 import { createBitfsDemandMonitor } from "./demandMonitor.js";
 import { subscribeMsFileVolumeChanges } from "./volumeChanges.js";
@@ -49,7 +49,9 @@ export interface BitfsWorkerDependencies {
   service(): MsFileServiceImpl | undefined;
   ensureService(): Promise<MsFileServiceImpl>;
   files(purpose: "content"): MsFileVolume;
-  database(): ConnectionProvider;
+  database: SqliteDomainClient;
+  /** 当前钱包代次（OPFS 暂存按代次隔离）；惰性读取，装配构造期不得求值。 */
+  generation(): string;
   woc(): WocWorkerChainPort | undefined;
   walletIdentity: WorkerFundingDependencies["walletIdentity"];
   effectiveFeeRate: WorkerFundingDependencies["effectiveFeeRate"];
@@ -93,8 +95,12 @@ configureBitfsDebug(deps.diagnosticsEnabled());
 traceBitfs("runtime.created", () => ({ ...deps.session(), network: deps.network() }));
 const demandMonitor = createBitfsDemandMonitor();
 function buyerContentStore(owner: string, seed: string, sessionId: string) {
-  return createBitfsStagingContent(deps.database(), { owner, seed, sessionId });
+  return createBitfsStagingContent(deps.database, () => deps.generation(), { owner, seed, sessionId });
 }
+const diskStagingWiring = () => ({
+  content: createMsFileContent(deps.files("content")),
+  ownerPublicKeyHex: () => { try { return deps.walletIdentity().publicKeyHex; } catch { return undefined; } },
+});
 
 const demandMonitorScope = () => { const current = deps.session(); return JSON.stringify([current.activePublicKeyHex, current.sessionEpoch, current.runGeneration]); };
 
@@ -198,7 +204,7 @@ async function arbitrationWorkflow(service?: MsFileServiceImpl): Promise<BitfsAr
   arbitrationScope = scope;
   scope.promise = (async () => {
     const runtime = service ?? await deps.ensureService();
-    const store = deps.database();
+    const store = deps.database;
     const sessions = createBitfsSessionJournal(store);
     const cryptoPort = await deps.crypto(owner);
     assertActive();
@@ -208,12 +214,15 @@ async function arbitrationWorkflow(service?: MsFileServiceImpl): Promise<BitfsAr
     const transactions = createBitfsTransactionJournal(store);
     const signer = createBitfsVaultSigner(cryptoPort);
     const flow = new BitfsArbitrationWorkflow({
-      owner, sessions, database: store, content: createBitfsStagingContent(store), publishContent: async record => {
+      owner, sessions, database: store, content: createBitfsStagingContent(store, () => deps.generation(), undefined, diskStagingWiring()), publishContent: async record => {
         // 购买方从原任务恢复（应用任务记应用公钥，钱包任务记任务所属钱包），不改记当前钱包。
         const app = await purchaseDestinations(store).forTask(owner, record.seedHashHex, record.sessionId);
         const sourcePublicKeyHex = app ?? owner;
         const content = createMsFileContent(deps.files("content"));
-        return { commit: (input: Omit<import("../msfile/public/types.js").CommitContent, "sourcePublicKeyHex">) => content.commit({ ...input, sourcePublicKeyHex } as import("../msfile/public/types.js").CommitContent) };
+        return { commit: (input: Omit<import("../msfile/public/types.js").CommitContent, "sourcePublicKeyHex">) => content.commit({
+          ...input, sourcePublicKeyHex,
+          ...(input.directorySegments === undefined ? { directorySegments: ["apps", sourcePublicKeyHex] } : {}),
+        } as import("../msfile/public/types.js").CommitContent) };
       }, contentForSession: record => buyerContentStore(owner, record.seedHashHex, record.sessionId), signer,
       broadcaster: new BitfsTransactionBroadcaster({ journal: transactions, chain: { async broadcast(input) { return deps.funding.chain(requireWoc(), network, transactions).broadcast(input); }, async lookupTransaction(txid) { return deps.funding.chain(requireWoc(), network, transactions).lookupTransaction(txid); } }, nowMs: () => Date.now() }),
       services: async () => (await runtime.getSettingsSnapshot()).arbitrationServices,
@@ -376,7 +385,7 @@ async function restoreMsfileBitfsBuyerPurchaseSummary(input: {
   sessionId?: string;
   task?: BitfsBuyerTask;
 }): Promise<import("@keymaster/contracts").MsFileBitfsPurchaseSnapshot | undefined> {
-  const sessions = createBitfsSessionJournal(deps.database());
+  const sessions = createBitfsSessionJournal(deps.database);
   const records = await sessions.list();
   const candidate = records
     .filter((record) => record.role === "buyer"
@@ -484,7 +493,7 @@ async function restoreMsfileBitfsBuyerPurchaseSummary(input: {
     }
   }
 
-  const verifiedBlockCount = (await createBitfsStagingContent(deps.database()).listStagedBlockSizes(latestCandidate.seedHashHex)).length;
+  const verifiedBlockCount = (await createBitfsStagingContent(deps.database, () => deps.generation(), undefined, diskStagingWiring()).listStagedBlockSizes(latestCandidate.seedHashHex)).length;
 
   let wholeFileCancellationPending = false;
   if (latestCandidate.evidence.includes("download-plan")) {
@@ -557,7 +566,7 @@ async function markMsfileBitfsDownloadPlanPoolClosed(input: {
 
 /** 历史记录只迁入一次；之后不再从协议阶段推断生命周期。 */
 async function purchaseTasksFor(owner: string, seed: string) {
-  const store = deps.database();
+  const store = deps.database;
   const tasks = createBitfsPurchaseTasks(store, owner, seed);
   if (!await tasks.exists()) {
     const sessionJournal = createBitfsSessionJournal(store);
@@ -588,14 +597,14 @@ async function taskForSession(owner: string, seed: string, sessionId?: string) {
 }
 /** 会话只操作自己任务的计划，旧资金恢复不会误关新池。 */
 async function openMsfileBitfsBuyerDownloadPlan(owner: string, seed: string, sessionId?: string) {
-  const store = deps.database();
+  const store = deps.database;
   const task = await taskForSession(owner, seed, sessionId);
   const taskId = task && !task.legacyPlan ? task.taskId : undefined;
-  const object = await createBitfsStorePort(store).get(taskId ? `download-plans/${seed}/${taskId}.json` : `download-plans/${seed}.json`);
+  const object = await createBitfsStorePort(store, () => deps.generation()).get(taskId ? `download-plans/${seed}/${taskId}.json` : `download-plans/${seed}.json`);
   if (!object) throw new Error("采购任务的下载计划记录缺失");
   const row = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(object.bytes)) as Record<string, unknown>;
   if (typeof row.fileSizeBytes !== "string" || typeof row.recommendedFilename !== "string") throw new Error("下载计划缺少文件身份信息");
-  return createBitfsBuyerDownloadPlan({ ownerPublicKeyHex: owner, seedHashHex: seed, fileSizeBytes: row.fileSizeBytes, recommendedFilename: row.recommendedFilename, taskId, store: deps.database() });
+  return createBitfsBuyerDownloadPlan({ ownerPublicKeyHex: owner, seedHashHex: seed, fileSizeBytes: row.fileSizeBytes, recommendedFilename: row.recommendedFilename, taskId, store: deps.database });
 }
 /** 协议动作完成后显式结束文件任务，资金状态独立留在账本。 */
 async function finishPurchaseTask(owner: string, seed: string, sessionId: string) {
@@ -603,12 +612,12 @@ async function finishPurchaseTask(owner: string, seed: string, sessionId: string
   // sessionId 通常是卖家会话编号；内核完成路径传入的是采购任务编号，两者都接受。
   const task = (await tasks.list()).find(t => t.taskId === sessionId || t.sessionIds.includes(sessionId));
   if (!task || task.state !== "active") return;
-  const kernel = await readSchedulerTaskState({ database: deps.database(), ownerPublicKeyHex: owner, network: deps.network(), taskId: task.taskId });
+  const kernel = await readSchedulerTaskState({ database: deps.database, ownerPublicKeyHex: owner, network: deps.network(), taskId: task.taskId });
   if (kernel?.failure) {
     if (schedulerFailureSettled(schedulerView(kernel))) await tasks.end(task.taskId, "failed", Date.now());
     return;
   }
-  const journal = createBitfsSessionJournal(deps.database());
+  const journal = createBitfsSessionJournal(deps.database);
   const records = await Promise.all(task.sessionIds.map(id => journal.get(id)));
   if (kernel) {
     const current = schedulerView(kernel);
@@ -718,7 +727,7 @@ async function snapshotPayment(journal: BitfsSessionJournal, session: BitfsSessi
 async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/contracts").MsFileBitfsTaskSnapshot[]> {
   const owner = deps.session().activePublicKeyHex?.trim().toLowerCase();
   if (!owner || deps.session().vaultStatus !== "unlocked") throw new Error("Vault 已锁定，不能读取 BitFS 购买任务");
-  const sessions = createBitfsSessionJournal(deps.database());
+  const sessions = createBitfsSessionJournal(deps.database);
   const buyerRecords: BitfsSessionRecord[] = [];
   let buyerCursor: string | undefined;
   do {
@@ -733,7 +742,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
       || record.evidence.includes("purchase-manifest") || record.evidence.includes("download-plan")
       || record.phase === "cancel-opening" || record.phase === "quote-selected"));
   const ledger = currentMsfileBitfsFundingLedger();
-  const stagingContent = createBitfsStagingContent(deps.database());
+  const stagingContent = createBitfsStagingContent(deps.database, () => deps.generation(), undefined, diskStagingWiring());
   const snapshots: import("@keymaster/contracts").MsFileBitfsTaskSnapshot[] = [];
   for (const record of records) {
     let session = await sessions.get(record.sessionId);
@@ -787,7 +796,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
 
     const fileTaskForCount = await taskForSession(owner, session.seedHashHex, session.sessionId);
     const historyPlanPath = fileTaskForCount && !fileTaskForCount.legacyPlan ? `download-plans/${session.seedHashHex}/${fileTaskForCount.taskId}.json` : `download-plans/${session.seedHashHex}.json`;
-    const historyPlan = await createBitfsStorePort(deps.database()).get(historyPlanPath);
+    const historyPlan = await createBitfsStorePort(deps.database, () => deps.generation()).get(historyPlanPath);
     const history = historyPlan
       ? JSON.parse(new TextDecoder().decode(historyPlan.bytes)) as { blocks?: Record<string, { state: string }>; blockHashesHex?: unknown }
       : undefined;
@@ -844,7 +853,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
             : "购买任务已从本地日志恢复；刷新或关闭页面不会删除资金恢复记录。";
     snapshots.push({
       taskId: fileTask?.taskId, taskState: fileTask?.state, taskEndReason: fileTask?.endReason,
-      historyDeleted: (await readBitfsHiddenHistory(deps.database(), session.seedHashHex)).has(session.sessionId),
+      historyDeleted: (await readBitfsHiddenHistory(deps.database, session.seedHashHex)).has(session.sessionId),
       sessionId: session.sessionId,
       createdAt: session.createdAt, updatedAt: session.updatedAt,
       fundingState: pool?.state === "closed" ? "closed" : fundingPlan?.state === "observed" ? "open"
@@ -872,10 +881,10 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
     });
   }
 
-  for (const schedulerSnapshot of await listSchedulerTaskSnapshots(deps.database(), {})) {
+  for (const schedulerSnapshot of await listSchedulerTaskSnapshots(deps.database, {})) {
       const hostTaskId = schedulerSnapshot.taskId;
       traceBitfs("scheduler.history.scan", () => ({ taskId: hostTaskId }));
-      const state = await readSchedulerTaskState({ database: deps.database(), ownerPublicKeyHex: owner, network: deps.network(), taskId: hostTaskId });
+      const state = await readSchedulerTaskState({ database: deps.database, ownerPublicKeyHex: owner, network: deps.network(), taskId: hostTaskId });
       if (!state) continue;
       const task = (await (await purchaseTasksFor(owner, state.seedHash)).list()).find(item => item.taskId === hostTaskId);
       const members = snapshots.filter(item => item.taskId === hostTaskId || task?.sessionIds.includes(item.sessionId));
@@ -896,14 +905,14 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
         }
       }
       if (members.length || !state.failure || Object.values(state.pools).some(pool => pool.funding !== "failed")) continue;
-      const hidden = await readBitfsHiddenHistory(deps.database(), state.seedHash);
+      const hidden = await readBitfsHiddenHistory(deps.database, state.seedHash);
       const blocks = Object.values(state.content).filter(item => item.kind === "block");
       const completedBlocks = blocks.filter(item => state.completed[item.id]);
       // 已验收字节按暂存实际大小求和；读不到准确大小时为 null，不伪造。
       let failedVerifiedBytes: string | null = "0";
       if (completedBlocks.length > 0) {
         try {
-          const staged = await createBitfsStagingContent(deps.database()).listStagedBlockSizes(state.seedHash);
+          const staged = await createBitfsStagingContent(deps.database, () => deps.generation(), undefined, diskStagingWiring()).listStagedBlockSizes(state.seedHash);
           const sizes = new Map(staged.map(file => [file.blockHashHex, file.sizeBytes]));
           let sum = 0n;
           for (const item of completedBlocks) {
@@ -943,7 +952,7 @@ async function deleteMsfilePurchaseData(seed: string, sessionId?: string): Promi
   };
   assertActive();
   await deleteBitfsPurchaseData({
-    database: deps.database(), staging: createBitfsStagingContent(deps.database()), ledger: currentMsfileBitfsFundingLedger(),
+    database: deps.database, staging: createBitfsStagingContent(deps.database, () => deps.generation(), undefined, diskStagingWiring()), ledger: currentMsfileBitfsFundingLedger(),
     owner, seed, sessionId, assertActive,
   });
 }
@@ -1083,7 +1092,7 @@ async function createMsfileBitfsBuyerTask(input: {
       throw new Error("BitFS 买方任务的 Key、存储或会话世代已变化");
     }
   };
-  const store = deps.database();
+  const store = deps.database;
   const sessions = createBitfsSessionJournal(store);
   const transactions = createBitfsTransactionJournal(store);
   const ledger = currentMsfileBitfsFundingLedger();
@@ -1330,12 +1339,28 @@ async function configureMsfileSellerRuntime(
   service.setSellerRuntimeStatus("indexing");
   const controller = new AbortController();
   msfileSellerIndexController = controller;
-  const index = new BitfsSeedIndex({ volume: async () => deps.files("content") });
+  const index = new BitfsSeedIndex({
+    volume: async () => deps.files("content"),
+    // 经 BitFS 域语句读 public_msfile_available_v1：只含仍有可用物理位置的 Seed。
+    listAvailableHashes: async ({ cursor, limit, signal }) => {
+      if (signal?.aborted) throw new DOMException("Seed 索引已取消", "AbortError");
+      const rows = await deps.database.query("bitfs", "bitfs.listAvailableSeedHashesAfter", [
+        cursor === undefined ? new Uint8Array(0) : deps.hexToBytes(cursor),
+        limit + 1,
+      ]);
+      const hashes = rows.slice(0, limit).map((row) => deps.bytesToHex(row.seed_hash as Uint8Array));
+      const last = hashes[hashes.length - 1];
+      return {
+        seedHashHexes: hashes,
+        ...(rows.length > limit && last ? { nextCursor: last } : {}),
+      };
+    },
+  });
   msfileSellerIndex = index;
   try {
     const contentStore = deps.files("content");
-    const journalStore = deps.database();
-    const streamSeedStore = createStreamSeedStore({ content: createMsFileContent(contentStore), database: deps.database() });
+    const journalStore = deps.database;
+    const streamSeedStore = createStreamSeedStore({ content: createMsFileContent(contentStore), database: deps.database });
     const streamSeedIndex = new StreamSeedIndex();
     msfileStreamSeedStore = streamSeedStore;
     msfileStreamSeedIndex = streamSeedIndex;
@@ -1583,7 +1608,7 @@ async function ensureMsfileStreamSeedBuyerState(): Promise<{ store: StreamSeedSt
     installNotificationListener();
     return { store: msfileStreamSeedStore, index: msfileStreamSeedIndex };
   }
-  const store = createStreamSeedStore({ content: createMsFileContent(deps.files("content")), database: deps.database() });
+  const store = createStreamSeedStore({ content: createMsFileContent(deps.files("content")), database: deps.database });
   const index = new StreamSeedIndex();
   msfileStreamSeedStore = store;
   msfileStreamSeedIndex = index;
@@ -2543,7 +2568,7 @@ async function executeBitfsControlNow(
     }
     case "bitfs.purchase.reconcile": {
       const owner = deps.session().activePublicKeyHex?.toLowerCase();
-      const saved = await createBitfsSessionJournal(deps.database()).get(control.sessionId);
+      const saved = await createBitfsSessionJournal(deps.database).get(control.sessionId);
       if (!owner || !saved || saved.role !== "buyer" || saved.ownerPublicKeyHex !== owner || saved.seedHashHex !== control.seedHashHex) throw new Error("购买记录不属于当前 Key");
       const task = await createMsfileBitfsBuyerTask({ ownerPublicKeyHex: owner, seedHashHex: control.seedHashHex, network: deps.network(), signal });
       await navigator.locks.request(bitfsDownloadLockName(owner, control.seedHashHex), { ifAvailable: true }, async lock => {
@@ -2563,7 +2588,7 @@ async function executeBitfsControlNow(
     case "bitfs.funding.pools.list": {
       const owner = deps.session().activePublicKeyHex?.toLowerCase();
       if (!owner || deps.session().vaultStatus !== "unlocked") throw new Error("请先解锁当前 Key");
-      value = await listBitfsFundingPools({ database: deps.database(), ledger: currentMsfileBitfsFundingLedger(), owner, network: deps.network() });
+      value = await listBitfsFundingPools({ database: deps.database, ledger: currentMsfileBitfsFundingLedger(), owner, network: deps.network() });
       break;
     }
     case "bitfs.purchase.history.delete": {

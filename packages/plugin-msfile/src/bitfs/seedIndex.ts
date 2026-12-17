@@ -19,6 +19,11 @@ export class BitfsSeedIndex {
   constructor(private readonly deps: {
     /** 共享系统仓句柄（单仓）。 */
     volume(): Promise<MsFileVolume>;
+    /**
+     * 可选：经 public_msfile_available_v1 视图分页拉取可售 Hash（BitFS 域语句）。
+     * 提供时构建只读视图，不再经卷的已提交集合；未提供回退卷分页（兼容旧装配）。
+     */
+    listAvailableHashes?(input: { cursor?: string; limit: number; signal?: AbortSignal }): Promise<{ seedHashHexes: string[]; nextCursor?: string }>;
   }) {}
 
   /** 当前索引 generation；每次 clear/build 都推进。 */
@@ -47,15 +52,20 @@ export class BitfsSeedIndex {
     return this.enqueue(async () => {
       const generation = ++this.generation;
       this.hashes.clear();
-      const volume = await this.deps.volume();
       let cursor: string | undefined;
       do {
         if (signal?.aborted) throw new DOMException("Seed 索引已取消", "AbortError");
-        const page = await volume.listCommittedSeedHashes({
-          limit: BITFS_SEED_INDEX_PAGE_SIZE,
-          ...(cursor === undefined ? {} : { cursor }),
-          ...(signal === undefined ? {} : { signal }),
-        });
+        const page = this.deps.listAvailableHashes
+          ? await this.deps.listAvailableHashes({
+              limit: BITFS_SEED_INDEX_PAGE_SIZE,
+              ...(cursor === undefined ? {} : { cursor }),
+              ...(signal === undefined ? {} : { signal }),
+            })
+          : await (await this.deps.volume()).listCommittedSeedHashes({
+              limit: BITFS_SEED_INDEX_PAGE_SIZE,
+              ...(cursor === undefined ? {} : { cursor }),
+              ...(signal === undefined ? {} : { signal }),
+            });
         if (generation !== this.generation) return generation;
         for (const hash of page.seedHashHexes) this.hashes.add(hash);
         cursor = page.nextCursor;

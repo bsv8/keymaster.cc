@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { BITFS_FUNDING } from "./public/funding.js";
 import { createBitfsFunding } from "./internal/funding.js";
 import { assemblePlugin, bindApi } from "webloom-framework";
@@ -8,7 +8,7 @@ import {
   VAULT_WORKER_CRYPTO_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY,
   P2PKH_WORKER_TRANSFER_CAPABILITY,
   requireUnlockedWalletIdentity,
-  type PluginDatabaseConnection, type VaultWalletState, type VaultWorkerCrypto, type WocService,
+  type SqliteDomainClient, type VaultWalletState, type VaultWorkerCrypto, type WocService,
   type WocWorkerBroadcastService, type P2pkhProviderRegistry, type WorkerTaskRegistrar,
 } from "@keymaster/contracts";
 import { createP2pkhProviderRegistry, createP2pkhUtxoSnapshotStore, type P2pkhUtxoSnapshotStore } from "./coordinator.js";
@@ -19,7 +19,7 @@ import { createP2pkhSubmissionRuntime } from "./p2pkhSubmissionRuntime.js";
 import { purgeRetiredForumProtocolData } from "./retiredForumCleanup.js";
 
 interface InstanceBinding {
-  database: PluginDatabaseConnection;
+  database: SqliteDomainClient;
   walletState: VaultWalletState;
   crypto: VaultWorkerCrypto;
   assertActive(): void;
@@ -31,7 +31,7 @@ export interface P2pkhWorkerPorts {
   registerProviders(registry: P2pkhProviderRegistry, broadcast: WocWorkerBroadcastService): void;
   snapshotSource(query: WocService): WocService;
   resetSettings(): void;
-  refresh(signal: AbortSignal, database: PluginDatabaseConnection, assertActive: () => void): Promise<{ main?: number; test?: number }>;
+  refresh(signal: AbortSignal, database: SqliteDomainClient, assertActive: () => void): Promise<{ main?: number; test?: number }>;
   emit(kinds: import("@keymaster/contracts").AssetDataChangedEvent["kinds"], utxoSeqs?: { main?: number; test?: number }): void;
 }
 
@@ -78,7 +78,7 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
   const plugin = assemblePlugin(contract, "shared-worker", async context => {
     const own: InstanceBinding = {
       // 连接归装配调度：本单元只持有绑定结果，dispose 时不关闭连接。
-      database: await ownDatabase(context.consumer, context.scope),
+      database: await ownSqliteDatabase(context.consumer, context.scope),
       walletState: context.capability(VAULT_WALLET_STATE_CAPABILITY).bind(context.consumer, context.scope),
       crypto: context.capability(VAULT_WORKER_CRYPTO_CAPABILITY), assertActive: () => context.scope.assertActive(),
     };

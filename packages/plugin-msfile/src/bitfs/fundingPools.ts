@@ -1,21 +1,17 @@
 import type { MsFileBitfsFundingPoolSnapshot } from "@keymaster/contracts";
-import { idbRequest } from "@keymaster/runtime/storage";
+import type { SqliteDomainClient } from "@keymaster/contracts";
 import type { BitfsFundingLedger } from "./funding.js";
 import { createBitfsSessionJournal } from "./sessionJournal.js";
-import { BITFS_FUNDING_ACCOUNTS_STORE } from "./database.js";
-import { resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
 import { bitfsSessionNeedsFundingRecovery, readBitfsHiddenHistory } from "./purchaseRetention.js";
 
 /** 独立费用池读模型：枚举资金账户元数据行，不依赖购买历史是否存在。 */
-export async function listBitfsFundingPools(input: { database: ConnectionProvider; ledger: BitfsFundingLedger; owner: string; network: "main" | "test" }): Promise<MsFileBitfsFundingPoolSnapshot[]> {
+export async function listBitfsFundingPools(input: { database: SqliteDomainClient; ledger: BitfsFundingLedger; owner: string; network: "main" | "test" }): Promise<MsFileBitfsFundingPoolSnapshot[]> {
   const { database, ledger, owner } = input;
   const result: MsFileBitfsFundingPoolSnapshot[] = [];
   const sessions = createBitfsSessionJournal(database);
-  const connection = await resolveConnection(database);
-  const accountRows = await connection.run([BITFS_FUNDING_ACCOUNTS_STORE], "readonly", (tx) =>
-    idbRequest(tx.objectStore(BITFS_FUNDING_ACCOUNTS_STORE).getAll() as IDBRequest<Array<{ network: "main" | "test"; seedHashHex: string }>>));
+  const accountRows = await database.query("bitfs", "bitfs.listFundingAccounts");
   for (const row of accountRows) {
-    const network = row.network, seed = row.seedHashHex;
+    const network = String(row.network) as "main" | "test", seed = String(row.seed_hash);
     const account = await ledger.getAccount({ ownerPublicKeyHex: owner, seedHashHex: seed, network, nowMs: Date.now() });
     const deleted = await readBitfsHiddenHistory(database, seed);
     for (const pool of account.pools) {

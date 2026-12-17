@@ -20,6 +20,45 @@ export {
   type OpenPluginDatabaseHooks,
 } from "./pluginDatabase.js";
 export {
+  bindSqliteDomainClient,
+  configureSqliteRuntime,
+  createSqliteDomainClient,
+  ownSqliteDatabase,
+  type SqliteClientOptions,
+} from "./sqlite/client.js";
+export {
+  SQLITE_CHANNEL,
+  SQLITE_DIAG_CHANNEL,
+  SQLITE_LEADER_LOCK,
+  isSqliteDiagRequest,
+  type SqliteDiagRequest,
+  isSqliteChannelRequest,
+  sqliteLegacyPoolDirectory,
+  sqlitePoolDirectory,
+  sqliteV1PoolDirectory,
+  type SqliteChannelRequest,
+  type SqliteChannelRequestDraft,
+  type SqliteChannelResponse,
+  type SqliteRpcOp,
+  type SqliteWorkerResponse,
+} from "./sqlite/protocol.js";
+export {
+  deleteSqliteGenerationPool,
+  sqliteGenerationPoolExists,
+} from "./sqlite/pool.js";
+export { validateSqliteDomains } from "./sqlite/validate.js";
+export {
+  deleteMsFileKvDatabase,
+  deleteMsFileSeedsGeneration,
+  ensureMsFileKvDatabase,
+  msFileKvDatabaseName,
+  msFileSeedsDirectoryName,
+  openMsFileKv,
+  type BlockIndexEntry,
+  type MsFileBlockKv,
+  type OpenMsFileKvHooks,
+} from "./msfileKv.js";
+export {
   BOOTSTRAP_DATABASE_NAME,
   BOOTSTRAP_FILES_STORE,
   BOOTSTRAP_KEY_PATH,

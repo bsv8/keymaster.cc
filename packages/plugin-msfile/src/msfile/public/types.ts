@@ -98,6 +98,8 @@ export type CommitContent = {
    * 不能因后台执行改记当前钱包。仅本次新增时写入，已存在时保留原来源。
    */
   sourcePublicKeyHex: string;
+  /** 物理落点子目录段（如采购落桶 ["apps", 买方公钥]）；缺省为桶根。 */
+  directorySegments?: readonly string[];
   /** 首次存入时间（ISO 8601）；缺省为提交时刻。 */
   createdAt?: string;
   /** 取消本次提交。 */
@@ -105,6 +107,8 @@ export type CommitContent = {
   /** 显式时钟，仅用于 meta.storedAt。 */
   now?(): number;
 } & (
-  { blocks: readonly Uint8Array[]; readBlock?: never }
-  | { blocks?: never; readBlock(index: number, hash: string, signal: AbortSignal | undefined): Promise<Uint8Array> }
+  { blocks: readonly Uint8Array[]; readBlock?: never; diskStagingId?: never }
+  | { blocks?: never; readBlock(index: number, hash: string, signal: AbortSignal | undefined): Promise<Uint8Array>; diskStagingId?: never }
+  /** 已验块已直落磁盘暂存：按暂存意图完成提交，不再逐块读取。 */
+  | { blocks?: never; readBlock?: never; diskStagingId: string }
 );

@@ -10,8 +10,8 @@ import type { MsFileRepository } from "./storage/msfileRepository.js";
 import { createMsFileService, MsFileServiceImpl, type MsFileServiceImplDeps, type MsFileServiceEventState } from "./msfileService.js";
 
 export { openMsFileRepository, type MsFileRepositoryStores, type MsFileRepositorySettings } from "./storage/msfileRepository.js";
-export { msfileDatabaseDefinition } from "./database.js";
-export { bitfsDatabaseDefinition } from "./bitfs/database.js";
+export { msfileSqliteDomain } from "./sqliteDomain.js";
+export { bitfsSqliteDomain } from "./bitfs/sqliteDomain.js";
 export { createBitfsStorePort } from "./bitfs/bitfsStorePort.js";
 export { createBitfsStagingContent } from "./bitfs/windowContent.js";
 export {

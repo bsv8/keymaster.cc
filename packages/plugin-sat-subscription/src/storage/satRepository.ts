@@ -1,12 +1,11 @@
-// Sat 配置只包含用户供应商和选择，存于本插件数据库（细则 §三 sat 行）。
+// Sat 配置只包含用户供应商和选择，存于共享 SQLite 的 sat 域（sahpool 后端）。
 // 远端观察及运行状态不落库。内置缺省供应商不复制，只在内存注入。
 import type {
-  PluginDatabaseConnection,
+  SqliteDomainClient,
+  SqliteStep,
   SatOwnerSupplierSettingsV1,
   SatSupplierConfigV1,
 } from "@keymaster/contracts";
-import { idbRequest } from "@keymaster/runtime/storage";
-import { SAT_RECEIVE_STORE, SAT_SELECTION_KEY, SAT_SELECTION_STORE, SAT_SUPPLIERS_STORE } from "../database.js";
 import {
   assertSupplierId,
   normalizeSupplierConfig,
@@ -18,20 +17,6 @@ import {
 import type { SatSubscriptionStateSnapshot } from "../satState.js";
 
 const MAX_SETTING_BYTES = 32 * 1024;
-
-interface SupplierRow extends SatSupplierConfigV1 {
-  ord: number;
-}
-
-interface ReceiveRow {
-  supplierId: string;
-  ord: number;
-}
-
-interface SelectionRow {
-  key: string;
-  defaultPublishSupplierId: string | null;
-}
 
 interface SatConfiguration {
   /** 只包含用户新增 Supplier，不包含编译内置的 bsv8。 */
@@ -187,31 +172,80 @@ function serializeSetting(value: SatConfiguration): string {
   return serialized;
 }
 
-export function createSatSubscriptionRepository(database: PluginDatabaseConnection, ownerPublicKeyHex: string) {
-  return new SatSubscriptionRepository(database, ownerPublicKeyHex);
+export function createSatSubscriptionRepository(client: SqliteDomainClient, ownerPublicKeyHex: string) {
+  return new SatSubscriptionRepository(client, ownerPublicKeyHex);
+}
+
+const DOMAIN = "sat-subscription";
+
+interface SupplierRow {
+  supplierId: string;
+  ord: number;
+  name: string;
+  supplierPublicKeyHex: string;
+  enabled: boolean;
+  multiaddrs: string[];
+}
+
+interface CurrentState {
+  suppliers: SupplierRow[];
+  receive: Array<{ supplierId: string; ord: number }>;
+  defaultPublishSupplierId: string | null;
 }
 
 export class SatSubscriptionRepository {
   private lastSerializedSetting: string | null = null;
-  constructor(private readonly database: PluginDatabaseConnection, readonly ownerPublicKeyHex: string) {}
+  constructor(private readonly client: SqliteDomainClient, readonly ownerPublicKeyHex: string) {}
 
-  private async readConfiguration(): Promise<SatConfiguration> {
-    return this.database.run([SAT_SUPPLIERS_STORE, SAT_RECEIVE_STORE, SAT_SELECTION_STORE], "readonly", async (tx) => {
-      const [supplierRows, receiveRows, selection] = await Promise.all([
-        idbRequest(tx.objectStore(SAT_SUPPLIERS_STORE).getAll() as IDBRequest<SupplierRow[]>),
-        idbRequest(tx.objectStore(SAT_RECEIVE_STORE).getAll() as IDBRequest<ReceiveRow[]>),
-        idbRequest(tx.objectStore(SAT_SELECTION_STORE).get(SAT_SELECTION_KEY) as IDBRequest<SelectionRow | undefined>),
-      ]);
-      const suppliers = [...supplierRows]
-        .sort((a, b) => a.ord - b.ord)
-        .map(({ ord: _ord, ...config }) => config);
-      const receiveSupplierIds = [...receiveRows].sort((a, b) => a.ord - b.ord).map((row) => row.supplierId);
+  private async readCurrent(): Promise<CurrentState> {
+    const [suppliersResult, addrsResult, receiveResult, selectionResult] = await this.client.transact(DOMAIN, [
+      { statementId: "sat.readSuppliers" },
+      { statementId: "sat.readAddrs" },
+      { statementId: "sat.readReceive" },
+      { statementId: "sat.readSelection" },
+    ]);
+    const addrsBySupplier = new Map<string, string[]>();
+    for (const row of addrsResult?.rows ?? []) {
+      const supplierId = String(row.supplier_id);
+      const list = addrsBySupplier.get(supplierId) ?? [];
+      list.push(String(row.multiaddr));
+      addrsBySupplier.set(supplierId, list);
+    }
+    const suppliers: SupplierRow[] = (suppliersResult?.rows ?? []).map((row) => {
+      const supplierId = String(row.supplier_id);
       return {
-        ...(suppliers.length === 0 ? {} : { suppliers }),
-        ...(selection?.defaultPublishSupplierId ? { defaultPublishSupplierId: selection.defaultPublishSupplierId } : {}),
-        ...(receiveSupplierIds.length === 0 ? {} : { receiveSupplierIds }),
+        supplierId,
+        ord: Number(row.ord),
+        name: String(row.name),
+        supplierPublicKeyHex: String(row.supplier_public_key_hex),
+        enabled: Number(row.enabled) !== 0,
+        multiaddrs: addrsBySupplier.get(supplierId) ?? [],
       };
     });
+    const receive = (receiveResult?.rows ?? []).map((row) => ({
+      supplierId: String(row.supplier_id),
+      ord: Number(row.ord),
+    }));
+    const rawDefault = selectionResult?.rows[0]?.default_publish_supplier_id;
+    return {
+      suppliers,
+      receive,
+      defaultPublishSupplierId: rawDefault === null || rawDefault === undefined ? null : String(rawDefault),
+    };
+  }
+
+  private async readConfiguration(): Promise<SatConfiguration> {
+    const current = await this.readCurrent();
+    const suppliers = current.suppliers.map(({ ord: _ord, multiaddrs, ...config }) => ({
+      ...config,
+      multiaddrs: [...multiaddrs],
+    }));
+    const receiveSupplierIds = current.receive.map((row) => row.supplierId);
+    return {
+      ...(suppliers.length === 0 ? {} : { suppliers }),
+      ...(current.defaultPublishSupplierId ? { defaultPublishSupplierId: current.defaultPublishSupplierId } : {}),
+      ...(receiveSupplierIds.length === 0 ? {} : { receiveSupplierIds }),
+    };
   }
 
   async load(): Promise<SatSubscriptionStateSnapshot> {
@@ -239,38 +273,56 @@ export class SatSubscriptionRepository {
     const desiredSuppliers = (setting.suppliers ?? []).map((config, ord) => ({ ...cloneSupplier(config), ord }));
     const desiredReceive = (setting.receiveSupplierIds ?? []).map((supplierId, ord) => ({ supplierId, ord }));
     const desiredDefault = setting.defaultPublishSupplierId ?? null;
-    // 删除供应商与引用修正同事务完成（细则 §三 sat 行）。
-    await this.database.run([SAT_SUPPLIERS_STORE, SAT_RECEIVE_STORE, SAT_SELECTION_STORE], "readwrite", async (tx) => {
-      const suppliersStore = tx.objectStore(SAT_SUPPLIERS_STORE);
-      const receiveStore = tx.objectStore(SAT_RECEIVE_STORE);
-      const selectionStore = tx.objectStore(SAT_SELECTION_STORE);
-      const [currentSuppliers, currentReceive, currentSelection] = await Promise.all([
-        idbRequest(suppliersStore.getAll() as IDBRequest<SupplierRow[]>),
-        idbRequest(receiveStore.getAll() as IDBRequest<ReceiveRow[]>),
-        idbRequest(selectionStore.get(SAT_SELECTION_KEY) as IDBRequest<SelectionRow | undefined>),
-      ]);
-      const desiredById = new Map(desiredSuppliers.map((row) => [row.supplierId, row] as const));
-      for (const row of currentSuppliers) {
-        const desired = desiredById.get(row.supplierId);
-        if (!desired) suppliersStore.delete(row.supplierId);
-        else if (JSON.stringify(row) !== JSON.stringify(desired)) suppliersStore.put(desired);
+    const current = await this.readCurrent();
+    const steps: SqliteStep[] = [];
+    const currentById = new Map(current.suppliers.map((row) => [row.supplierId, row] as const));
+    const desiredById = new Map(desiredSuppliers.map((row) => [row.supplierId, row] as const));
+
+    // 1) 供应商行：新增或字段/顺序变化才写；2) 地址明细按供应商整组差分；
+    // 3) 删除供应商（地址/接收入口随 FK 级联，默认发布引用 SET NULL）；
+    // 4) 接收入口差分；5) 默认发布引用。显式步骤与 FK 级联结果一致、可审计。
+    for (const desired of desiredSuppliers) {
+      const existing = currentById.get(desired.supplierId);
+      if (!existing
+        || existing.ord !== desired.ord
+        || existing.name !== desired.name
+        || existing.supplierPublicKeyHex !== desired.supplierPublicKeyHex
+        || existing.enabled !== desired.enabled) {
+        steps.push({
+          statementId: "sat.upsertSupplier",
+          params: [desired.supplierId, desired.ord, desired.name, desired.supplierPublicKeyHex, desired.enabled ? 1 : 0],
+        });
       }
-      for (const row of desiredSuppliers) {
-        if (!currentSuppliers.some((current) => current.supplierId === row.supplierId)) suppliersStore.put(row);
+      const existingAddrs = existing?.multiaddrs ?? [];
+      if (JSON.stringify(existingAddrs) !== JSON.stringify(desired.multiaddrs)) {
+        if (existing) steps.push({ statementId: "sat.deleteAddrs", params: [desired.supplierId] });
+        desired.multiaddrs.forEach((multiaddr, ord) => {
+          steps.push({ statementId: "sat.upsertAddr", params: [desired.supplierId, ord, multiaddr] });
+        });
       }
-      const desiredReceiveById = new Map(desiredReceive.map((row) => [row.supplierId, row] as const));
-      for (const row of currentReceive) {
-        const desired = desiredReceiveById.get(row.supplierId);
-        if (!desired) receiveStore.delete(row.supplierId);
-        else if (row.ord !== desired.ord) receiveStore.put(desired);
+    }
+    for (const row of current.suppliers) {
+      if (!desiredById.has(row.supplierId)) {
+        steps.push({ statementId: "sat.deleteSupplier", params: [row.supplierId] });
       }
-      for (const row of desiredReceive) {
-        if (!currentReceive.some((current) => current.supplierId === row.supplierId)) receiveStore.put(row);
+    }
+    const desiredReceiveById = new Map(desiredReceive.map((row) => [row.supplierId, row] as const));
+    const currentReceiveById = new Map(current.receive.map((row) => [row.supplierId, row] as const));
+    for (const row of current.receive) {
+      if (!desiredReceiveById.has(row.supplierId)) {
+        steps.push({ statementId: "sat.deleteReceive", params: [row.supplierId] });
       }
-      if ((currentSelection?.defaultPublishSupplierId ?? null) !== desiredDefault) {
-        selectionStore.put({ key: SAT_SELECTION_KEY, defaultPublishSupplierId: desiredDefault });
+    }
+    for (const desired of desiredReceive) {
+      const existing = currentReceiveById.get(desired.supplierId);
+      if (!existing || existing.ord !== desired.ord) {
+        steps.push({ statementId: "sat.upsertReceive", params: [desired.supplierId, desired.ord] });
       }
-    });
+    }
+    if (current.defaultPublishSupplierId !== desiredDefault) {
+      steps.push({ statementId: "sat.upsertSelection", params: [desiredDefault] });
+    }
+    if (steps.length > 0) await this.client.transact(DOMAIN, steps);
     this.lastSerializedSetting = serialized;
   }
 

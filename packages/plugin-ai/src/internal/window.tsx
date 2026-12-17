@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
 import windowContract from "../public/window.js";
@@ -321,7 +321,7 @@ const aiSetup: PluginSetup = async ctx => {
   const identity = bindWalletIdentity(state);
   const assertActive = () => { ctx.scope.assertActive(); identity.assertActive(); };
   const network = () => { assertActive(); return identity.identity.bsvNetwork; };
-  const repo = createAiRepository(await ownDatabase(ctx.consumer, ctx.scope), ctx.capability(VAULT_LOCAL_SECRET_CAPABILITY), assertActive, network);
+  const repo = createAiRepository(await ownSqliteDatabase(ctx.consumer, ctx.scope), ctx.capability(VAULT_LOCAL_SECRET_CAPABILITY), assertActive, network);
   const page = ctx.capability(PAGE_UI_RENDERER_CAPABILITY);
   let result: { conversationId: string; view: WorkspaceResultView } | undefined;
   const runtime = new AiRuntime(repo, assertActive, (conversationId, artifact) => {

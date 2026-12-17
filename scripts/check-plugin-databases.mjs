@@ -46,6 +46,7 @@ const BANNED = [
 
 const OPEN_ALLOWED = new Set([
   "packages/runtime/src/storage/pluginDatabase.ts",
+  "packages/runtime/src/storage/msfileKv.ts",
 ]);
 
 const catalogIds = new Set(
@@ -75,6 +76,12 @@ for (const scanRoot of scanRoots) {
     if (/\b(?:open|deleteDatabase)\(\s*["']keymaster\.(wallet|local|msfile\.shared|msfile\.system)["']/u.test(text)
       || /_DATABASE_NAME\s*=\s*["']keymaster\.(wallet|local|msfile\.)/u.test(text)) {
       recordViolation(file, "legacy database name used as a database name");
+    }
+    const sqliteConfined = rel === "packages/runtime/src/storage/sqlite/dbWorker.ts"
+      || rel === "packages/runtime/src/storage/sqlite/wasm-url.d.ts"
+      || rel === "packages/runtime/package.json";
+    if (text.includes("@sqlite.org/sqlite-wasm") && !sqliteConfined) {
+      recordViolation(file, "sqlite-wasm is confined to the runtime DB worker");
     }
     const databaseFile = /(?:^|\/)database\.ts$/u.test(rel) && rel.startsWith("packages/plugin-");
     if (databaseFile) {

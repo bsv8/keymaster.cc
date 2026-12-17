@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { BITFS_FUNDING } from "@keymaster/plugin-p2pkh/public/funding";
 import { BITFS_FILE_SETTINGS } from "../../msfile/public/bitfs.js";
 import type { createBitfsBindings } from "./bindings.js";
@@ -25,7 +25,7 @@ export default function createBitfsWorkerPlugin(ports: {
     const wallet = context.capability(VAULT_WALLET_STATE_CAPABILITY).bind(context.consumer, context.scope).snapshot();
     if (!wallet.activePublicKeyHex) throw new Error("BitFS requires an active owner");
     const settings = context.capability(BITFS_FILE_SETTINGS);
-    const database = await ownDatabase(context.consumer, context.scope);
+    const database = await ownSqliteDatabase(context.consumer, context.scope);
     const release = ports.bind({
       database,
       funding() {

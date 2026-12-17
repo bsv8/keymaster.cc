@@ -1,11 +1,11 @@
-import type { PluginDatabaseConnection } from "@keymaster/contracts";
+import type { SqliteDomainClient } from "@keymaster/contracts";
 import { createSatSubscriptionRepository } from "./storage/satRepository.js";
 import { createSatSubscriptionState } from "./satState.js";
 import { applyDefaultSatSupplier, type SatDefaultNetwork } from "./defaults.js";
 import { createSatSubscriptionProvider, type SatSubscriptionTransport, type SatSubscriptionHandle } from "./satProvider.js";
 
 export interface SatWorkerServicesDependencies {
-  database: PluginDatabaseConnection;
+  database: SqliteDomainClient;
   ownerPublicKeyHex: string;
   ownerGeneration: number;
   ownerSessionEpoch: string;

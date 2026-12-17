@@ -2,7 +2,7 @@
 // 调度与签名由 Worker 侧驱动；锁定后停止新签名，解锁后恢复。
 // dev 保留诊断日志，生产不输出诊断内容、不记录秘密。
 
-import type { ActiveKeyCrypto, MsFileCollectorConfig, MsFileCollectorConfigInput, MsFileCollectorHealthResult, MsFileCollectorStatus, PluginDatabaseConnection } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, MsFileCollectorConfig, MsFileCollectorConfigInput, MsFileCollectorHealthResult, MsFileCollectorStatus, SqliteDomainClient } from "@keymaster/contracts";
 import {
   COLLECTOR_HEADERS,
   COLLECTOR_SIG_VERSION,
@@ -41,7 +41,7 @@ export interface CollectorSigner {
 export interface CollectorServiceDeps {
   volume: import("@keymaster/contracts").MsFileVolume;
   /** msfile 插件库连接（采集状态与端点同库）。 */
-  database: PluginDatabaseConnection | (() => Promise<PluginDatabaseConnection> | PluginDatabaseConnection);
+  database: SqliteDomainClient;
   /** 当前 owner 的 Vault 签名能力；锁定后拒绝。 */
   crypto: () => Promise<ActiveKeyCrypto>;
   /** 当前会话是否仍有效（epoch 一致且已解锁），失效即自停。 */

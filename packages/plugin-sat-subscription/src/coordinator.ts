@@ -1,6 +1,6 @@
 // SharedWorker 只使用 SatSubscription 的运行时模块，不导入 manifest/React。
 export { createSatSubscriptionRepository, emptySatSubscriptionSnapshot, SatSubscriptionRepository } from "./storage/satRepository.js";
-export { satSubscriptionDatabaseDefinition } from "./database.js";
+export { satSqliteDomain } from "./database.js";
 export { createSatSubscriptionState } from "./satState.js";
 export {
   applyDefaultSatSupplier,

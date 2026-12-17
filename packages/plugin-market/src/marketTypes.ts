@@ -46,12 +46,18 @@ export interface MarketJournal {
   changes: Array<{ kind: "submit"; sourceId: string; appPublicKeyHex: string; appVersion: string; publication: AppSourceEntry } | { kind: "invalidate"; sourceId: string; appPublicKeyHex: string }>;
 }
 
+/** 已应用摘要：只存版本与整份内容比较键；完整发布归 Protocol 目录。 */
+export interface MarketAppliedSummary {
+  appVersion: string;
+  contentKey: string;
+}
+
 export interface MarketStateDocument {
   version: 1;
   /** 已登记市场（含恰一个内置市场）。 */
   markets: MarketConfig[];
-  /** 每个市场自己的已应用清单（marketId → 公钥 → 发布）。 */
-  applied: Record<string, Record<string, AppSourceEntry>>;
+  /** 每个市场自己的已应用摘要清单（marketId → 公钥 → 摘要）。 */
+  applied: Record<string, Record<string, MarketAppliedSummary>>;
   /** 手工来源与待验证项（按 pendingId）。 */
   pending: Record<string, MarketPendingItem>;
   /** 每个市场的同步记录（marketId → 记录）。 */

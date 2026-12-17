@@ -1,8 +1,8 @@
 // Worker-safe connect storage access (持久身份仍为 protocol)。No UI/runtime barrels are imported.
 import { openConnectApplicationRepository } from "./storage/protocolStorageRepository.js";
-import type { ConnectSessionRecord, ConnectStorageRepository, PluginDatabaseConnection, SettingsService } from "@keymaster/contracts";
+import type { ConnectSessionRecord, ConnectStorageRepository, SqliteDomainClient, SettingsService } from "@keymaster/contracts";
 
-export { protocolDatabaseDefinition } from "./database.js";
+export { protocolSqliteDomain } from "./database.js";
 
 let dbPromise: Promise<ConnectStorageRepository> | undefined;
 
@@ -13,10 +13,10 @@ export function openConnectStorageRepository(): Promise<ConnectStorageRepository
 
 /** Worker bootstrap 注入 Connect（持久身份 protocol）自有数据库连接；标量应用打开方式仍走 Settings（可选注入）。 */
 export function configureConnectStorageRepository(
-  connection: PluginDatabaseConnection,
+  client: SqliteDomainClient,
   settings?: SettingsService
 ) {
-  const owned = openConnectApplicationRepository(connection, settings);
+  const owned = openConnectApplicationRepository(client, settings);
   dbPromise = Promise.resolve(owned.repository);
   return owned;
 }

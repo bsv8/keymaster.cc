@@ -50,6 +50,7 @@ import {
 } from "@keymaster/contracts";
 import type { MsFileLocalContentSource } from "./bitfs/localContentSource.js";
 import type { MsFileRepository } from "./storage/msfileRepository.js";
+import type { BitfsSellerPricingPort } from "./bitfs/sellerPricing.js";
 import { MsFileServiceError, msfileErrorMessage } from "./msfileErrors.js";
 import { toArrayBuffer } from "./sha256.js";
 
@@ -66,6 +67,8 @@ export interface MsFileServiceImplDeps {
   /** 当前钱包网络；所有缺省值查询以此显式网络为准，禁止默认。 */
   network: BsvNetwork;
   repository: MsFileRepository | Promise<MsFileRepository>;
+  /** 售价真值在 bitfs 域经本端口读写（MsFileService 只维护内存缓存镜像）。 */
+  sellerPricing?: BitfsSellerPricingPort;
   now?(): number;
   randomId?(): string;
   notifyStateChange?(state: MsFileServiceEventState): void;
@@ -119,6 +122,7 @@ const DEFAULT_RANDOM_ID = (): string =>
     : `${Date.now().toString(16)}-${Math.floor(Math.random() * 0xffffffff).toString(16)}`;
 
 export class MsFileServiceImpl implements MsFileService {  private readonly repository: Promise<MsFileRepository>;
+  private readonly sellerPricingPort: BitfsSellerPricingPort | undefined;
   /** 当前钱包网络；所有缺省值查询以此显式网络为准。 */
   private readonly network: BsvNetwork;
   private readonly localSource: MsFileLocalContentSource | undefined;
@@ -164,6 +168,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     this.cachedBuyerMaxPrice = msFileBitfsBuyerSettingsDefault(deps.network).maxFullBlockPriceSatoshis;
     this.arbitrationServices = (deps.arbitrationServices ?? []).map(service => Object.freeze({ ...service }));
     this.repository = Promise.resolve(deps.repository);
+    this.sellerPricingPort = deps.sellerPricing;
     this.localSource = deps.localSource;
     this.onSellerSettingsChanged = deps.onSellerSettingsChanged;
     this.now = deps.now ?? DEFAULT_NOW;
@@ -272,13 +277,19 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     for (const listener of this.listeners) listener();
   }
 
+  private pricing(): BitfsSellerPricingPort {
+    if (!this.sellerPricingPort) throw new Error("MSFile seller pricing is unavailable");
+    return this.sellerPricingPort;
+  }
+
   private async refreshCaches(): Promise<void> {
     try {
       const repository = await this.repository;
+      const pricing = this.pricing();
       const [settingsRow, sellerSystemPrices, pricedEntries] = await Promise.all([
         repository.getGlobalSettings(),
-        repository.getSellerSystemPrices(),
-        repository.listSellerPricedEntries(),
+        pricing.getSellerSystemPrices(),
+        pricing.listSellerPricedEntries(),
       ]);
       this.cachedSettings = settingsRow
         ? canonicalSettingsRow(settingsRow, this.network)
@@ -384,8 +395,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   async updateSellerSystemPrices(price: MsFileSellerFilePrice): Promise<void> {
     await this.ensureReady();
     const normalizedPrice = this.normalizeSellerPricePair(price);
-    const repository = await this.repository;
-    await repository.setSellerSystemPrices(normalizedPrice);
+    await this.pricing().setSellerSystemPrices(normalizedPrice);
     this.cachedSellerSystemPrices = normalizedPrice;
   }
 
@@ -393,8 +403,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   async resetSellerSystemPrices(): Promise<void> {
     await this.ensureReady();
     if (!this.cachedSellerSystemPrices) return;
-    const repository = await this.repository;
-    await repository.resetSellerSystemPrices();
+    await this.pricing().resetSellerSystemPrices();
     this.cachedSellerSystemPrices = null;
   }
 
@@ -425,8 +434,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     const normalizedSeedHash = seedHashHex.trim().toLowerCase();
     if (!isValidMsFileHashHex(normalizedSeedHash)) throw new Error("MSFile 逐文件售价的 Seed Hash 不合法");
     const normalizedPrice = this.normalizeSellerPricePair(price);
-    const repository = await this.repository;
-    await repository.setSellerFilePrice(normalizedSeedHash, normalizedPrice);
+    await this.pricing().setSellerFilePrice(normalizedSeedHash, normalizedPrice);
     this.cachedSellerFilePrices.set(normalizedSeedHash, normalizedPrice);
   }
 
@@ -436,8 +444,7 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     const normalizedSeedHash = seedHashHex.trim().toLowerCase();
     if (!isValidMsFileHashHex(normalizedSeedHash)) throw new Error("MSFile 逐文件售价的 Seed Hash 不合法");
     if (!this.cachedSellerFilePrices.has(normalizedSeedHash)) return;
-    const repository = await this.repository;
-    await repository.resetSellerFilePrice(normalizedSeedHash);
+    await this.pricing().resetSellerFilePrice(normalizedSeedHash);
     this.cachedSellerFilePrices.delete(normalizedSeedHash);
   }
 

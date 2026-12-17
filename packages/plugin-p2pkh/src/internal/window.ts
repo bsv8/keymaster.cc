@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { resourcePorts } from "../public/resources.js";
 import type { P2pkhWalletResource, ReadinessState } from "../public/p2pkhContracts.js";
 import { views } from "../public/views.js";
@@ -659,7 +659,7 @@ const p2pkhPluginDefinition = {
     const protectedOutpoints = ctx.capability(PROTECTED_OUTPOINT_REGISTRY_CAPABILITY);
     // 窗口只持本库连接做只读分页（历史 200 / 本地 500 经 service）与观测读；
     // 内存投影按 realm 隔离，持久真值只有数据库，不另建内存责任副本。连接不关闭。
-    const database = await ownDatabase(ctx.consumer, ctx.scope);
+    const database = await ownSqliteDatabase(ctx.consumer, ctx.scope);
     const centralBroadcastService: CentralBroadcastService = createCentralBroadcastService({
       binding: walletBinding,
       coordinator: { p2pkhBroadcast: assemblyBroadcast },

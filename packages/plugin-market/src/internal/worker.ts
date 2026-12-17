@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { assemblePlugin } from "webloom-framework";
 import contract from "../public/worker.js";
 import { VAULT_WALLET_STATE_CAPABILITY, requireUnlockedWalletIdentity, serviceBaseUrl, getMarketDefaults, type BsvNetwork, CONNECT_APP_SOURCE_BATCH_CAPABILITY, MANUAL_SOURCE_ID, DEFAULT_MARKET_SOURCE_ID, traceDev, type AppSourceChangeResult, type ConnectAppSourceBatch, type AppSourceChange } from "@keymaster/contracts";
@@ -26,7 +26,7 @@ export default function createMarketWorkerPlugin(_input: undefined) {
   return assemblePlugin(contract, "shared-worker", async ctx => {
     const wallet = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
     const network = (): BsvNetwork => requireUnlockedWalletIdentity(wallet.snapshot()).bsvNetwork;
-    const database = await ownDatabase(ctx.consumer, ctx.scope);
+    const database = await ownSqliteDatabase(ctx.consumer, ctx.scope);
     const repository = openMarketRepository(database, network);
     // setup 可能早于钱包就绪：初始占位不含任何市场缺省（不得猜测 main），
     // 首次就绪时载入持久化记录，无记录才按显式网络重建缺省。
@@ -149,7 +149,10 @@ export default function createMarketWorkerPlugin(_input: undefined) {
         const result = results[index];
         if (!result) continue;
         if (result.status === "applied" || result.status === "unchanged") {
-          if (change.kind === "submit") doc.applied[marketId]![change.appPublicKeyHex] = structuredClone(change.publication as AppSourceEntry);
+          if (change.kind === "submit") {
+            const publication = change.publication as AppSourceEntry;
+            doc.applied[marketId]![change.appPublicKeyHex] = { appVersion: publication.appVersion, contentKey: marketContentKey(publication) };
+          }
           else delete doc.applied[marketId]![change.appPublicKeyHex];
         } else {
           rejected.push({ sourceId: result.sourceId, appPublicKeyHex: result.appPublicKeyHex, status: result.status, ...(result.reason ? { reason: result.reason } : {}) });
@@ -244,7 +247,7 @@ export default function createMarketWorkerPlugin(_input: undefined) {
           for (const entry of entries) {
             const key = entry.appPublicKeyHex;
             const old = applied[key];
-            if (!old || marketContentKey(old) !== marketContentKey(entry)) {
+            if (!old || old.contentKey !== marketContentKey(entry)) {
               changes.push({ kind: "submit", sourceId: marketId, appPublicKeyHex: entry.appPublicKeyHex, appVersion: entry.appVersion, publication: structuredClone(entry) });
             }
           }
@@ -497,7 +500,7 @@ export default function createMarketWorkerPlugin(_input: undefined) {
         // 市场在收敛期间被移除：直接返回，不写任何状态。
         if (!state.markets.some(m => m.id === marketId)) throw new Error("市场不存在");
         const applied = state.applied[marketId] ?? {};
-        const changes: AppSourceChange[] = Object.values(applied).map(entry => ({ kind: "invalidate", sourceId: marketId, appPublicKeyHex: entry.appPublicKeyHex }));
+        const changes: AppSourceChange[] = Object.keys(applied).map(appPublicKeyHex => ({ kind: "invalidate", sourceId: marketId, appPublicKeyHex }));
         const results = await commitMarketChanges(marketId, changes);
         await commitWrite(
           () => repository.deleteMarket(marketId, revision),

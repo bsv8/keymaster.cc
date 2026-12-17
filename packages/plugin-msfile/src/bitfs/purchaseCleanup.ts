@@ -1,31 +1,20 @@
-import { idbRequest } from "@keymaster/runtime/storage";
+import type { SqliteDomainClient, SqliteStep } from "@keymaster/contracts";
 import { createBitfsSessionJournal } from "./sessionJournal.js";
 import { createBitfsPurchaseTasks } from "./purchaseTasks.js";
 import { deleteBitfsBuyerDownloadPlan } from "./buyerDownloadPlan.js";
 import { deleteSchedulerTask } from "./schedulerHost/store.js";
 import type { BitfsFundingAccount, BitfsFundingLedger } from "./funding.js";
-import {
-  BITFS_ARBITRATION_RECORDS_STORE,
-  BITFS_EVIDENCE_STORE,
-  BITFS_FUNDING_ACCOUNTS_STORE,
-  BITFS_RECOVERY_CONTENT_STORE,
-  BITFS_SESSIONS_STORE,
-  BITFS_TX_OUTBOX_STORE,
-  BITFS_TX_RAW_STORE,
-} from "./database.js";
-import { resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
 import type { BitfsStagingContent } from "./windowContent.js";
 import { bitfsSessionNeedsFundingRecovery, bitfsContentLockKey, withBitfsContentLock, markBitfsDeletedHistory, completeBitfsHistoryDeletion, readBitfsErasableHistory, readBitfsHiddenHistory } from "./purchaseRetention.js";
 
 /** 清理用户明确选定的文件/采购历史。未结池仍是执行时原有账本记录，绝不在此创建池。 */
 export async function deleteBitfsPurchaseData(input: {
-  database: ConnectionProvider; staging: BitfsStagingContent; ledger: BitfsFundingLedger;
+  database: SqliteDomainClient; staging: BitfsStagingContent; ledger: BitfsFundingLedger;
   owner: string; seed: string; sessionId?: string; assertActive(): void;
 }) {
   const { database, staging, ledger, owner, seed } = input;
   if (!/^(02|03)[0-9a-f]{64}$/.test(owner) || !/^[0-9a-f]{64}$/.test(seed)) throw new Error("采购删除身份无效");
-  const connection = await resolveConnection(database);
-  return withBitfsContentLock(bitfsContentLockKey(database, owner, seed), async () => {
+  return withBitfsContentLock(bitfsContentLockKey(owner, seed), async () => {
     input.assertActive();
     const sessions = createBitfsSessionJournal(database);
     const all: Awaited<ReturnType<typeof sessions.list>> = [];
@@ -42,9 +31,8 @@ export async function deleteBitfsPurchaseData(input: {
     const selected = all.filter(s => s.ownerPublicKeyHex === owner && (!targetIds || targetIds.has(s.sessionId)));
     const accounts: BitfsFundingAccount[] = [];
     for (const network of ["main", "test"] as const) {
-      const exists = await connection.run([BITFS_FUNDING_ACCOUNTS_STORE], "readonly", (tx) =>
-        idbRequest(tx.objectStore(BITFS_FUNDING_ACCOUNTS_STORE).get([network, seed]) as IDBRequest<unknown>));
-      if (exists !== undefined) accounts.push(await ledger.getAccount({ ownerPublicKeyHex: owner, seedHashHex: seed, network, nowMs: Date.now() }));
+      const exists = await database.query("bitfs", "bitfs.getFundingAccount", [network, seed]);
+      if (exists[0] !== undefined) accounts.push(await ledger.getAccount({ ownerPublicKeyHex: owner, seedHashHex: seed, network, nowMs: Date.now() }));
     }
     const previouslyErasable = await readBitfsErasableHistory(database, seed);
     const retained = selected.filter(s => {
@@ -68,32 +56,29 @@ export async function deleteBitfsPurchaseData(input: {
     for (const account of accounts) await ledger.forgetClosedPools({ ownerPublicKeyHex: owner, seedHashHex: seed, network: account.network, poolIds: [...removedIds], nowMs: Date.now() });
     const beforeTxids = new Set(accounts.flatMap(a => a.transactions.map(t => t.txid)));
     const referencedTxids = new Set<string>();
-    const accountRows = await connection.run([BITFS_FUNDING_ACCOUNTS_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(BITFS_FUNDING_ACCOUNTS_STORE).getAll() as IDBRequest<Array<{ network: "main" | "test"; seedHashHex: string; record: { ownerPublicKeyHex: string } }>>));
+    const accountRows = await database.query("bitfs", "bitfs.listFundingAccounts");
     for (const row of accountRows) {
-      const account = await ledger.getAccount({ ownerPublicKeyHex: row.record.ownerPublicKeyHex, seedHashHex: row.seedHashHex, network: row.network, nowMs: Date.now() });
+      const account = await ledger.getAccount({ ownerPublicKeyHex: String(row.owner_public_key_hex), seedHashHex: String(row.seed_hash), network: String(row.network) as "main" | "test", nowMs: Date.now() });
       for (const pool of account.pools) { referencedTxids.add(pool.fundingTxid); if (pool.recoveryTxid) referencedTxids.add(pool.recoveryTxid); }
       for (const tx of account.transactions) { referencedTxids.add(tx.txid); for (const outpoint of tx.inputOutpoints) referencedTxids.add(outpoint.split(":")[0]!); }
     }
     for (const record of all.filter(s => !removedIds.has(s.sessionId))) if (record.pendingTxid) referencedTxids.add(record.pendingTxid);
+    const txDeleteSteps: SqliteStep[] = [];
     for (const txid of beforeTxids) if (!referencedTxids.has(txid)) {
-      await connection.run([BITFS_TX_OUTBOX_STORE, BITFS_TX_RAW_STORE], "readwrite", async (tx) => {
-        await idbRequest(tx.objectStore(BITFS_TX_OUTBOX_STORE).delete(txid) as IDBRequest<undefined>);
-        await idbRequest(tx.objectStore(BITFS_TX_RAW_STORE).delete(txid) as IDBRequest<undefined>);
-      });
+      txDeleteSteps.push(
+        { statementId: "bitfs.deleteTxOutbox", params: [txid] },
+        { statementId: "bitfs.deleteTxRaw", params: [txid] },
+      );
     }
+    if (txDeleteSteps.length) await database.transact("bitfs", txDeleteSteps);
     for (const sessionId of removedIds) {
       input.assertActive();
-      await connection.run([BITFS_EVIDENCE_STORE, BITFS_ARBITRATION_RECORDS_STORE, BITFS_SESSIONS_STORE, BITFS_RECOVERY_CONTENT_STORE], "readwrite", async (tx) => {
-        const evidence = tx.objectStore(BITFS_EVIDENCE_STORE);
-        const evidenceKeys = await idbRequest(evidence.getAllKeys(IDBKeyRange.bound([sessionId, ""], [sessionId, "\uffff"])) as IDBRequest<IDBValidKey[]>);
-        for (const key of evidenceKeys) await idbRequest(evidence.delete(key) as IDBRequest<undefined>);
-        await idbRequest(tx.objectStore(BITFS_ARBITRATION_RECORDS_STORE).delete(sessionId) as IDBRequest<undefined>);
-        await idbRequest(tx.objectStore(BITFS_SESSIONS_STORE).delete(sessionId) as IDBRequest<undefined>);
-        const recovery = tx.objectStore(BITFS_RECOVERY_CONTENT_STORE);
-        const recoveryKeys = await idbRequest(recovery.getAllKeys(IDBKeyRange.bound([sessionId, ""], [sessionId, "\uffff"])) as IDBRequest<IDBValidKey[]>);
-        for (const key of recoveryKeys) await idbRequest(recovery.delete(key) as IDBRequest<undefined>);
-      });
+      await database.transact("bitfs", [
+        { statementId: "bitfs.deleteEvidenceBySession", params: [sessionId] },
+        { statementId: "bitfs.deleteArbitrationRecord", params: [sessionId] },
+        { statementId: "bitfs.deleteSession", params: [sessionId] },
+        { statementId: "bitfs.deleteRecoveryContentBySession", params: [sessionId] },
+      ]);
     }
     for (const task of taskRows) {
       if (!task.sessionIds.some(id => removedIds.has(id) || selected.some(s => s.sessionId === id))) continue;

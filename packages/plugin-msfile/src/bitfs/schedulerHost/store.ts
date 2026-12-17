@@ -1,8 +1,9 @@
 // 内核快照 + 命令 outbox 的原子持久化；沿用 bitfs-journal 的条件写（CAS）约定。
 
-import { idbRequest } from "@keymaster/runtime/storage";
-import { BITFS_SCHEDULER_OUTBOX_STORE, BITFS_SCHEDULER_TASKS_STORE } from "../database.js";
-import { dbConflict, isDbConflict, resolveConnection, sameJson, type ConnectionProvider } from "../../storage/rowStore.js";
+import type { SqliteDomainClient, SqliteRow, SqliteStep } from "@keymaster/contracts";
+import { isDbConflict, sameJson } from "../../storage/rowStore.js";
+
+const DOMAIN = "bitfs";
 import type { Command, State } from "keymaster-trade-scheduler";
 
 const FORMAT = "keymaster.scheduler-host";
@@ -93,62 +94,69 @@ interface SchedulerOutboxRow {
 }
 
 /** 按 Seed 与状态索引列出任务快照（不读 outbox 命令原文）。 */
-export async function listSchedulerTaskSnapshots(connectionProvider: ConnectionProvider, input: {
+export async function listSchedulerTaskSnapshots(client: SqliteDomainClient, input: {
   seedHashHex?: string;
   state?: string;
 }): Promise<SchedulerStoredSnapshot[]> {
-  const connection = await resolveConnection(connectionProvider);
-  return connection.run([BITFS_SCHEDULER_TASKS_STORE], "readonly", async (tx) => {
-    const store = tx.objectStore(BITFS_SCHEDULER_TASKS_STORE);
-    let rows: SchedulerTaskRow[];
-    if (input.seedHashHex !== undefined && input.state !== undefined) {
-      rows = await idbRequest(store.index("bySeedState").getAll(IDBKeyRange.bound([input.seedHashHex, input.state, ""], [input.seedHashHex, input.state, "\uffff"])) as IDBRequest<SchedulerTaskRow[]>);
-    } else if (input.seedHashHex !== undefined) {
-      rows = await idbRequest(store.index("bySeedState").getAll(IDBKeyRange.bound([input.seedHashHex, "", ""], [input.seedHashHex, "\uffff", "\uffff"])) as IDBRequest<SchedulerTaskRow[]>);
-    } else if (input.state !== undefined) {
-      rows = await idbRequest(store.index("bySeedState").getAll(IDBKeyRange.bound(["", input.state, ""], ["\uffff", input.state, "\uffff"])) as IDBRequest<SchedulerTaskRow[]>);
-    } else {
-      rows = await idbRequest(store.getAll() as IDBRequest<SchedulerTaskRow[]>);
-    }
-    return rows.map((row) => row.snapshot);
-  });
+  const [statementId, params] = input.seedHashHex !== undefined && input.state !== undefined
+    ? ["bitfs.listSchedulerTasksBySeedState", [input.seedHashHex, input.state]]
+    : input.seedHashHex !== undefined
+      ? ["bitfs.listSchedulerTasksBySeed", [input.seedHashHex]]
+      : input.state !== undefined
+        ? ["bitfs.listSchedulerTasksByState", [input.state]]
+        : ["bitfs.listSchedulerTasksAll", undefined] as const;
+  const rows = await client.query(DOMAIN, statementId, params);
+  return rows.map((row) => rowToSnapshot(row));
+}
+
+function rowToSnapshot(row: SqliteRow): SchedulerStoredSnapshot {
+  return JSON.parse(String(row.snapshot_json)) as SchedulerStoredSnapshot;
 }
 
 /** 删除一个调度任务的快照与 outbox 行。 */
-export async function deleteSchedulerTask(connectionProvider: ConnectionProvider, taskId: string): Promise<void> {
-  const connection = await resolveConnection(connectionProvider);
-  await connection.run([BITFS_SCHEDULER_TASKS_STORE, BITFS_SCHEDULER_OUTBOX_STORE], "readwrite", async (tx) => {
-    await idbRequest(tx.objectStore(BITFS_SCHEDULER_TASKS_STORE).delete(taskId) as IDBRequest<undefined>);
-    const outbox = tx.objectStore(BITFS_SCHEDULER_OUTBOX_STORE);
-    const keys = await idbRequest(outbox.getAllKeys(IDBKeyRange.bound([taskId, ""], [taskId, "\uffff"])) as IDBRequest<IDBValidKey[]>);
-    for (const key of keys) await idbRequest(outbox.delete(key) as IDBRequest<undefined>);
-  });
+export async function deleteSchedulerTask(client: SqliteDomainClient, taskId: string): Promise<void> {
+  await client.transact(DOMAIN, [
+    { statementId: "bitfs.deleteSchedulerTask", params: [taskId] },
+    { statementId: "bitfs.deleteSchedulerOutboxByTask", params: [taskId] },
+  ]);
 }
 
 export function createSchedulerSnapshotStore(input: {
-  database: ConnectionProvider;
+  database: SqliteDomainClient;
   ownerPublicKeyHex: string;
   network: string;
   taskId: string;
 }): SchedulerSnapshotStore {
+  const client = input.database;
   const owner = input.ownerPublicKeyHex.toLowerCase();
   const network = input.network;
   const taskId = input.taskId;
   const lockKey = `${owner}:${network}:${taskId}`;
 
-  const loadAt = async (tx: IDBTransaction): Promise<SchedulerLoadedSnapshot | undefined> => {
-    const row = await idbRequest(tx.objectStore(BITFS_SCHEDULER_TASKS_STORE).get(taskId) as IDBRequest<SchedulerTaskRow | undefined>);
+  const loadLoaded = async (): Promise<SchedulerLoadedSnapshot | undefined> => {
+    const [taskResult, outboxResult] = await client.transact(DOMAIN, [
+      { statementId: "bitfs.getSchedulerTask", params: [taskId] },
+      { statementId: "bitfs.listSchedulerOutbox", params: [taskId] },
+    ]);
+    const row = taskResult?.rows[0];
     if (!row) return undefined;
-    const outboxRows = await idbRequest(tx.objectStore(BITFS_SCHEDULER_OUTBOX_STORE).getAll(IDBKeyRange.bound([taskId, ""], [taskId, "\uffff"])) as IDBRequest<SchedulerOutboxRow[]>);
-    const snapshot = validate(row.snapshot, owner, network, taskId);
-    snapshot.outbox = outboxRows.sort((a, b) => a.ord - b.ord).map((entry) => entry.command);
+    const snapshot = validate(JSON.parse(String(row.snapshot_json)) as SchedulerStoredSnapshot, owner, network, taskId);
+    snapshot.outbox = (outboxResult?.rows ?? [])
+      .map((entry) => ({
+        ord: Number(entry.ord),
+        command: {
+          commandId: String(entry.command_id),
+          type: String(entry.command_type),
+          revision: Number(entry.command_revision),
+          command: JSON.parse(String(entry.command_json)) as Command,
+        } as SchedulerOutboxEntry,
+      }))
+      .sort((a, b) => a.ord - b.ord)
+      .map((entry) => entry.command);
     return { snapshot, storageRevision: String(row.revision) };
   };
 
-  const read = async (): Promise<SchedulerLoadedSnapshot | undefined> => {
-    const connection = await resolveConnection(input.database);
-    return connection.run([BITFS_SCHEDULER_TASKS_STORE, BITFS_SCHEDULER_OUTBOX_STORE], "readonly", (tx) => loadAt(tx));
-  };
+  const read = async (): Promise<SchedulerLoadedSnapshot | undefined> => loadLoaded();
 
   return {
     load: read,
@@ -161,38 +169,38 @@ export function createSchedulerSnapshotStore(input: {
       try {
         for (let attempt = 0; attempt < 8; attempt += 1) {
           try {
-            const connection = await resolveConnection(input.database);
-            return await connection.run([BITFS_SCHEDULER_TASKS_STORE, BITFS_SCHEDULER_OUTBOX_STORE], "readwrite", async (tx) => {
-              const stored = await loadAt(tx);
-              const next: SchedulerStoredSnapshot = {
-                format: FORMAT, version: VERSION, ownerPublicKeyHex: owner, network, taskId,
-                seedHashHex: state.seedHash, state, outbox: outbox.map((entry) => ({ ...entry })),
-                revision: (stored?.snapshot.revision ?? 0) + 1,
-              };
-              const taskRow: SchedulerTaskRow = {
-                taskId, seedHashHex: state.seedHash, state: stateViewState(state),
-                ownerPublicKeyHex: owner, network, revision: next.revision,
-                snapshot: { ...next, outbox: [] },
-              };
-              const tasks = tx.objectStore(BITFS_SCHEDULER_TASKS_STORE);
-              const existing = await idbRequest(tasks.get(taskId) as IDBRequest<SchedulerTaskRow | undefined>);
-              if ((existing?.revision ?? 0) !== (stored?.snapshot.revision ?? 0)) throw dbConflict("调度器快照并发修改冲突");
-              await idbRequest(tasks.put(taskRow) as IDBRequest<IDBValidKey>);
-              const outboxStore = tx.objectStore(BITFS_SCHEDULER_OUTBOX_STORE);
-              const before = new Map((stored?.snapshot.outbox ?? []).map((entry) => [entry.commandId, entry]));
-              const afterIds = new Set<string>();
-              for (let ord = 0; ord < next.outbox.length; ord += 1) {
-                const entry = next.outbox[ord]!;
-                afterIds.add(entry.commandId);
-                if (!sameJson(before.get(entry.commandId), entry)) {
-                  await idbRequest(outboxStore.put({ taskId, commandId: entry.commandId, ord, command: entry } satisfies SchedulerOutboxRow) as IDBRequest<IDBValidKey>);
-                }
+            const stored = await loadLoaded();
+            const next: SchedulerStoredSnapshot = {
+              format: FORMAT, version: VERSION, ownerPublicKeyHex: owner, network, taskId,
+              seedHashHex: state.seedHash, state, outbox: outbox.map((entry) => ({ ...entry })),
+              revision: (stored?.snapshot.revision ?? 0) + 1,
+            };
+            const steps: SqliteStep[] = [{
+              statementId: "bitfs.upsertSchedulerTaskCas",
+              params: [
+                taskId, state.seedHash, stateViewState(state), owner, network, next.revision,
+                JSON.stringify({ ...next, outbox: [] }),
+                stored?.snapshot.revision ?? 0,
+              ],
+              expectChanges: 1,
+            }];
+            const before = new Map((stored?.snapshot.outbox ?? []).map((entry) => [entry.commandId, entry]));
+            const afterIds = new Set<string>();
+            for (let ord = 0; ord < next.outbox.length; ord += 1) {
+              const entry = next.outbox[ord]!;
+              afterIds.add(entry.commandId);
+              if (!sameJson(before.get(entry.commandId), entry)) {
+                steps.push({
+                  statementId: "bitfs.upsertSchedulerOutbox",
+                  params: [taskId, entry.commandId, ord, entry.type, entry.revision, JSON.stringify(entry.command)],
+                });
               }
-              for (const commandId of before.keys()) {
-                if (!afterIds.has(commandId)) await idbRequest(outboxStore.delete([taskId, commandId]) as IDBRequest<undefined>);
-              }
-              return { snapshot: next, storageRevision: String(next.revision) };
-            });
+            }
+            for (const commandId of before.keys()) {
+              if (!afterIds.has(commandId)) steps.push({ statementId: "bitfs.deleteSchedulerOutbox", params: [taskId, commandId] });
+            }
+            await client.transact(DOMAIN, steps);
+            return { snapshot: next, storageRevision: String(next.revision) };
           } catch (error) {
             if (!isDbConflict(error)) throw error;
           }

@@ -14,7 +14,7 @@ export { createWorkerIdentityProjection } from "./workerIdentityProjection.js";
 export { createWorkerActiveKeyCryptoFactory } from "./workerActiveKeyCrypto.js";
 export { createWorkerCryptoRpc } from "./workerCryptoRpc.js";
 export { executeWalletControl } from "./walletControlExecutor.js";
-export { vaultDatabaseDefinition } from "./database.js";
+export { vaultSqliteDomain } from "./database.js";
 export { createSignatureRecordRepository, type SignatureRecordRepository } from "./signatureRecordRepository.js";
 export { executeVaultOperation } from "./vaultOperationExecutor.js";
 export { createWorkerAutoLock } from "./workerAutoLock.js";

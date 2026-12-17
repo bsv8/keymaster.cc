@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import type { SatWorkerRuntimeState } from "../workerLifecycle.js";
 import { assemblePlugin, bindApi } from "webloom-framework";
 import contract from "../public/worker.js";
@@ -6,7 +6,7 @@ import { CONNECT_CHANNEL, type ConnectChannelRuntime } from "../public/api.js";
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
 import {
   SAT_SUBSCRIPTION_SERVICE_CAPABILITY,
-  type PluginDatabaseConnection,
+  type SqliteDomainClient,
 } from "@keymaster/contracts";
 
 export default function createSatSubscriptionWorkerPlugin(ports: {
@@ -19,7 +19,7 @@ export default function createSatSubscriptionWorkerPlugin(ports: {
   current(): SatWorkerRuntimeState | undefined;
   release(reason: string): Promise<void>;
   bindBridge(bridge: () => WindowP2pExecutorBridge | undefined): () => void;
-  start(instanceId: string, database: PluginDatabaseConnection, assertActive: () => void): Promise<SatWorkerRuntimeState>;
+  start(instanceId: string, database: SqliteDomainClient, assertActive: () => void): Promise<SatWorkerRuntimeState>;
 }) {
   return assemblePlugin(contract, "shared-worker", async context => {
     const bridge = {
@@ -28,7 +28,7 @@ export default function createSatSubscriptionWorkerPlugin(ports: {
     };
     const offBridge = ports.bindBridge(() => { context.scope.assertActive(); return bridge; });
     context.scope.onRevoke(offBridge);
-    const database = await ownDatabase(context.consumer, context.scope);
+    const database = await ownSqliteDatabase(context.consumer, context.scope);
     const runtime = await ports.start(context.instanceId, database, () => context.scope.assertActive());
     // Host 等待真正的退出 Promise；清理失败进入生命周期错误状态。
     let cleanup: Promise<void> | undefined;

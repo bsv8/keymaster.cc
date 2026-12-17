@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
@@ -6,7 +6,7 @@ import windowContract from "../public/window.js";
 import workerContract from "../public/worker.js";
 import { createElement } from "react";
 import { installWindowP2pExecutor } from "@keymaster/window-network/window";
-import { BITFS_COORDINATOR_CLIENT_BINDING_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, MSFILE_SERVICE_CAPABILITY, OWNED_RESOURCE_ACCESS_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, P2PKH_PROTOCOL_SPEND_CAPABILITY, type PluginDatabaseConnection, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
+import { BITFS_COORDINATOR_CLIENT_BINDING_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, MSFILE_SERVICE_CAPABILITY, OWNED_RESOURCE_ACCESS_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, P2PKH_PROTOCOL_SPEND_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, type PluginManifest, type PluginSetup, type SqliteDomainClient } from "@keymaster/contracts";
 import { MSFILE_CONTENT_CAPABILITY } from "../../msfileContent.js";
 import { MsFileResourceProvider } from "../../MsFileResourceContext.js";
 import { BitfsBuyPage } from "../../MsFileHomeFileWidget.js";
@@ -41,8 +41,21 @@ const bitfs = {
     configureBitfsDebug(diagnosticsEnabled);
     ctx.onDispose(() => configureBitfsDebug(false));
     const coordinator = ctx.capability(BITFS_COORDINATOR_CLIENT_BINDING_CAPABILITY).bind(ctx.consumer, ctx.scope);
-    let boundDatabase: Promise<PluginDatabaseConnection> | undefined;
-    const database = () => boundDatabase ??= ownDatabase(ctx.consumer, ctx.scope);
+    const walletState = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
+    let boundDatabase: Promise<SqliteDomainClient> | undefined;
+    let resolvedDatabase: SqliteDomainClient | undefined;
+    const getDatabase = async (): Promise<SqliteDomainClient> =>
+      resolvedDatabase ??= await (boundDatabase ??= ownSqliteDatabase(ctx.consumer, ctx.scope));
+    const database: SqliteDomainClient = {
+      query: (domain, statementId, params) => getDatabase().then((client) => client.query(domain, statementId, params)),
+      execute: (domain, statementId, params) => getDatabase().then((client) => client.execute(domain, statementId, params)),
+      transact: (domain, steps) => getDatabase().then((client) => client.transact(domain, steps)),
+      ensureReady: () => getDatabase().then((client) => client.ensureReady()),
+      ensureGeneration: (generation) => getDatabase().then((client) => client.ensureGeneration(generation)),
+      deleteGeneration: (generation) => getDatabase().then((client) => client.deleteGeneration(generation)),
+      close: () => resolvedDatabase?.close(),
+    };
+    const generation = () => walletState.snapshot().walletGeneration;
     const content = ctx.capability(MSFILE_CONTENT_CAPABILITY);
     const fileService = ctx.capability(MSFILE_SERVICE_CAPABILITY);
     const service = createBitfsWindowSettings(coordinator, ctx.scope.signal);
@@ -52,12 +65,12 @@ const bitfs = {
     });
     const lane = new BitfsP2pLane(() => ctx.optionalCapability(P2PKH_PROTOCOL_SPEND_CAPABILITY));
     const buyer = createBitfsBuyerWindowRuntime({
-      coordinator, service, content, database, lifecycle: ctx.scope.signal,
+      coordinator, service, content, database, generation, lifecycle: ctx.scope.signal,
       lane: (operation, signal) => lane.handle(operation, signal),
     });
     lane.buyer = buyer;
     const streamSeedBuyer = createStreamSeedBuyerWindowRuntime({
-      coordinator, service, content, database, lifecycle: ctx.scope.signal,
+      coordinator, service, content, database, generation, lifecycle: ctx.scope.signal,
       lane: (operation, signal) => lane.handle(operation, signal),
       programStreamId: seed => streamSeedBuyer.programStreamId(seed),
     });

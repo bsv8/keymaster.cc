@@ -7,18 +7,16 @@ import type { MsFileContent } from "../msfileContent.js";
 
 /** 存储行修订号（十进制字符串）；与旧文件句柄的 revision 形状兼容。 */
 export type StorageObjectRevision = string;
-import { idbRequest } from "@keymaster/runtime/storage";
-import {
-  STREAM_CONFLICTS_STORE,
-  STREAM_FOLLOWS_STORE,
-  STREAM_INBOX_STORE,
-  STREAM_NODES_STORE,
-  STREAM_NOTIFICATIONS_STORE,
-  STREAM_OUTBOX_STORE,
-  STREAM_PROGRAMS_STORE,
-  STREAM_STREAMS_STORE,
-} from "./database.js";
-import { dbConflict, resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
+import type { SqliteDomainClient, SqliteStep, SqliteValue } from "@keymaster/contracts";
+const STREAM_PROGRAMS_STORE = "stream_programs";
+const STREAM_NODES_STORE = "stream_nodes";
+const STREAM_CONFLICTS_STORE = "stream_conflicts";
+const STREAM_FOLLOWS_STORE = "stream_follows";
+const STREAM_STREAMS_STORE = "stream_streams";
+const STREAM_NOTIFICATIONS_STORE = "stream_notifications";
+const STREAM_OUTBOX_STORE = "stream_outbox";
+const STREAM_INBOX_STORE = "stream_inbox";
+import { dbConflict, isDbConflict } from "../storage/rowStore.js";
 import {
   bytesToHex,
   decodeControl,
@@ -204,90 +202,329 @@ export interface StreamSeedStore {
 
 export function createStreamSeedStore(input: {
   content: Pick<MsFileContent, "listSeedHashes" | "read">;
-  database: ConnectionProvider;
+  database: SqliteDomainClient;
 }): StreamSeedStore {
   const { content } = input;
   const database = input.database;
+  const DOMAIN = "bitfs";
 
-  interface StoredRow<T> {
-    record?: T;
-    bytes?: Uint8Array;
-    rev: number;
-    [key: string]: unknown;
+  type KeyParts = readonly string[];
+  type StreamRow = Record<string, unknown>;
+  const optText = (row: StreamRow, key: string): string | undefined =>
+    row[key] === null || row[key] === undefined ? undefined : String(row[key]);
+  const cleanStreamRecord = (record: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(record)) if (value !== undefined) out[key] = value;
+    return out;
+  };
+  interface TableSpec {
+    get: string;
+    insert?: string;
+    upsertCas?: string;
+    remove?: string;
+    listAll?: string;
+    listByStream?: string;
+    listBySeed?: string;
+    /** 由行组装业务记录；纯字节行返回 null。key 用于补齐行内未回选的键列。 */
+    fromRow: (row: StreamRow, key: KeyParts, refs?: readonly StreamRow[]) => Record<string, unknown> | null;
+    insertParams: (key: KeyParts, fields: Record<string, unknown>, rev: number, record: Record<string, unknown> | null, bytes: Uint8Array | null) => SqliteValue[];
+    /** 主行写入后同事务追加的子行步骤（节点 refs）。 */
+    extraSteps?: (key: KeyParts, record: Record<string, unknown>) => SqliteStep[];
+  }
+  const nodeRefsOf = (refs: readonly StreamRow[] | undefined): Array<{ nodeId: string; nodeSeedHashHex: string }> =>
+    (refs ?? []).map((row) => ({ nodeId: String(row.ref_node_id), nodeSeedHashHex: String(row.ref_seed_hash) }));
+  const SPECS: Record<string, TableSpec> = {
+    [STREAM_PROGRAMS_STORE]: {
+      get: "bitfs.getStreamProgram", insert: "bitfs.insertStreamProgram", upsertCas: "bitfs.upsertStreamProgramCas",
+      listAll: "bitfs.listStreamPrograms",
+      fromRow: (row, key) => ({
+        streamIdHex: String(row.stream_id ?? key[0]),
+        channelPublisherKeyHex: String(row.channel_publisher_key_hex),
+        nodePublisherKeyHex: String(row.node_publisher_key_hex),
+        registeredAt: String(row.registered_at),
+      }),
+      insertParams: (key, _fields, rev, record) => [key[0]!, rev, String(record?.channelPublisherKeyHex ?? ""), String(record?.nodePublisherKeyHex ?? ""), String(record?.registeredAt ?? "")],
+    },
+    [STREAM_NODES_STORE]: {
+      get: "bitfs.getStreamNode", insert: "bitfs.insertStreamNode", upsertCas: "bitfs.upsertStreamNodeCas",
+      listAll: "bitfs.listStreamNodesAll", listByStream: "bitfs.listStreamNodesByStream", listBySeed: "bitfs.listStreamNodesBySeed",
+      fromRow: (row, key, refs) => ({
+        streamIdHex: String(row.stream_id ?? key[0]),
+        nodeId: String(row.node_id ?? key[1]),
+        nodeSeedHashHex: String(row.seed_hash),
+        kind: Number(row.kind),
+        refs: nodeRefsOf(refs),
+        registeredAt: String(row.registered_at),
+      }),
+      insertParams: (key, _fields, rev, record) => [key[0]!, key[1]!, String(record?.nodeSeedHashHex ?? ""), rev, Number(record?.kind ?? 0), String(record?.registeredAt ?? "")],
+      extraSteps: (key, record) => {
+        const refs = (record.refs as Array<{ nodeId: string; nodeSeedHashHex: string }> | undefined) ?? [];
+        return [
+          { statementId: "bitfs.deleteStreamNodeRefs", params: [key[0]!, key[1]!] },
+          ...refs.map((ref, ord) => ({
+            statementId: "bitfs.insertStreamNodeRef",
+            params: [key[0]!, key[1]!, ord, ref.nodeId, ref.nodeSeedHashHex] as SqliteValue[],
+          })),
+        ];
+      },
+    },
+    [STREAM_CONFLICTS_STORE]: {
+      get: "bitfs.getStreamConflict", upsertCas: "bitfs.upsertStreamConflictCas",
+      listAll: "bitfs.listStreamConflictsAll", listByStream: "bitfs.listStreamConflictsByStream",
+      fromRow: (row, key) => ({
+        streamIdHex: String(row.stream_id ?? key[0]),
+        nodeId: String(row.node_id ?? key[1]),
+        canonicalNodeSeedHashHex: optText(row, "canonical_node_seed_hash_hex") ?? null,
+        conflictingNodeSeedHashHex: String(row.seed_hash ?? key[2]),
+        reason: String(row.reason),
+        detectedAt: String(row.detected_at),
+      }),
+      insertParams: (key, _fields, rev, record) => [key[0]!, key[1]!, key[2]!, rev, (record?.canonicalNodeSeedHashHex as string | null | undefined) ?? null, String(record?.reason ?? ""), String(record?.detectedAt ?? "")],
+    },
+    [STREAM_FOLLOWS_STORE]: {
+      get: "bitfs.getStreamFollow", upsertCas: "bitfs.upsertStreamFollowCas", remove: "bitfs.deleteStreamFollow",
+      listAll: "bitfs.listStreamFollowsAll", listByStream: "bitfs.listStreamFollowsByStream",
+      fromRow: (row, key) => cleanStreamRecord({
+        streamIdHex: String(row.stream_id ?? key[0]),
+        followerPublicKeyHex: String(row.follower ?? key[1]),
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+        requestMessageId: optText(row, "request_message_id"),
+        demandDigestHex: optText(row, "demand_digest_hex"),
+        expiresAtMs: row.expires_at_ms === null || row.expires_at_ms === undefined ? undefined : Number(row.expires_at_ms),
+        windowLeaseId: optText(row, "window_lease_id"),
+      }),
+      insertParams: (key, _fields, rev, record) => [
+        key[0]!, key[1]!, rev, String(record?.createdAt ?? ""), String(record?.updatedAt ?? ""),
+        (record?.requestMessageId as string | undefined) ?? null, (record?.demandDigestHex as string | undefined) ?? null,
+        (record?.expiresAtMs as number | undefined) ?? null, (record?.windowLeaseId as string | undefined) ?? null,
+      ],
+    },
+    [STREAM_STREAMS_STORE]: {
+      get: "bitfs.getStreamState", insert: "bitfs.insertStreamState", upsertCas: "bitfs.upsertStreamStateCas",
+      fromRow: (row, key) => cleanStreamRecord({
+        streamIdHex: String(row.stream_id ?? key[0]),
+        latestNodeId: optText(row, "latest_node_id") ?? null,
+        latestNodeSeedHashHex: optText(row, "latest_node_seed_hash") ?? null,
+        sealed: Number(row.sealed) !== 0,
+        updatedAt: String(row.updated_at),
+      }),
+      insertParams: (key, _fields, rev, record) => [
+        key[0]!, rev, (record?.latestNodeId as string | null | undefined) ?? null,
+        (record?.latestNodeSeedHashHex as string | null | undefined) ?? null,
+        record?.sealed === true ? 1 : 0, String(record?.updatedAt ?? ""),
+      ],
+    },
+    [STREAM_NOTIFICATIONS_STORE]: {
+      get: "bitfs.getStreamNotification", insert: "bitfs.insertStreamNotification",
+      listAll: "bitfs.listStreamNotificationsAll", listByStream: "bitfs.listStreamNotificationsByStream",
+      fromRow: (row) => ({
+        streamIdHex: String(row.stream_id),
+        nodeId: String(row.node_id),
+        nodeSeedHashHex: String(row.node_seed_hash),
+        publisherPublicKeyHex: String(row.publisher_public_key_hex),
+        messageId: String(row.message_id),
+        expiresAtMs: Number(row.expires_at_ms),
+        receivedAt: String(row.received_at),
+      }),
+      insertParams: (key, _fields, rev, record) => [
+        key[0]!, String(record?.streamIdHex ?? ""), rev, String(record?.nodeId ?? ""),
+        String(record?.nodeSeedHashHex ?? ""), String(record?.publisherPublicKeyHex ?? ""),
+        String(record?.messageId ?? ""), Number(record?.expiresAtMs ?? 0), String(record?.receivedAt ?? ""),
+      ],
+    },
+    [STREAM_OUTBOX_STORE]: {
+      get: "bitfs.getStreamOutbox", insert: "bitfs.insertStreamOutbox", upsertCas: "bitfs.upsertStreamOutboxCas",
+      listAll: "bitfs.listStreamOutboxAll",
+      fromRow: (row, key) => row.kind === null || row.kind === undefined ? null : cleanStreamRecord({
+        idHex: String(row.hash ?? key[0]),
+        kind: Number(row.kind),
+        state: String(row.state),
+        streamIdHex: optText(row, "stream_id"),
+        peerPublicKeyHex: optText(row, "peer_public_key_hex"),
+        demandIdHex: optText(row, "demand_id_hex"),
+        requestIdHex: optText(row, "request_id_hex"),
+        nodeId: optText(row, "node_id"),
+        nodeSeedHashHex: optText(row, "node_seed_hash_hex"),
+        quoteDigestHex: optText(row, "quote_digest_hex"),
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      }),
+      insertParams: (key, _fields, rev, record, bytes) => [
+        key[0]!, rev,
+        record === null ? null : Number(record.kind ?? 0),
+        (record?.state as string | undefined) ?? null,
+        (record?.streamIdHex as string | undefined) ?? null,
+        (record?.peerPublicKeyHex as string | undefined) ?? null,
+        (record?.demandIdHex as string | undefined) ?? null,
+        (record?.requestIdHex as string | undefined) ?? null,
+        (record?.nodeId as string | undefined) ?? null,
+        (record?.nodeSeedHashHex as string | undefined) ?? null,
+        (record?.quoteDigestHex as string | undefined) ?? null,
+        (record?.createdAt as string | undefined) ?? null,
+        (record?.updatedAt as string | undefined) ?? null,
+        bytes,
+      ],
+    },
+    [STREAM_INBOX_STORE]: {
+      get: "bitfs.getStreamInbox", insert: "bitfs.insertStreamInbox",
+      fromRow: (row, key) => row.request_digest_hex === null || row.request_digest_hex === undefined ? null : ({
+        requestIdHex: String(row.request_id ?? key[0]),
+        requestDigestHex: String(row.request_digest_hex),
+        streamIdHex: String(row.stream_id),
+        buyerPublicKeyHex: String(row.buyer_public_key_hex),
+        sessionId: String(row.session_id),
+        createdAt: String(row.created_at),
+      }),
+      insertParams: (key, _fields, rev, record, bytes) => [
+        key[0]!, rev,
+        (record?.requestDigestHex as string | undefined) ?? null,
+        (record?.streamIdHex as string | undefined) ?? null,
+        (record?.buyerPublicKeyHex as string | undefined) ?? null,
+        (record?.sessionId as string | undefined) ?? null,
+        (record?.createdAt as string | undefined) ?? null,
+        bytes,
+      ],
+    },
+  };
+  const specOf = (store: string): TableSpec => {
+    const spec = SPECS[store];
+    if (!spec) throw new Error(`StreamSeed store ${store} is not registered`);
+    return spec;
+  };
+  const keyParts = (key: string | KeyParts): KeyParts => typeof key === "string" ? [key] : key;
+
+  interface RawRow { rev: number; record: Record<string, unknown> | null; bytes?: Uint8Array }
+  async function loadNodeRefs(store: string, key: KeyParts): Promise<StreamRow[]> {
+    if (store !== STREAM_NODES_STORE) return [];
+    const rows = await database.query(DOMAIN, "bitfs.listStreamNodeRefs", [key[0]!]);
+    return rows.filter((row) => String(row.node_id) === String(key[1]));
+  }
+  async function readRaw(store: string, key: KeyParts): Promise<RawRow | undefined> {
+    const spec = specOf(store);
+    const rows = await database.query(DOMAIN, spec.get, [...key]);
+    const row = rows[0];
+    if (!row) return undefined;
+    const refs = store === STREAM_NODES_STORE ? await loadNodeRefs(store, key) : undefined;
+    return {
+      rev: Number(row.rev),
+      record: spec.fromRow(row, key, refs),
+      ...(row.bytes instanceof Uint8Array ? { bytes: row.bytes as Uint8Array } : {}),
+    };
   }
 
-  async function readRow<T>(store: string, key: IDBValidKey, parse: (value: unknown) => T): Promise<{ record: T; revision: StorageObjectRevision } | undefined> {
-    const connection = await resolveConnection(database);
-    const row = await connection.run([store], "readonly", (tx) =>
-      idbRequest(tx.objectStore(store).get(key) as IDBRequest<StoredRow<T> | undefined>));
-    if (!row || row.record === undefined) return undefined;
-    return { record: parse({ format: FORMAT, version: VERSION, ...row.record }), revision: String(row.rev) as StorageObjectRevision };
+  async function readRow<T>(store: string, key: string | KeyParts, parse: (value: unknown) => T): Promise<{ record: T; revision: StorageObjectRevision } | undefined> {
+    const raw = await readRaw(store, keyParts(key));
+    if (!raw || raw.record === null) return undefined;
+    return { record: parse({ format: FORMAT, version: VERSION, ...raw.record }), revision: String(raw.rev) as StorageObjectRevision };
   }
 
   async function putRow<T>(
     store: string,
-    key: IDBValidKey,
+    key: string | KeyParts,
     fields: Record<string, unknown>,
     record: T,
     condition: { ifRevision?: StorageObjectRevision; ifNoneMatch?: true },
   ): Promise<StorageObjectRevision> {
-    const connection = await resolveConnection(database);
-    return connection.run([store], "readwrite", async (tx) => {
-      const objectStore = tx.objectStore(store);
-      const existing = await idbRequest(objectStore.get(key) as IDBRequest<StoredRow<T> | undefined>);
-      if (condition.ifNoneMatch === true && existing) throw dbConflict("StreamSeed journal row already exists");
-      if (condition.ifRevision !== undefined && String(existing?.rev) !== condition.ifRevision) throw dbConflict("StreamSeed journal revision changed");
-      const rev = (existing?.rev ?? 0) + 1;
-      const row: StoredRow<T> = { ...fields, record, rev };
-      if (existing?.bytes !== undefined) row.bytes = existing.bytes;
-      await idbRequest(objectStore.put(row) as IDBRequest<IDBValidKey>);
-      return String(rev) as StorageObjectRevision;
-    });
+    const spec = specOf(store);
+    const parts = keyParts(key);
+    const existing = await readRaw(store, parts);
+    // ifNoneMatch 只认已带业务记录的行：纯字节行（putRowBytesIfAbsent 先行）不算冲突，
+    // 否则 claimControlRequest/prepareControlOutbound 的“先字节后记录”两段式必然失败。
+    if (condition.ifNoneMatch === true && existing !== undefined && existing.record !== null) throw dbConflict("StreamSeed journal row already exists");
+    if (condition.ifRevision !== undefined && String(existing?.rev) !== condition.ifRevision) throw dbConflict("StreamSeed journal revision changed");
+    const rev = (existing?.rev ?? 0) + 1;
+    const recordObject = record as unknown as Record<string, unknown>;
+    const bytes = existing?.bytes ?? null;
+    const extra = spec.extraSteps?.(parts, recordObject) ?? [];
+    try {
+      if (existing === undefined && spec.insert) {
+        await database.transact(DOMAIN, [{ statementId: spec.insert, params: spec.insertParams(parts, fields, rev, recordObject, bytes), expectChanges: 1 }, ...extra]);
+      } else if (existing === undefined && spec.upsertCas) {
+        await database.transact(DOMAIN, [{ statementId: spec.upsertCas, params: [...spec.insertParams(parts, fields, rev, recordObject, bytes), 0], expectChanges: 1 }, ...extra]);
+      } else if (existing === undefined) {
+        throw new Error(`StreamSeed store ${store} has no insert statement`);
+      } else {
+        if (!spec.upsertCas) throw new Error(`StreamSeed store ${store} has no cas statement`);
+        await database.transact(DOMAIN, [{ statementId: spec.upsertCas, params: [...spec.insertParams(parts, fields, rev, recordObject, bytes), existing.rev], expectChanges: 1 }, ...extra]);
+      }
+    } catch (error) {
+      if (isDbConflict(error)) {
+        throw dbConflict(condition.ifNoneMatch === true ? "StreamSeed journal row already exists" : "StreamSeed journal revision changed");
+      }
+      const raced = await readRaw(store, parts).catch(() => undefined);
+      if (raced && condition.ifNoneMatch === true && raced.record !== null) throw dbConflict("StreamSeed journal row already exists");
+      if (raced && condition.ifRevision !== undefined) throw dbConflict("StreamSeed journal revision changed");
+      throw error;
+    }
+    return String(rev) as StorageObjectRevision;
   }
 
   async function listRows<T>(
     store: string,
     parse: (value: unknown) => T,
-    options: { index?: string; range?: IDBKeyRange | null; signal?: AbortSignal } = {},
+    options: { streamId?: string; seedHash?: string; signal?: AbortSignal } = {},
   ): Promise<Array<{ record: T; revision: StorageObjectRevision }>> {
     options.signal?.throwIfAborted();
-    const connection = await resolveConnection(database);
-    const rows = await connection.run([store], "readonly", async (tx) => {
-      const source = options.index === undefined ? tx.objectStore(store) : tx.objectStore(store).index(options.index);
-      return idbRequest(source.getAll(options.range ?? undefined) as IDBRequest<Array<StoredRow<T>>>);
-    });
-    return rows.filter((row) => row.record !== undefined)
-      .map((row) => ({ record: parse({ format: FORMAT, version: VERSION, ...row.record }), revision: String(row.rev) as StorageObjectRevision }));
+    const spec = specOf(store);
+    const chosen = options.seedHash !== undefined && spec.listBySeed
+      ? [spec.listBySeed, [options.seedHash]] as const
+      : options.streamId !== undefined && spec.listByStream
+        ? [spec.listByStream, [options.streamId]] as const
+        : spec.listAll !== undefined ? [spec.listAll, undefined] as const : undefined;
+    if (!chosen) throw new Error(`StreamSeed store ${store} has no list statement`);
+    const [statementId, params] = chosen;
+    const rows = await database.query(DOMAIN, statementId, params);
+    let refsByNode: Map<string, StreamRow[]> | undefined;
+    if (store === STREAM_NODES_STORE) {
+      const refRows = await database.query(DOMAIN, options.streamId !== undefined ? "bitfs.listStreamNodeRefs" : "bitfs.listAllStreamNodeRefs", options.streamId !== undefined ? [options.streamId] : undefined);
+      refsByNode = new Map();
+      for (const row of refRows) {
+        const nodeKey = `${String(row.stream_id)}\u0000${String(row.node_id)}`;
+        (refsByNode.get(nodeKey) ?? refsByNode.set(nodeKey, []).get(nodeKey)!).push(row);
+      }
+    }
+    const results: Array<{ record: T; revision: StorageObjectRevision }> = [];
+    for (const row of rows) {
+      const key: KeyParts = [String(row.stream_id ?? ""), String(row.node_id ?? ""), String(row.seed_hash ?? "")];
+      const refs = refsByNode?.get(`${String(row.stream_id ?? "")}\u0000${String(row.node_id ?? "")}`);
+      const record = spec.fromRow(row, key, refs);
+      if (record === null) continue;
+      results.push({ record: parse({ format: FORMAT, version: VERSION, ...record }), revision: String(row.rev) as StorageObjectRevision });
+    }
+    return results;
   }
 
-  async function getRowBytes(store: string, key: IDBValidKey): Promise<Uint8Array | undefined> {
-    const connection = await resolveConnection(database);
-    const row = await connection.run([store], "readonly", (tx) =>
-      idbRequest(tx.objectStore(store).get(key) as IDBRequest<StoredRow<unknown> | undefined>));
-    return row?.bytes?.slice();
+  async function getRowBytes(store: string, key: string | KeyParts): Promise<Uint8Array | undefined> {
+    const raw = await readRaw(store, keyParts(key));
+    return raw?.bytes?.slice();
   }
 
-  async function putRowBytesIfAbsent(store: string, key: IDBValidKey, fields: Record<string, unknown>, bytes: Uint8Array): Promise<void> {
-    const connection = await resolveConnection(database);
-    await connection.run([store], "readwrite", async (tx) => {
-      const objectStore = tx.objectStore(store);
-      const existing = await idbRequest(objectStore.get(key) as IDBRequest<StoredRow<unknown> | undefined>);
-      if (existing) throw dbConflict("StreamSeed journal row already exists");
-      await idbRequest(objectStore.put({ ...fields, bytes: bytes.slice(), rev: 1 } as StoredRow<unknown>) as IDBRequest<IDBValidKey>);
-    });
+  async function putRowBytesIfAbsent(store: string, key: string | KeyParts, fields: Record<string, unknown>, bytes: Uint8Array): Promise<void> {
+    const spec = specOf(store);
+    const parts = keyParts(key);
+    if (!spec.insert) throw new Error(`StreamSeed store ${store} has no insert statement`);
+    if (await readRaw(store, parts) !== undefined) throw dbConflict("StreamSeed journal row already exists");
+    try {
+      await database.transact(DOMAIN, [{ statementId: spec.insert, params: spec.insertParams(parts, fields, 1, null, bytes.slice()), expectChanges: 1 }]);
+    } catch (error) {
+      if (isDbConflict(error) || await readRaw(store, parts).catch(() => undefined) !== undefined) {
+        throw dbConflict("StreamSeed journal row already exists");
+      }
+      throw error;
+    }
   }
 
-  async function deleteRow(store: string, key: IDBValidKey): Promise<void> {
-    const connection = await resolveConnection(database);
-    await connection.run([store], "readwrite", (tx) =>
-      idbRequest(tx.objectStore(store).delete(key) as IDBRequest<undefined>));
+  async function deleteRow(store: string, key: string | KeyParts): Promise<void> {
+    const spec = specOf(store);
+    if (!spec.remove) throw new Error(`StreamSeed store ${store} has no delete statement`);
+    await database.execute(DOMAIN, spec.remove, [...keyParts(key)]);
   }
 
   const programKey = (streamId: string) => assertHash(streamId);
   const nodeKey = (streamId: string, nodeId: string): [string, string] => [assertHash(streamId), assertNodeId(nodeId)];
   const conflictKey = (streamId: string, nodeId: string, seedHash: string): [string, string, string] => [assertHash(streamId), assertNodeId(nodeId), assertHash(seedHash)];
   const followKey = (streamId: string, follower: string): [string, string] => [assertHash(streamId), assertPublicKey(follower)];
-  const streamPrefixRange = (streamId: string): IDBKeyRange => IDBKeyRange.bound([streamId, ""], [streamId, "\uffff"]);
 
   async function readProgramRecord(streamIdHex: string): Promise<StreamSeedProgramRecord | undefined> {
     const saved = await readRow(STREAM_PROGRAMS_STORE, programKey(streamIdHex), parseProgramRecord);
@@ -475,18 +712,15 @@ export function createStreamSeedStore(input: {
     },
 
     async listNodes(streamIdHex, signal) {
-      const range = streamIdHex === undefined ? null : streamPrefixRange(assertHash(streamIdHex));
-      return (await listRows(STREAM_NODES_STORE, parseNodeRecord, { range, signal })).map(row => row.record);
+      return (await listRows(STREAM_NODES_STORE, parseNodeRecord, { streamId: streamIdHex === undefined ? undefined : assertHash(streamIdHex), signal })).map(row => row.record);
     },
 
     async listConflicts(streamIdHex, signal) {
-      const range = streamIdHex === undefined ? null : streamPrefixRange(assertHash(streamIdHex));
-      return (await listRows(STREAM_CONFLICTS_STORE, parseConflictRecord, { range, signal })).map(row => row.record);
+      return (await listRows(STREAM_CONFLICTS_STORE, parseConflictRecord, { streamId: streamIdHex === undefined ? undefined : assertHash(streamIdHex), signal })).map(row => row.record);
     },
 
     async listFollows(streamIdHex, signal) {
-      const range = streamIdHex === undefined ? null : streamPrefixRange(assertHash(streamIdHex));
-      return (await listRows(STREAM_FOLLOWS_STORE, parseFollowRecord, { range, signal })).map(row => row.record);
+      return (await listRows(STREAM_FOLLOWS_STORE, parseFollowRecord, { streamId: streamIdHex === undefined ? undefined : assertHash(streamIdHex), signal })).map(row => row.record);
     },
 
     async setFollow(streamIdHex, followerPublicKeyHex, nowMs, demand) {
@@ -577,11 +811,7 @@ export function createStreamSeedStore(input: {
       const seed = assertHash(seedHashHex);
       signal?.throwIfAborted();
       const program = await readRow(STREAM_PROGRAMS_STORE, programKey(seed), parseProgramRecord);
-      const nodeRows = await listRows(STREAM_NODES_STORE, parseNodeRecord, {
-        index: "bySeed",
-        range: IDBKeyRange.bound([seed, "", ""], [seed, "\uffff", "\uffff"]),
-        signal,
-      });
+      const nodeRows = await listRows(STREAM_NODES_STORE, parseNodeRecord, { seedHash: seed, signal });
       const nodeRefs = nodeRows.map(row => row.record)
         .filter(record => record.nodeSeedHashHex === seed)
         .map(record => ({ streamIdHex: record.streamIdHex, nodeId: record.nodeId }));

@@ -404,18 +404,35 @@ export async function uploadToVolume(input: {
 export async function commitVerifiedToVolume(input: CommitContent & { volume: MsFileVolume }): Promise<MsFileSeedUploadResult> {
   const { volume, signal } = input;
   const seedHashHex = input.seedHashHex;
+  const blocksOption = "blocks" in input ? input.blocks : undefined;
+  const readBlockFn = "readBlock" in input ? input.readBlock : undefined;
+  const diskStagingId = "diskStagingId" in input ? input.diskStagingId : undefined;
   let registration: Awaited<ReturnType<MsFileVolume["beginImport"]>> | undefined;
   try {
     await recoverVolumeImports(volume);
     assertSeedHashHex(seedHashHex);
     const info = seedLayout(input.seedBytes);
     const totalBlocks = Number(info.blockCount);
-    if (input.blocks && input.blocks.length !== totalBlocks) throw new MsFileSeedStoreError("integrity", "purchased block count does not match seed");
+    if (blocksOption && blocksOption.length !== totalBlocks) throw new MsFileSeedStoreError("integrity", "purchased block count does not match seed");
     let fileName: string;
     try {
       fileName = assertMsFileFileName(input.fileName);
     } catch {
       fileName = sanitizeMsFileSeedFileName(input.fileName, seedHashHex);
+    }
+    // 磁盘暂存路径：块已直落授权磁盘，按意图完成提交（不经浏览器暂存复制）。
+    if (diskStagingId) {
+      const committed = await volume.completeDiskStaging({
+        stagingId: diskStagingId,
+        seedBytes: input.seedBytes,
+        fileName,
+        mediaType: normalizeMsFileSeedMediaType(input.mediaType),
+        createdAt: input.createdAt ?? new Date().toISOString(),
+        sourceType: input.sourceType ?? "purchase",
+        sourcePublicKeyHex: input.sourcePublicKeyHex,
+        ...(input.directorySegments === undefined ? {} : { directorySegments: input.directorySegments }),
+      });
+      return uploadResult(committed.file, metaFromFile(committed.file, totalBlocks, String(input.seedBytes.byteLength)));
     }
     registration = await volume.beginImport();
     await volume.declareImportCandidate(registration.importId, seedHashHex);
@@ -424,34 +441,37 @@ export async function commitVerifiedToVolume(input: CommitContent & { volume: Ms
     await declareAllBlockRefs(volume, registration.importId, seedHashHex, uniqueHashes, signal);
     const present = await alreadyPresentBlocks(volume, seedHashHex, uniqueHashes);
     const committedStat = await volume.statSeed(seedHashHex);
-    // 每唯一块只取一次字节：缺失块取自验货来源并写入，已存块只量尺寸备求和。
+    // 每唯一块只取一次字节量尺寸：缺失块取自验货来源；readBlock 路径只量尺寸，
+    // 组装时再经来源直读，不写入第二份浏览器暂存。
     const firstPositionByHash = new Map<string, number>();
     positionHashes.forEach((hash, index) => {
       if (!firstPositionByHash.has(hash)) firstPositionByHash.set(hash, index);
     });
     const sizeByHash = new Map<string, number>();
     const missingHashes = uniqueHashes.filter((hash) => !present.has(hash));
-    const concurrency = input.readBlock ? 2 : MSFILE_SEED_BLOCK_WRITE_CONCURRENCY;
+    const concurrency = readBlockFn ? 2 : MSFILE_SEED_BLOCK_WRITE_CONCURRENCY;
     await runPool(missingHashes.length, concurrency, signal, async (taskIndex, blockSignal) => {
       const blockHashHex = missingHashes[taskIndex]!;
       const index = firstPositionByHash.get(blockHashHex)!;
-      const bytes = input.readBlock
-        ? await input.readBlock(index, blockHashHex, blockSignal)
-        : input.blocks[index];
+      const bytes = readBlockFn
+        ? await readBlockFn(index, blockHashHex, blockSignal)
+        : blocksOption![index];
       if (!(bytes instanceof Uint8Array)) throw new MsFileSeedStoreError("integrity", "purchased block is not bytes");
       if (bytes.byteLength > 256 * 1024) throw new MsFileSeedStoreError("integrity", "purchased block exceeds limit");
       sizeByHash.set(blockHashHex, bytes.byteLength);
-      await volume.putImportBlocks(registration!.importId, seedHashHex, [{ blockHashHex, bytes }], blockSignal);
+      if (!readBlockFn) {
+        await volume.putImportBlocks(registration!.importId, seedHashHex, [{ blockHashHex, bytes }], blockSignal);
+      }
     });
     for (const blockHashHex of uniqueHashes) {
       if (sizeByHash.has(blockHashHex)) continue;
-      if (input.blocks) {
-        sizeByHash.set(blockHashHex, input.blocks[firstPositionByHash.get(blockHashHex)!]!.byteLength);
+      if (blocksOption) {
+        sizeByHash.set(blockHashHex, blocksOption[firstPositionByHash.get(blockHashHex)!]!.byteLength);
       } else if (committedStat) {
         sizeByHash.set(blockHashHex, (await volume.getBlock(seedHashHex, blockHashHex)).byteLength);
       } else {
         const index = firstPositionByHash.get(blockHashHex)!;
-        const bytes = await input.readBlock!(index, blockHashHex, signal);
+        const bytes = await readBlockFn!(index, blockHashHex, signal);
         if (!(bytes instanceof Uint8Array)) throw new MsFileSeedStoreError("integrity", "purchased block is not bytes");
         sizeByHash.set(blockHashHex, bytes.byteLength);
       }
@@ -469,6 +489,13 @@ export async function commitVerifiedToVolume(input: CommitContent & { volume: Ms
       sourceType: input.sourceType ?? "purchase",
       sourcePublicKeyHex: input.sourcePublicKeyHex,
       createdAt: input.createdAt ?? new Date().toISOString(),
+      ...(input.directorySegments === undefined ? {} : { directorySegments: input.directorySegments }),
+      ...(readBlockFn ? {
+        readBlockBytes: async (blockHashHex: string) => {
+          const index = firstPositionByHash.get(blockHashHex);
+          return index === undefined ? undefined : readBlockFn(index, blockHashHex, signal);
+        },
+      } : {}),
     });
     return uploadResult(committed.file, metaFromFile(committed.file, totalBlocks, String(input.seedBytes.byteLength)));
   } catch (cause) {

@@ -1,4 +1,4 @@
-import type { ActiveKeyCrypto, PluginDatabaseConnection, CentralBroadcastService, ProtectedOutpoint, ProtocolSubmissionObservation } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, SqliteDomainClient, CentralBroadcastService, ProtectedOutpoint, ProtocolSubmissionObservation } from "@keymaster/contracts";
 import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
 import { createP2pkhProtocolSpendService } from "./p2pkhProtocolSpend.js";
 import { createProtectedOutpointRegistry } from "./registries/protectedOutpointRegistry.js";
@@ -14,7 +14,7 @@ export interface WorkerProtocolDependencies {
   assertActive(): void;
   owner: string;
   network: "main" | "test";
-  database: PluginDatabaseConnection;
+  database: SqliteDomainClient;
   crypto(owner: string): Promise<ActiveKeyCrypto>;
   central: CentralBroadcastService;
   manager: P2pkhUtxoManager;
@@ -23,7 +23,7 @@ export interface WorkerProtocolDependencies {
 }
 
 /** Claims protection for UTXO manager; retired forum responsibility excluded (decision B). */
-export async function readWorkerProtocolProtection(connection: PluginDatabaseConnection, owner: string, network: "main" | "test"): Promise<ProtectedOutpoint[]> {
+export async function readWorkerProtocolProtection(connection: SqliteDomainClient, owner: string, network: "main" | "test"): Promise<ProtectedOutpoint[]> {
   const repository = createP2pkhDatabaseRepository(connection);
   const submissions = await repository.listProtocolSubmissions();
   // 已退役论坛提交不再形成占用：protectedClaimIds 含 `:forum` 后缀的直接排除。

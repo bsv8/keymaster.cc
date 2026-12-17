@@ -1,10 +1,19 @@
 // MSFile 唯一系统仓句柄装配：每个运行实例一个句柄，连接由插件库绑定签发。
-// onChange 在事务成功提交后统一发出：新增（commitImport added）、
-// 元数据变更（renameFile / updateFileDescription）与删除（removeFile）。
+// onChange 在事务成功提交后统一发出：新增可用（commitImport added 与
+// completeDiskStaging 磁盘购买完成 added）与元数据变更
+// （updateFileDescription）。正式文件的改名/删除由用户在操作系统完成，
+// 桶扫描的可用性变化（含消失与外部改名）经桶服务通知链发出。
+// 独立售价不随位置消失清除，本层不再做清价维护。
 // 通知失败只记日志、不回滚已完成的业务；未传 onChange 时句柄保持原样。
 import type { MsFileVolume, MsFileVolumeChange } from "@keymaster/contracts";
-import { createMsFileVolumeDatabase } from "./msfileVolumeDatabase.js";
-import type { ConnectionProvider } from "./rowStore.js";
+import { sha256 } from "../sha256.js";
+import { createMsFileVolumeDatabase, type MsFileVolumeDeps } from "./msfileVolumeDatabase.js";
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+  return hex;
+}
 
 /** 跨窗口、Worker 按 Hash 串行提交、删除清价和用户调价。写块阶段不占此锁。 */
 export async function withMsFileMutationLock<T>(hash: string, signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
@@ -14,12 +23,12 @@ export async function withMsFileMutationLock<T>(hash: string, signal: AbortSigna
 export function createMsFileVolumes(
   signal: AbortSignal,
   instanceId: string,
-  connectionProvider: ConnectionProvider,
+  deps: MsFileVolumeDeps,
   onChange?: (change: MsFileVolumeChange) => void | Promise<void>,
 ) {
   void instanceId;
   signal.throwIfAborted();
-  const volume = createMsFileVolumeDatabase(connectionProvider);
+  const volume = createMsFileVolumeDatabase(deps);
   const emit = async (change: MsFileVolumeChange) => {
     try {
       await onChange?.(change);
@@ -36,23 +45,22 @@ export function createMsFileVolumes(
       }
       return result;
     },
-    async renameFile(seedHashHex, fileName) {
-      const entry = await volume.renameFile(seedHashHex, fileName);
-      await emit({ addedSeedHashes: [], updatedSeedHashes: [entry.seedHashHex], unreferencedSeedHashes: [] });
-      return entry;
+    async completeDiskStaging(input) {
+      // 磁盘直接购买完成与普通导入共用新增通知链；锁键按 Seed 内容哈希，
+      // 与导入/删除的按哈希串行域一致（种子的哈希计算量远小于文件本身）。
+      const seedHashHex = bytesToHex(await sha256(input.seedBytes instanceof Uint8Array ? input.seedBytes : new Uint8Array()));
+      return await withMsFileMutationLock(seedHashHex, signal, async () => {
+        const result = await volume.completeDiskStaging(input);
+        if (result.status === "added") {
+          await emit({ addedSeedHashes: [result.file.seedHashHex], updatedSeedHashes: [], unreferencedSeedHashes: [] });
+        }
+        return result;
+      });
     },
     async updateFileDescription(seedHashHex, description) {
       const entry = await volume.updateFileDescription(seedHashHex, description);
       await emit({ addedSeedHashes: [], updatedSeedHashes: [entry.seedHashHex], unreferencedSeedHashes: [] });
       return entry;
-    },
-    async removeFile(seedHashHex) {
-      return withMsFileMutationLock(seedHashHex, signal, async () => {
-        const result = await volume.removeFile(seedHashHex);
-        // 清掉旧售价后才允许新文件提交；在途候选只影响内容回收。
-        await emit({ addedSeedHashes: [], updatedSeedHashes: [], unreferencedSeedHashes: [...result.unreferencedSeedHashes] });
-        return result;
-      });
     },
   } : volume;
   signal.addEventListener("abort", () => {

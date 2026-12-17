@@ -1,5 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
-import { syncVolumePricing } from "../../volumePricing.js";
+import { openMsFileKv, ownSqliteDatabase, type MsFileBlockKv } from "@keymaster/runtime/storage";
 import { syncVolumeCollector } from "../../volumeCollector.js";
 import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
@@ -10,6 +9,7 @@ import { createPublicMsFileService } from "../../publicMsFileService.js";
 import { setupMsFileUriActions } from "../../setupUriActions.js";
 
 import { createMsFileVolumes } from "../../storage/msFileVolumes.js";
+import { createMsFileBucketsForGeneration } from "../../storage/msfileBuckets.js";
 import { MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
 import { MsFileResourceProvider } from "../../MsFileResourceContext.js";
@@ -686,8 +686,10 @@ const resources: I18nPluginResources = {
       "msfile.bucket.action.delete": "Delete",
       "msfile.bucket.action.cancel": "Cancel",
       "msfile.bucket.action.close": "Close",
-      "msfile.bucket.action.deleteConfirmTitle": "Delete file?",
-      "msfile.bucket.action.deleteConfirmBody": "This permanently deletes this file (identified by Seed Hash). Selling stops and its individual price is cleared; BitFS history is kept. Fetching it again counts as a new entry.",
+      "msfile.bucket.action.deleteConfirmTitle": "Delete file at selected location?",
+      "msfile.bucket.action.deleteConfirmBody": "This deletes the disk file at the selected physical location. Identical content at other locations is kept and stays available; deleting the last location stops selling, while its individual price is retained. BitFS history is kept.",
+      "msfile.bucket.action.deleteNoLocations": "This file has no registered physical location, so no disk file can be deleted.",
+      "msfile.bucket.action.deleteSelectedLocation": "Bucket \"{{bucket}}\", path \"{{path}}\" will be deleted.",
       "msfile.bucket.action.deleteConfirm": "Delete",
       "msfile.bucket.status.previewing": "Reading blocks…",
       "msfile.bucket.status.downloading": "Reading blocks…",
@@ -707,6 +709,7 @@ const resources: I18nPluginResources = {
       "msfile.bucket.notice.verifySeedInvalid": "The seed file is damaged (length is not a multiple of 32).",
       "msfile.bucket.notice.verifyMetaMismatch": "Metadata does not match the seed.",
       "msfile.bucket.notice.deleteDone": "File deleted.",
+      "msfile.bucket.notice.deleteLocationDone": "Deleted the file at that location; other copies are kept.",
       "msfile.bucket.notice.seedMissing": "The seed file is missing; content cannot be read.",
       "msfile.bucket.error.invalidHash": "Seed Hash must be 64 lower-case hexadecimal characters.",
       "msfile.bucket.error.invalidSource": "The file cannot be read or exceeds this browser's limit.",
@@ -1375,8 +1378,10 @@ const resources: I18nPluginResources = {
       "msfile.bucket.action.delete": "删除",
       "msfile.bucket.action.cancel": "取消",
       "msfile.bucket.action.close": "关闭",
-      "msfile.bucket.action.deleteConfirmTitle": "删除文件？",
-      "msfile.bucket.action.deleteConfirmBody": "将删除此位置的文件。其他位置保存的相同内容不受影响。没有其他引用时，系统将回收对应的文件内容。",
+      "msfile.bucket.action.deleteConfirmTitle": "删除指定位置的文件？",
+      "msfile.bucket.action.deleteConfirmBody": "将删除所选物理位置的磁盘文件。其他位置的相同内容保留并继续可用；删除最后一个位置后文件停止销售，独立售价仍保留。BitFS 交易历史保留。",
+      "msfile.bucket.action.deleteNoLocations": "该文件没有在册物理位置，无法删除磁盘文件。",
+      "msfile.bucket.action.deleteSelectedLocation": "将删除桶「{{bucket}}」中的「{{path}}」。",
       "msfile.bucket.action.deleteConfirm": "删除",
       "msfile.bucket.status.previewing": "正在读取文件块…",
       "msfile.bucket.status.downloading": "正在读取文件块…",
@@ -1396,6 +1401,7 @@ const resources: I18nPluginResources = {
       "msfile.bucket.notice.verifySeedInvalid": "种子文件损坏（长度不是 32 的整数倍）。",
       "msfile.bucket.notice.verifyMetaMismatch": "元数据与种子不一致。",
       "msfile.bucket.notice.deleteDone": "文件已删除。",
+      "msfile.bucket.notice.deleteLocationDone": "已删除该位置的文件，其他位置保留。",
       "msfile.bucket.notice.seedMissing": "种子文件已丢失，无法读取内容。",
       "msfile.bucket.error.invalidHash": "Seed Hash 必须是 64 位小写十六进制字符。",
       "msfile.bucket.error.invalidSource": "该文件无法读取或超过浏览器可处理的大小。",
@@ -1443,22 +1449,54 @@ const msfilePluginDefinition = {
         if (!ctx.scope.signal.aborted) setTimeout(() => void notify(change, true), 1000);
       }
     };
-    let boundDatabase: Promise<import("@keymaster/contracts").PluginDatabaseConnection> | undefined;
-    const databaseProvider = () => boundDatabase ??= ownDatabase(ctx.consumer, ctx.scope);
-    const volumes: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(ctx.scope.signal, ctx.instanceId, databaseProvider, async change => {
+    const walletState = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
+    let boundSqlite: Promise<import("@keymaster/contracts").SqliteDomainClient> | undefined;
+    const sqliteClient = () => boundSqlite ??= ownSqliteDatabase(ctx.consumer, ctx.scope);
+    let kvPromise: Promise<MsFileBlockKv> | undefined;
+    const openKv = () => kvPromise ??= (async () => {
+      const generation = walletState.snapshot().walletGeneration;
+      if (!generation) throw new Error("当前钱包身份不可用，无法打开文件桶存储");
+      return openMsFileKv(generation);
+    })();
+    // 卷提交与桶扫描共用同一变更处理：通知协调器（卖方索引）+ 同步采集。
+    // 独立售价按 Seed 独立存在，变为不可用只退出可售集合、不清价（#11）。
+    let volumesRef: ReturnType<typeof createMsFileVolumes> | undefined;
+    const handleVolumeChange = async (change: import("@keymaster/contracts").MsFileVolumeChange): Promise<void> => {
       void notify(change);
-      await syncVolumePricing(change, ctx.scope.signal, async seedHashHex => {
-        const result = await coordinator.msfileControl({ type: "settings.sellerFilePrices.reset", seedHashHex });
-        if (result.status !== "ok") throw new Error(result.status);
-      });
-      await syncVolumeCollector(volumes.volume, change, async record => {
+      if (!volumesRef) throw new Error("MSFile volumes unavailable");
+      await syncVolumeCollector(volumesRef.volume, change, async record => {
         const result = await coordinator.msfileControl({ type: "collector.notify-stored", seedHashHex: record.seedHashHex });
         if (result.status !== "ok") throw new Error("message" in result ? result.message : result.status);
       });
-    });
+    };
+    const bucketsPromise = sqliteClient().then(client =>
+      createMsFileBucketsForGeneration({
+        client,
+        generation: () => walletState.snapshot().walletGeneration,
+        ownerPublicKeyHex: () => walletState.snapshot().activeKeyIdentity?.publicKeyHex,
+        // 目录扫描新发现/消失文件的可用性翻转与卷提交同链通知（#10）。
+        onAvailabilityChange: async ({ addedSeedHashes, updatedSeedHashes, unreferencedSeedHashes }) => {
+          if (!addedSeedHashes.length && !updatedSeedHashes.length && !unreferencedSeedHashes.length) return;
+          await handleVolumeChange({ addedSeedHashes, updatedSeedHashes, unreferencedSeedHashes });
+        },
+        // 轮询周期有界消费 GC 任务（每周期至多一批；零桶轮询周期同样进入）。
+        onPollingCycle: async () => {
+          await volumesRef?.volume.runGcTasks(16);
+        },
+      }));
+    const volumes: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(ctx.scope.signal, ctx.instanceId, {
+      client: sqliteClient(),
+      kv: openKv,
+      generation: () => walletState.snapshot().walletGeneration,
+      pickWritableBucket: async () => (await bucketsPromise).pickWritableBucket(),
+      pickWritableBuckets: async (input) => (await bucketsPromise).listWritableBuckets(input),
+      onBlockMismatch: (bucketKey, relativePath) => {
+        void bucketsPromise.then((buckets) => buckets.scanBucket(bucketKey, { manual: true, mismatchPaths: new Set([relativePath]) })).catch((cause) => console.error("MSFile rescanned bucket after block mismatch failed", cause));
+      },
+    }, handleVolumeChange);
+    volumesRef = volumes;
     const systemVolume = volumes.volume;
     // 缺省值按钱包网络查询；代理的初始占位在首次读取时才解析网络，setup 本身不猜测。
-    const walletState = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
     const service = new MsFileServiceProxy(coordinator, () => {
       const network = walletState.snapshot().activeKeyIdentity?.bsvNetwork;
       if (network !== "main" && network !== "test") throw new Error("MSFile settings network is unavailable");
@@ -1479,7 +1517,17 @@ const msfilePluginDefinition = {
       coordinator,
       ownerPublicKeyHex: () => walletState.snapshot().activeKeyIdentity?.publicKeyHex,
     });
-    ctx.provide(MSFILE_BUCKET_SERVICE_CAPABILITY, bucketService);
+    // 多桶（授权目录）服务：与卷句柄并存，轮询在窗口单元生命周期内运行。
+    void bucketsPromise.then(buckets => buckets.startPolling(ctx.scope.signal))
+      .catch(error => console.error("MSFile bucket polling failed to start", error));
+    ctx.provide(MSFILE_BUCKET_SERVICE_CAPABILITY, {
+      ...bucketService,
+      listBuckets: async () => (await bucketsPromise).listBuckets(),
+      authorizeBucket: async (handle: FileSystemDirectoryHandle) => (await bucketsPromise).authorize(handle),
+      reauthorizeBucket: async (bucketKey: string, handle: FileSystemDirectoryHandle) => (await bucketsPromise).reauthorize(bucketKey, handle),
+      removeBucket: async (bucketKey: string) => (await bucketsPromise).removeBucket(bucketKey),
+      refreshBucket: async (bucketKey: string) => (await bucketsPromise).scanBucket(bucketKey, { manual: true }),
+    });
     registerFileResources(ctx, service, resourcePorts);
 
     // business.registry 支持在 home 域尚未加载时追加入口；home 插件加载后

@@ -1,5 +1,5 @@
 import { createLogger, defineWorkerRequestRoute, traceDev, type LogContext } from "@keymaster/contracts";
-import type { PluginDatabaseConnection, CoordinatorClientRequest, CoordinatorResponse, P2pkhProtocolCommandResult,
+import type { SqliteDomainClient, CoordinatorClientRequest, CoordinatorResponse, P2pkhProtocolCommandResult,
  P2pkhTransactionBroadcastProvider, VaultWalletState } from "@keymaster/contracts";
 import type { createP2pkhWorkerRuntime } from "./worker.js";
 import { executeWorkerP2pkhSnapshot, readWorkerP2pkhResource } from "./workerSnapshotExecutor.js";
@@ -15,7 +15,7 @@ type Input = {ownerPublicKeyHex: string; network: "main" | "test"};
 type Request<K extends CoordinatorClientRequest["kind"]> = Extract<CoordinatorClientRequest, {kind: K}>;
 export interface P2pkhWorkerOperationPorts {
  domain: ReturnType<typeof createP2pkhWorkerRuntime>; walletState: VaultWalletState; network(): "main" | "test";
- database(): PluginDatabaseConnection; available(): boolean; blocked(requestId: string): CoordinatorResponse;
+ database(): SqliteDomainClient; available(): boolean; blocked(requestId: string): CoordinatorResponse;
  broadcastLease<T>(execute: () => Promise<T>): Promise<T>; provider(): P2pkhTransactionBroadcastProvider | undefined;
  changed(event: {type: "asset.data-changed"; providerId: string; publicKeyHex: string; kinds: string[]; utxoSeqs?: {main?: number; test?: number}}): void;
 }

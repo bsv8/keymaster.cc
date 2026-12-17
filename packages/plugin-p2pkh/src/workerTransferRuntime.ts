@@ -1,5 +1,5 @@
 import { requireUnlockedWalletIdentity } from "@keymaster/contracts";
-import type { ActiveKeyCrypto, PluginDatabaseConnection, CoordinatorValueResult, VaultWalletState, P2pkhBroadcastSubmission, P2pkhUtxoSnapshotResult, VaultStatus, CentralBroadcastService, WocService } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, SqliteDomainClient, CoordinatorValueResult, VaultWalletState, P2pkhBroadcastSubmission, P2pkhUtxoSnapshotResult, VaultStatus, CentralBroadcastService, WocService } from "@keymaster/contracts";
 import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
 import { createMessageBus } from "webloom-framework";
 import { createCentralBroadcastService } from "./centralBroadcastService.js";
@@ -17,7 +17,7 @@ export interface WorkerTransferDependencies {
   loadSettings(owner: string): Promise<void>;
   effectiveFeeRate(network: "main" | "test"): number;
   walletState(): VaultWalletState;
-  database(): PluginDatabaseConnection;
+  database(): SqliteDomainClient;
   crypto(owner: string): Promise<ActiveKeyCrypto>;
   vaultStatus(): VaultStatus;
   snapshot(input: SnapshotInput, refresh: boolean): Promise<CoordinatorValueResult<P2pkhUtxoSnapshotResult>>;

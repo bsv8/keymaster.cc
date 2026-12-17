@@ -3,10 +3,10 @@
 // 该存储必须绑定独立 `bitfs-journal` purpose。协议字节逐文件原样保存，不放入
 // MSFile 内容、设置或 App 用量文件；发送方只能发送 `prepareOutbound` 返回的副本。
 
-import { idbRequest } from "@keymaster/runtime/storage";
-import { BITFS_JOURNAL_CHECKPOINTS_STORE, BITFS_JOURNAL_OUTBOX_STORE, BITFS_JOURNAL_RECORDS_STORE } from "./database.js";
-import { resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
+import type { SqliteDomainClient, SqliteStep } from "@keymaster/contracts";
 import { parse, type Artifact, type WireKind } from "bitfs-protocol";
+
+const DOMAIN = "bitfs";
 
 interface JournalRecordRow {
   idHex: string;
@@ -17,7 +17,6 @@ interface JournalRecordRow {
   updatedAtMs: number;
   record: BitfsJournalRecord;
 }
-interface JournalBytesRow { idHex: string; bytes: Uint8Array }
 
 function recordToRow(record: BitfsJournalRecord): JournalRecordRow {
   return {
@@ -66,73 +65,89 @@ export interface BitfsJournal {
   getRecord(idHex: string): Promise<BitfsJournalRecord | undefined>;
 }
 
-export function createBitfsJournal(connectionProvider: ConnectionProvider): BitfsJournal {
-  const readRowAt = async (tx: IDBTransaction, idHex: string): Promise<BitfsJournalRecord | undefined> => {
-    const row = await idbRequest(tx.objectStore(BITFS_JOURNAL_RECORDS_STORE).get(assertId(idHex)) as IDBRequest<JournalRecordRow | undefined>);
-    return row === undefined ? undefined : rowToRecord(row);
+export function createBitfsJournal(client: SqliteDomainClient): BitfsJournal {
+  const readRecord = async (idHex: string): Promise<BitfsJournalRecord | undefined> => {
+    const rows = await client.query(DOMAIN, "bitfs.getJournalRecord", [assertId(idHex)]);
+    if (!rows[0]) return undefined;
+    const row = rows[0];
+    return parseRecordRow({
+      idHex: String(row.id_hex),
+      role: String(row.role) as BitfsJournalRecord["role"],
+      checkpointPresent: Number(row.checkpoint_present) !== 0,
+      ...(row.outbox_kind === null || row.outbox_kind === undefined ? {} : { outboxKind: Number(row.outbox_kind) as BitfsJournalRecord["outboxKind"] }),
+      ...(row.outbox_state === null || row.outbox_state === undefined ? {} : { outboxState: String(row.outbox_state) as BitfsJournalRecord["outboxState"] }),
+      updatedAt: new Date(Number(row.updated_at_ms)).toISOString(),
+    }, assertId(idHex));
   };
-  const writeRecordAt = async (tx: IDBTransaction, record: BitfsJournalRecord): Promise<void> => {
-    await idbRequest(tx.objectStore(BITFS_JOURNAL_RECORDS_STORE).put(recordToRow(record)) as IDBRequest<IDBValidKey>);
+  const writeRecord = async (record: BitfsJournalRecord): Promise<void> => {
+    const row = recordToRow(record);
+    await client.execute(DOMAIN, "bitfs.upsertJournalRecord", [
+      row.idHex, row.role, row.checkpointPresent ? 1 : 0,
+      row.outboxKind === undefined ? null : Number(row.outboxKind),
+      row.outboxState ?? null, row.updatedAtMs,
+    ]);
+  };
+  const readBytes = async (statementId: "bitfs.getJournalCheckpoint" | "bitfs.getJournalOutbox", idHex: string): Promise<Uint8Array | undefined> => {
+    const rows = await client.query(DOMAIN, statementId, [assertId(idHex)]);
+    const bytes = rows[0]?.bytes;
+    return bytes instanceof Uint8Array ? bytes.slice() : undefined;
   };
   return {
     async putCheckpoint(idHex, role, bytes, nowMs) {
       assertNonempty(bytes, "checkpoint");
-      const connection = await resolveConnection(connectionProvider);
-      await connection.run([BITFS_JOURNAL_RECORDS_STORE, BITFS_JOURNAL_CHECKPOINTS_STORE], "readwrite", async (tx) => {
-        const existing = await readRowAt(tx, idHex);
-        await idbRequest(tx.objectStore(BITFS_JOURNAL_CHECKPOINTS_STORE).put({ idHex: assertId(idHex), bytes: bytes.slice() } satisfies JournalBytesRow) as IDBRequest<IDBValidKey>);
-        await writeRecordAt(tx, {
-          idHex: assertId(idHex), role,
-          checkpointPresent: true,
-          ...(existing?.outboxKind === undefined ? {} : { outboxKind: existing.outboxKind }),
-          ...(existing?.outboxState === undefined ? {} : { outboxState: existing.outboxState }),
-          updatedAt: iso(nowMs),
-        });
-      });
+      const existing = await readRecord(idHex);
+      await client.transact(DOMAIN, [
+        { statementId: "bitfs.upsertJournalCheckpoint", params: [assertId(idHex), bytes.slice()] },
+        // 索引行同事务写入（步骤在同一 transact 内原子提交）。
+        { statementId: "bitfs.upsertJournalRecord", params: [
+          assertId(idHex), role, 1,
+          existing?.outboxKind === undefined ? null : Number(existing.outboxKind),
+          existing?.outboxState ?? null, nowMs,
+        ] },
+      ]);
     },
     async getCheckpoint(idHex) {
-      const connection = await resolveConnection(connectionProvider);
-      const row = await connection.run([BITFS_JOURNAL_CHECKPOINTS_STORE], "readonly", (tx) =>
-        idbRequest(tx.objectStore(BITFS_JOURNAL_CHECKPOINTS_STORE).get(assertId(idHex)) as IDBRequest<JournalBytesRow | undefined>));
-      return row?.bytes.slice();
+      return readBytes("bitfs.getJournalCheckpoint", idHex);
     },
     async prepareOutbound(idHex, role, artifact, nowMs) {
       const exact = artifact.bytes();
       const validated = parse(exact);
-      const connection = await resolveConnection(connectionProvider);
-      return connection.run([BITFS_JOURNAL_RECORDS_STORE, BITFS_JOURNAL_OUTBOX_STORE], "readwrite", async (tx) => {
-        const existing = await readRowAt(tx, idHex);
-        const outboxStore = tx.objectStore(BITFS_JOURNAL_OUTBOX_STORE);
-        const prior = await idbRequest(outboxStore.get(assertId(idHex)) as IDBRequest<JournalBytesRow | undefined>);
-        if (prior && !equal(prior.bytes, exact)) throw new Error("BitFS outbox ID 已绑定不同 exact bytes");
-        if (!prior) await idbRequest(outboxStore.put({ idHex: assertId(idHex), bytes: exact.slice() } satisfies JournalBytesRow) as IDBRequest<IDBValidKey>);
-        await writeRecordAt(tx, {
+      const existing = await readRecord(idHex);
+      const prior = await readBytes("bitfs.getJournalOutbox", idHex);
+      if (prior && !equal(prior, exact)) throw new Error("BitFS outbox ID 已绑定不同 exact bytes");
+      const steps: SqliteStep[] = [];
+      if (!prior) steps.push({ statementId: "bitfs.insertJournalOutbox", params: [assertId(idHex), exact.slice()] });
+      steps.push({ statementId: "bitfs.upsertJournalRecord", params: [
+        assertId(idHex), role, existing?.checkpointPresent ? 1 : 0,
+        Number(validated.kind), existing?.outboxState ?? "prepared", nowMs,
+      ] });
+      try {
+        await client.transact(DOMAIN, steps);
+      } catch (error) {
+        // 并发首写竞争：约束失败后以再读核对 exact bytes 一致性。
+        const raced = await readBytes("bitfs.getJournalOutbox", idHex).catch(() => undefined);
+        if (!raced || !equal(raced, exact)) throw error;
+        await writeRecord({
           idHex: assertId(idHex), role,
           checkpointPresent: existing?.checkpointPresent ?? false,
           outboxKind: validated.kind,
           outboxState: existing?.outboxState ?? "prepared",
           updatedAt: iso(nowMs),
         });
-        return exact.slice();
-      });
+      }
+      return exact.slice();
     },
     async markOutbound(idHex, state, nowMs) {
-      const connection = await resolveConnection(connectionProvider);
-      await connection.run([BITFS_JOURNAL_RECORDS_STORE], "readwrite", async (tx) => {
-        const record = await readRowAt(tx, idHex);
-        if (!record?.outboxKind) throw new Error("BitFS outbox 尚未准备");
-        await writeRecordAt(tx, { ...record, outboxState: state, updatedAt: iso(nowMs) });
-      });
+      const record = await readRecord(idHex);
+      if (!record?.outboxKind) throw new Error("BitFS outbox 尚未准备");
+      await writeRecord({ ...record, outboxState: state, updatedAt: iso(nowMs) });
     },
     async restoreOutbound(idHex) {
-      const connection = await resolveConnection(connectionProvider);
-      const row = await connection.run([BITFS_JOURNAL_OUTBOX_STORE], "readonly", (tx) =>
-        idbRequest(tx.objectStore(BITFS_JOURNAL_OUTBOX_STORE).get(assertId(idHex)) as IDBRequest<JournalBytesRow | undefined>));
-      return row ? parse(row.bytes) : undefined;
+      const bytes = await readBytes("bitfs.getJournalOutbox", idHex);
+      return bytes ? parse(bytes) : undefined;
     },
     async getRecord(idHex) {
-      const connection = await resolveConnection(connectionProvider);
-      return connection.run([BITFS_JOURNAL_RECORDS_STORE], "readonly", (tx) => readRowAt(tx, idHex));
+      return readRecord(idHex);
     },
   };
 }

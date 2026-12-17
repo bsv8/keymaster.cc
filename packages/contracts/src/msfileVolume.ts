@@ -254,6 +254,13 @@ export interface MsFileCommitInput {
   sourcePublicKeyHex: string;
   /** 首次成功入库时间（ISO 8601），由提交端填写。 */
   createdAt: string;
+  /** 物理落点子目录段（如采购落桶 ["apps", 买方公钥]）；记录层文件名不受影响，缺省为桶根。 */
+  directorySegments?: readonly string[];
+  /**
+   * 可选块字节来源（采购路径）：组装时直接按哈希读取，不经 MSFile 暂存区复制。
+   * 缺省从本导入的 OPFS 暂存区读取。
+   */
+  readBlockBytes?: (blockHashHex: string) => Promise<Uint8Array | undefined>;
 }
 
 export interface MsFileCommitResult {
@@ -262,14 +269,21 @@ export interface MsFileCommitResult {
   file: MsFileFileEntry;
 }
 
-export interface MsFileMutationResult {
-  unreferencedSeedHashes: string[];
+/** 一个已提交 Seed 在某授权桶中的物理位置（只读查看；正式文件由用户在操作系统管理）。 */
+export interface MsFileLocationEntry {
+  bucketKey: string;
+  bucketName: string;
+  relativePath: string;
+  fileName: string;
+  sizeBytes: string;
+  lastModifiedMs: number;
 }
 
 /**
- * 系统仓事务成功提交后的内容变更通知（派生维护专用，不回滚业务）：
- * addedSeedHashes 为本次新增的文件，updatedSeedHashes 为改名/改备注的
- * 元数据变更（不触发卖方重建索引或清价），unreferencedSeedHashes 为已删除文件。
+ * 系统仓事务成功提交后的内容可用性变更通知（派生维护专用，不回滚业务）：
+ * addedSeedHashes 为本次新增变为可用的文件，updatedSeedHashes 为改名/改备注的
+ * 元数据变更（不触发卖方重建索引或清价），unreferencedSeedHashes 为已无可用
+ * 物理位置的文件（退出可售集合；独立售价不因此被清除）。
  */
 export interface MsFileVolumeChange {
   addedSeedHashes: string[];
@@ -288,6 +302,29 @@ export interface MsFileStagingImport {
  * 登记（beginImport）→ 分批写候选块（putImportBlocks）→ 短事务提交
  * （commitImport）。候选数据在提交前不可见，不参与列表、读取、销售或采集。
  */
+/** 磁盘暂存提交意图（采购已验块直落授权磁盘的恢复责任）。 */
+export interface MsFileDiskStagingBegin {
+  seedHashHex: string;
+  sourceType: MsFileSourceType;
+  sourcePublicKeyHex: string;
+  /** 物理落点子目录段（如 ["apps", 买方公钥]）；缺省桶根。 */
+  directorySegments?: readonly string[];
+}
+
+export interface MsFileDiskStagingComplete {
+  stagingId: string;
+  seedBytes: Uint8Array;
+  fileName: string;
+  mediaType: string;
+  description?: string;
+  createdAt: string;
+  /** 来源覆盖（缺省意图登记的来源）：恢复路径按原任务购买方提交。 */
+  sourceType?: MsFileSourceType;
+  sourcePublicKeyHex?: string;
+  /** 落点覆盖（缺省意图登记的目录段）。 */
+  directorySegments?: readonly string[];
+}
+
 export interface MsFileVolume {
   beginImport(): Promise<MsFileImportRegistration>;
   /**
@@ -308,13 +345,42 @@ export interface MsFileVolume {
     blocks: readonly { blockHashHex: string; bytes?: Uint8Array }[],
     signal?: AbortSignal,
   ): Promise<void>;
-  /** 返回已存在（已提交或候选已写）的块哈希集合，用于跳过重复写入。 */
+  /** 返回字节可从已提交物理位置读回的块哈希集合（须有 KV 索引且至少一个位置在册），用于跳过重复写入。 */
   hasBlocks(seedHashHex: string, blockHashHexes: readonly string[]): Promise<Set<string>>;
   /**
    * 短事务内按哈希新增文件（含唯一来源），禁止覆盖。哈希已存在时只结束
    * 本任务并返回 existing，由调用方决定报错（导入）或复用（采购）。
    */
   commitImport(input: MsFileCommitInput): Promise<MsFileCommitResult>;
+  /**
+   * 磁盘暂存（采购路径）：在选定授权桶内建临时文件并持久化提交意图，
+   * 已验块按序号写入临时文件（浏览器不存完整内容副本）。
+   */
+  beginDiskStaging(input: MsFileDiskStagingBegin): Promise<{ stagingId: string }>;
+  /** 写入一个已验块到暂存临时文件的对应偏移，并登记块序号/哈希。 */
+  writeDiskStagedBlock(input: { stagingId: string; blockIndex: number; blockHashHex: string; bytes: Uint8Array }): Promise<void>;
+  /**
+   * 批量写入已验块：上层一次提交有限批次，卷层单写者合批一次开流；
+   * 任一块失败整批拒绝（已落盘进度不撤销，调用方保留源数据重试）。
+   */
+  writeDiskStagedBlocks(inputs: readonly { stagingId: string; blockIndex: number; blockHashHex: string; bytes: Uint8Array }[]): Promise<void>;
+  /** 后台消费有限数量的回收任务（扫描收尾触发；无桶可扫时亦可独立调用）。 */
+  runGcTasks(limit?: number): Promise<void>;
+  /** 已暂存块清单（序号 + 哈希），供恢复与进度核对。 */
+  listDiskStagedBlocks(stagingId: string): Promise<Array<{ blockIndex: number; blockHashHex: string }>>;
+  /** 按 Seed Hash 查进行中的磁盘暂存意图（无则 undefined）。 */
+  diskStagingIdForSeed(seedHashHex: string): Promise<string | undefined>;
+  /** 读取磁盘暂存块字节（按序号切片）；未暂存返回 undefined。 */
+  getDiskStagedBlock(stagingId: string, blockIndex: number): Promise<Uint8Array | undefined>;
+  /** 删除单个磁盘暂存块登记（临时文件对应区间留作空洞，完成时按登记集合核对）。 */
+  deleteDiskStagedBlock(stagingId: string, blockIndex: number): Promise<void>;
+  /**
+   * 完成磁盘暂存提交：核对块齐全与 Seed 顺序、目录锁内改名、写 Seed/KV
+   * 并单事务发布位置与文件行。Seed 已在库时丢弃临时文件并复用原记录。
+   */
+  completeDiskStaging(input: MsFileDiskStagingComplete): Promise<MsFileCommitResult>;
+  /** 放弃磁盘暂存：删除临时文件与意图（任务终态时调用）。 */
+  abortDiskStaging(stagingId: string): Promise<void>;
   abortImport(importId: string, candidateSeedHashHex?: string): Promise<void>;
   cleanupCandidate(seedHashHex: string): Promise<void>;
   listStagingImports(): Promise<MsFileStagingImport[]>;
@@ -324,9 +390,8 @@ export interface MsFileVolume {
   /** 按来源索引去重返回全部出现过的（类型, 公钥）组合。 */
   listSources(signal?: AbortSignal): Promise<MsFileSourceOption[]>;
   getFile(seedHashHex: string): Promise<MsFileFileEntry | undefined>;
-  /** 改名只更新文件名原文与搜索索引，不改变来源与时间。 */
-  renameFile(seedHashHex: string, fileName: string): Promise<MsFileFileEntry>;
-  removeFile(seedHashHex: string): Promise<MsFileMutationResult>;
+  /** 列出该 Seed 的全部物理位置（桶与相对路径，只读）；无位置返回空数组。正式文件的改名/删除由用户在操作系统完成，扫描对账。 */
+  listLocations(seedHashHex: string): Promise<MsFileLocationEntry[]>;
   updateFileDescription(seedHashHex: string, description: string): Promise<MsFileFileEntry>;
   statSeed(seedHashHex: string): Promise<MsFileSeedStat | null>;
   listSeeds(input?: MsFileSeedPageInput): Promise<MsFileSeedPage>;
@@ -335,6 +400,12 @@ export interface MsFileVolume {
   getSeedBytes(seedHashHex: string): Promise<Uint8Array>;
   getBlock(seedHashHex: string, blockHashHex: string): Promise<Uint8Array>;
   getBlocks(seedHashHex: string, blockHashHexes: readonly string[]): Promise<Map<string, Uint8Array>>;
+  /**
+   * 按 OPFS Seed 顺序分批重建该 Seed 的 Block 反向索引（不重哈希磁盘文件；
+   * Seed 缺失时从可读原文件恢复）。getBlock/getBlocks 普通未命中不自动调用：
+   * 仅索引未建完或已确认块属 Seed 但 KV 缺失/损坏时合并重建。
+   */
+  rebuildBlockIndexes(seedHashHex: string): Promise<void>;
   readRange(seedHashHex: string, offset: number, length: number, signal?: AbortSignal): Promise<{ fileSizeBytes: number; mediaType: string; bytes?: Uint8Array } | undefined>;
   verifySeed(seedHashHex: string): Promise<MsFileSeedVerifyResult>;
   close(): void;

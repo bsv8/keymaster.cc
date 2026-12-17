@@ -1,4 +1,4 @@
-import type { PluginDatabaseConnection } from "@keymaster/contracts";
+import type { SqliteDomainClient } from "@keymaster/contracts";
 import type { P2pkhLocalInputClaim, P2pkhProtocolSubmission } from "./p2pkhContracts.js";
 import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
 
@@ -31,7 +31,7 @@ function assertValidClaim(claim: P2pkhLocalInputClaim, submission: P2pkhProtocol
 }
 
 /** Wallet protocol WAL only; ordinary UTXO and chain data remain in their existing owners. */
-export function createWorkerProtocolEvidence(connection: PluginDatabaseConnection) {
+export function createWorkerProtocolEvidence(connection: SqliteDomainClient) {
   const repository = createP2pkhDatabaseRepository(connection);
   return {
     async getProtocolSubmission(id: string) {

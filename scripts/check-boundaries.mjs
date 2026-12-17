@@ -258,11 +258,12 @@ for (const consumerRoot of webLoomConsumerRoots) {
         recordViolation(file, `deleted storage engine subpath is not available: ${specifier}`);
       }
       const databaseImport = /^@keymaster\/(plugin-[^/]+)\/database$/u.exec(specifier);
-      if (databaseImport && databaseImport[1] !== ownPlugin && sourcePath !== "src/assembly/pluginDatabases.ts") {
+      const isDatabaseRegistry = sourcePath === "src/assembly/pluginDatabases.ts" || sourcePath === "src/assembly/sqliteDomains.ts";
+      if (databaseImport && databaseImport[1] !== ownPlugin && !isDatabaseRegistry) {
         recordViolation(file, `cross-plugin database access is assigned to the assembly registry: ${specifier}`);
       }
     }
-    if (sourcePath !== "src/assembly/pluginDatabases.ts" && /DatabaseDefinition[^;]*from\s+["']@keymaster\/(?!runtime\/|contracts\/)/u.test(text)) {
+    if (sourcePath !== "src/assembly/pluginDatabases.ts" && sourcePath !== "src/assembly/sqliteDomains.ts" && /DatabaseDefinition[^;]*from\s+["']@keymaster\/(?!runtime\/|contracts\/)/u.test(text)) {
       // 定义出口只能出现在注册表；其它文件引用 *DatabaseDefinition 类型视为越界信号，
       // 由 lint:plugin-databases 的专名检查兜底，这里只拦截从插件包导入定义常量的形态。
       const definitionImports = [...text.matchAll(/\{([^}]+)\}\s*from\s+["'](@keymaster\/plugin-[^"']+)["']/gu)]

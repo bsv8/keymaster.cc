@@ -6,7 +6,7 @@
 // 记录内 protectedClaimIds 的 `:forum` 后缀为准（与旧文件版同一标记），
 // 命中的 submission、其 local_claims、责任输入与无其他引用的原文一并硬删。
 
-import type { PluginDatabaseConnection } from "@keymaster/contracts";
+import type { SqliteDomainClient } from "@keymaster/contracts";
 import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
 import type { P2pkhProtocolSubmission } from "./p2pkhContracts.js";
 
@@ -41,7 +41,7 @@ function assertValidSubmission(row: P2pkhProtocolSubmission): void {
 }
 
 export async function purgeRetiredForumProtocolData(
-  connection: PluginDatabaseConnection,
+  connection: SqliteDomainClient,
 ): Promise<RetiredForumPurgeResult> {
   const repository = createP2pkhDatabaseRepository(connection);
   // 先完整收集再删除：任一行损坏即抛错，论坛行与非论坛行都不被部分删除。

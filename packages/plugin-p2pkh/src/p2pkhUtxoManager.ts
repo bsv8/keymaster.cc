@@ -2,7 +2,7 @@ import { createSignedPaymentOutbox } from "./signedPaymentOutbox.js";
 import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
 // Host identity/type adapter only. No transaction plans, submission registry,
 // payment conclusions or reconstruction of the kernel's occupancy invariants.
-import { traceDev, createLogger, deriveP2pkhAddress, type PluginDatabaseConnection, type LogContext } from "@keymaster/contracts";
+import { traceDev, createLogger, deriveP2pkhAddress, type SqliteDomainClient, type LogContext } from "@keymaster/contracts";
 import { FundingKernel, type P2pkhUtxo as InjectableP2pkhUtxo, type AllocationMaterial, type Funds, type SnapshotUtxo } from "keymaster-utxo-manager";
 import { p2pkhAddressToScriptHex } from "./p2pkhTransactionParser.js";
 import type { P2pkhKeyResource, P2pkhUtxo } from "./p2pkhContracts.js";
@@ -23,7 +23,7 @@ const instances = new WeakMap<object, P2pkhUtxoManager>();
 function walletScriptFor(resource: Resource): string {
   return p2pkhAddressToScriptHex(resource.address, resource.network);
 }
-export function createP2pkhUtxoManager(input: {connection: PluginDatabaseConnection}): P2pkhUtxoManager {
+export function createP2pkhUtxoManager(input: {connection: SqliteDomainClient}): P2pkhUtxoManager {
   const prior = instances.get(input.connection); if (prior) return prior;
   const states = new Map<string, State>(); let disposed = false;
   const outbox = createSignedPaymentOutbox(input.connection);

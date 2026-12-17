@@ -1,5 +1,5 @@
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
-import type { PluginDatabaseConnection, ChannelPublishParams, ChannelPublishResult } from "@keymaster/contracts";
+import type { SqliteDomainClient, ChannelPublishParams, ChannelPublishResult } from "@keymaster/contracts";
 import { createSatWorkerServices } from "./satWorkerServices.js";
 
 type Services = Awaited<ReturnType<typeof createSatWorkerServices>>;
@@ -32,7 +32,7 @@ export function createSatWorkerLifecycle(ports: SatWorkerLifecyclePorts) {
   let generation = 0;
   let released = Promise.resolve();
   let retryCleanup: (() => Promise<void>) | undefined;
-  async function ensure(database?: PluginDatabaseConnection, assertActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
+  async function ensure(database?: SqliteDomainClient, assertActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
     ports.assertAvailable();
     await released;
     await retryCleanup?.();

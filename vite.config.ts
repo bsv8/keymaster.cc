@@ -135,7 +135,7 @@ export default defineConfig({
   },
   optimizeDeps: {
     entries: ["index.html", "src/keymasterSessionCoordinator.worker.ts", "src/msfileMediaServiceWorker.ts"],
-    exclude: ["keymaster-bitfs"],
+    exclude: ["keymaster-bitfs", "@sqlite.org/sqlite-wasm"],
     include: [
       "@noble/hashes/ripemd160",
       "@noble/hashes/sha256",

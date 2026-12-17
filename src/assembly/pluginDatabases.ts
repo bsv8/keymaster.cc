@@ -10,27 +10,9 @@ import type {
 } from "@keymaster/contracts";
 import { pluginDatabaseName } from "@keymaster/contracts";
 import { openPluginDatabase, deletePluginDatabase, validatePluginDatabaseDefinition } from "@keymaster/runtime/storage";
-import { settingsDatabaseDefinition } from "@keymaster/plugin-settings";
-import { satSubscriptionDatabaseDefinition } from "@keymaster/plugin-sat-subscription/coordinator";
-import { appsDatabaseDefinition } from "@keymaster/plugin-market/database";
-import { protocolDatabaseDefinition } from "@keymaster/plugin-connect/coordinator";
-import { aiDatabaseDefinition } from "@keymaster/plugin-ai/database";
-import { p2pkhDatabaseDefinition } from "@keymaster/plugin-p2pkh/coordinator";
-import { msfileDatabaseDefinition, bitfsDatabaseDefinition } from "@keymaster/plugin-msfile/coordinator";
-import { vaultDatabaseDefinition } from "@keymaster/plugin-vault/coordinator";
 import { BUILTIN_PLUGIN_DEFINITIONS } from "@keymaster/contracts";
 
-export const PLUGIN_DATABASE_DEFINITIONS: readonly PluginDatabaseDefinition[] = Object.freeze([
-  settingsDatabaseDefinition,
-  satSubscriptionDatabaseDefinition,
-  appsDatabaseDefinition,
-  protocolDatabaseDefinition,
-  aiDatabaseDefinition,
-  p2pkhDatabaseDefinition,
-  msfileDatabaseDefinition,
-  bitfsDatabaseDefinition,
-  vaultDatabaseDefinition,
-]);
+export const PLUGIN_DATABASE_DEFINITIONS: readonly PluginDatabaseDefinition[] = Object.freeze([]);
 
 const LIFECYCLE_LOCK_NAME = "keymaster.cc.plugin-database.lifecycle";
 

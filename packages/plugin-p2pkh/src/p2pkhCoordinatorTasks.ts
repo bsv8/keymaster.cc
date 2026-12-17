@@ -1,4 +1,4 @@
-import type { PluginDatabaseConnection, VaultWalletState, WocService } from "@keymaster/contracts";
+import type { SqliteDomainClient, VaultWalletState, WocService } from "@keymaster/contracts";
 import type { MessageBus } from "webloom-framework";
 import { createP2pkhTransactionSync } from "./p2pkhTransactionSync.js";
 import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
@@ -11,7 +11,7 @@ import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/
  */
 export function createP2pkhCoordinatorTasks(input: {
   walletState: VaultWalletState;
-  database: PluginDatabaseConnection;
+  database: SqliteDomainClient;
   woc: WocService;
   isNetworkEnabled?: (network: "main" | "test") => boolean;
   messageBus?: MessageBus;

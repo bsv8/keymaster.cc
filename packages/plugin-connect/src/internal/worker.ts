@@ -1,4 +1,4 @@
-import { ownDatabase } from "@keymaster/runtime/storage";
+import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { SETTINGS_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { assemblePlugin, bindApi } from "webloom-framework";
 import contract from "../public/worker.js";
@@ -27,7 +27,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
  return assemblePlugin(contract, "shared-worker", async ctx => {
   const wallet = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
   const cryptoProvider = ctx.capability(VAULT_WORKER_CRYPTO_CAPABILITY);
-  const database = await ownDatabase(ctx.consumer, ctx.scope);
+  const database = await ownSqliteDatabase(ctx.consumer, ctx.scope);
   const { repository, appDirectory } = configureConnectStorageRepository(database, ctx.capability(SETTINGS_SERVICE_CAPABILITY));
   const domains = openDomainDirectory(database);
   const sources = new Map<string, Source>(), peers = new Map<string, Sink>(), decisions = new Map<string, Promise<void>>();

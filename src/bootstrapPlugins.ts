@@ -1,4 +1,4 @@
-import { configureDatabaseRuntime } from "@keymaster/runtime/storage";
+import { configureDatabaseRuntime, configureSqliteRuntime, createSqliteDomainClient } from "@keymaster/runtime/storage";
 import { connectPrivateCapabilities, connectPrivateSlotBindings } from "./assembly/connectPrivateCapabilities.js";
 import { coordinatorClientBindings } from "./assembly/coordinatorClientBindings.js";
 // src/bootstrapPlugins.ts
@@ -8,6 +8,8 @@ import { marketPrivateCapabilities, marketPrivateSlotBindings } from "./assembly
 import { settingsPrivateCapabilities, settingsPrivateSlotBindings } from "./assembly/settingsPrivateCapabilities.js";
 import { isBitfsControl, APPLICATION_BOOTSTRAP_READY_CAPABILITY, COORDINATOR_ACTIVITY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, VAULT_SERVICE_CAPABILITY, type PluginManifest, type SessionCoordinatorClient, type VaultCoordinatorControl, type BackgroundCoordinatorControl, type P2pkhCoordinatorControl, type WocCoordinatorControl, type MsFileCoordinatorControl, type SatCoordinatorControl, type PluginPermission, type RuntimeIdentityTransition } from "@keymaster/contracts";
 import { createPluginDatabaseRegistry } from "./assembly/pluginDatabases.js";
+import { SQLITE_DOMAIN_DEFINITIONS } from "./assembly/sqliteDomains.js";
+import { installSqliteLeaderHost } from "./assembly/sqliteLeaderHost.js";
 import {
   type WindowApp,
 } from "webloom-framework";
@@ -387,6 +389,16 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     if (pagePluginDatabases.generation !== generation) pagePluginDatabases.setGeneration(generation);
     return pagePluginDatabases.open(pluginId);
   });
+  // 本标签页若当选 Leader，则独占持有专用 DB Worker 并应答全 Origin 的语句请求；
+  // 未当选时保持静默客户端。与页面生命周期同启停（页面销毁即释放选举）。
+  const pageSqliteClient = createSqliteDomainClient({
+    generation: () => coordinatorClient.getBootstrapSnapshot().walletGeneration,
+  });
+  const releaseSqliteRuntime = configureSqliteRuntime(() => pageSqliteClient);
+  const disposeSqliteLeaderHost = installSqliteLeaderHost({
+    domains: SQLITE_DOMAIN_DEFINITIONS,
+    generation: () => coordinatorClient.getBootstrapSnapshot().walletGeneration,
+  });
   let pageHost: PluginHost | undefined;
   let pageWindowApp: WindowApp | undefined;
   let pageLifecycleClosed = false;
@@ -407,6 +419,8 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     resetOff?.();
     removePageListeners?.();
     releaseDatabaseRuntime();
+    releaseSqliteRuntime();
+    disposeSqliteLeaderHost();
     pagePluginDatabases.closeAll();
     pageHost?.rootScope.revoke("Page runtime retired");
     retireCoordinatorClient(coordinatorClient);

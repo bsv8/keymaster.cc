@@ -15,12 +15,25 @@ import { createBitfsBuyerWindowSupport, type BitfsBuyerWindowRuntimeOptions } fr
 import { createBitfsPurchaseTasks } from "./purchaseTasks.js";
 import { createStreamSeedPurchase, StreamSeedPurchaseError, type StreamSeedVerifiedQuote } from "./streamSeedPurchase.js";
 import { createStreamSeedStore, type StreamSeedStore } from "./streamSeedStore.js";
-import { idbRequest } from "@keymaster/runtime/storage";
-import { STREAM_PROGRAM_QUOTES_STORE } from "./database.js";
-import { dbConflict, resolveConnection } from "../storage/rowStore.js";
+import { dbConflict, isDbConflict } from "../storage/rowStore.js";
 
 type ControlOffer = Extract<MsFileP2pLaneOperation, { type: "streamseed-control-buyer-offer" }>;
 type WireEvent = { type?: string; sessionId?: unknown; frame?: unknown; bytesIn?: unknown; reason?: unknown; remotePublicKeyHex?: unknown };
+
+function quoteMetaFromRow(row: Record<string, unknown>): PersistedQuoteMeta {
+  return {
+    streamIdHex: String(row.stream_id),
+    sellerPublicKeyHex: String(row.seller_public_key_hex),
+    demandIdHex: String(row.demand_id_hex),
+    demandDigestHex: String(row.demand_digest_hex),
+    expiresAtMs: String(row.expires_at_ms),
+    blockPriceSatoshis: String(row.block_price_satoshis),
+    hasEnd: Number(row.has_end) !== 0,
+    endNodeId: String(row.end_node_id),
+    endNodeSeedHashHex: String(row.end_node_seed_hash_hex),
+    quoteDigestHex: String(row.quote_digest_hex),
+  };
+}
 
 interface PersistedQuoteMeta {
   streamIdHex: string;
@@ -163,31 +176,36 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
       quoteDigestHex: quote.quoteDigestHex,
     };
     const quoteKey: [string, string, string] = [program.streamIdHex, seller, quote.quoteDigestHex];
-    const connection = await resolveConnection(database);
-    const prior = await connection.run([STREAM_PROGRAM_QUOTES_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(STREAM_PROGRAM_QUOTES_STORE).get(quoteKey) as IDBRequest<{ meta: PersistedQuoteMeta; bytes: Uint8Array } | undefined>));
+    const readQuote = async () => {
+      const rows = await database.query("bitfs", "bitfs.getStreamProgramQuote", quoteKey);
+      const row = rows[0];
+      return row === undefined ? undefined : {
+        meta: quoteMetaFromRow(row),
+        bytes: row.bytes as Uint8Array,
+      };
+    };
+    const prior = await readQuote();
     if (prior && !sameBytes(prior.bytes, quote.bytes)) throw new Error("同一 StreamSeed 卖方报价路径已绑定不同 exact bytes");
     if (prior && JSON.stringify(prior.meta) !== JSON.stringify(meta)) throw new Error("StreamSeed ProgramQuote 元数据与 exact bytes 不一致");
     if (!prior) {
       try {
-        await connection.run([STREAM_PROGRAM_QUOTES_STORE], "readwrite", async (tx) => {
-          const store = tx.objectStore(STREAM_PROGRAM_QUOTES_STORE);
-          const raced = await idbRequest(store.get(quoteKey) as IDBRequest<unknown>);
-          if (raced !== undefined) throw dbConflict("StreamSeed ProgramQuote already exists");
-          await idbRequest(store.put({ streamId: quoteKey[0], sellerPublicKeyHex: quoteKey[1], quoteDigestHex: quoteKey[2], meta, bytes: quote.bytes.slice() }) as IDBRequest<IDBValidKey>);
-        });
-      } catch (error) { if (!isCas(error)) throw error; }
+        await database.transact("bitfs", [{
+          statementId: "bitfs.upsertStreamProgramQuote",
+          params: [quoteKey[0], quoteKey[1], quoteKey[2], 1,
+            meta.demandIdHex, meta.demandDigestHex, meta.expiresAtMs, meta.blockPriceSatoshis,
+            meta.hasEnd ? 1 : 0, meta.endNodeId, meta.endNodeSeedHashHex, quote.bytes.slice(), 1],
+          expectChanges: 1,
+        }]);
+      } catch (error) { if (!isDbConflict(error)) throw error; }
     }
-    const committed = await connection.run([STREAM_PROGRAM_QUOTES_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(STREAM_PROGRAM_QUOTES_STORE).get(quoteKey) as IDBRequest<{ bytes: Uint8Array } | undefined>));
+    const committed = await readQuote();
     if (!committed || !sameBytes(committed.bytes, quote.bytes)) throw new Error("StreamSeed ProgramQuote exact bytes 持久化校验失败");
   }
 
   async function restoreQuotes(program: ProgramState): Promise<void> {
     const settings = await options.service.getBitfsBuyerSettings();
-    const connection = await resolveConnection(database);
-    const rows = await connection.run([STREAM_PROGRAM_QUOTES_STORE], "readonly", (tx) =>
-      idbRequest(tx.objectStore(STREAM_PROGRAM_QUOTES_STORE).getAll(IDBKeyRange.bound([program.streamIdHex, "", ""], [program.streamIdHex, "\uffff", "\uffff"])) as IDBRequest<Array<{ meta: unknown; bytes: Uint8Array }>>));
+    const quoteRows = await database.query("bitfs", "bitfs.listStreamProgramQuotes", [program.streamIdHex]);
+    const rows = quoteRows.map((row) => ({ meta: quoteMetaFromRow(row) as unknown, bytes: row.bytes as Uint8Array }));
     for (const row of rows) {
       const meta = parseQuoteMeta(row.meta);
       if (meta.streamIdHex !== program.streamIdHex || meta.demandIdHex !== program.snapshot.demandIdHex
@@ -540,6 +558,7 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
       mediaType: manifest.mediaType ?? "application/octet-stream",
       signal,
       sourcePublicKeyHex: initiator ?? support.identity().owner,
+      directorySegments: ["apps", initiator ?? support.identity().owner],
       readBlock: (_index, hash) => verified.readBlock(hash),
     });
     if (seedHashHex === program.streamIdHex) await store.registerProgram(program.streamIdHex, signal);

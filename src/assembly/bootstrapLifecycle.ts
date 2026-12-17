@@ -47,8 +47,16 @@ function toWalletObject(record: { path: string; bytes: Uint8Array; revision: num
   };
 }
 
+export interface BootstrapSqliteHooks {
+  /** 确保该代次共享 SQLite 库与全部域 Schema 就绪（新建/重建后、冷启动恢复时）。 */
+  ensureGeneration(generation: string): Promise<void>;
+  /** 关闭并删除该代次共享 SQLite 池；失败向上抛，不得谎报清理成功。 */
+  deleteGeneration(generation: string): Promise<void>;
+}
+
 export interface BootstrapEngineHooks {
   onBlocked?: () => void;
+  sqlite?: BootstrapSqliteHooks;
 }
 
 export function createBootstrapEngine(registry: PluginDatabaseRegistry, hooks: BootstrapEngineHooks = {}) {
@@ -80,6 +88,8 @@ export function createBootstrapEngine(registry: PluginDatabaseRegistry, hooks: B
       createdAt: Date.now(),
     });
     await registry.ensureForGeneration(generation);
+    // 共享 SQLite 库同样须在双文件提交前就绪；失败则本次创建不成立（不落半成品钱包）。
+    await hooks.sqlite?.ensureGeneration(generation);
   }
 
   async function commitFiles(
@@ -139,9 +149,11 @@ export function createBootstrapEngine(registry: PluginDatabaseRegistry, hooks: B
           createdAt: Date.now(),
         });
         await registry.deleteForGeneration(generation, pluginIds);
+        await hooks.sqlite?.deleteGeneration(generation);
         if (keepWallet) {
           // 双文件原文保留在启动库不删除；插件库全量重建为空结构。
           await registry.ensureForGeneration(generation);
+          await hooks.sqlite?.ensureGeneration(generation);
           registry.closeAll();
           await boot.clearCleanupIntent();
         } else {
@@ -169,8 +181,10 @@ export function createBootstrapEngine(registry: PluginDatabaseRegistry, hooks: B
         throw corrupt("清理意图缺少可信钱包代次，恢复已阻断");
       }
       await registry.deleteForGeneration(intent.walletGeneration, intent.pluginIds);
+      await hooks.sqlite?.deleteGeneration(intent.walletGeneration);
       if (intent.action === "keep-wallet") {
         await registry.ensureForGeneration(intent.walletGeneration);
+        await hooks.sqlite?.ensureGeneration(intent.walletGeneration);
         registry.closeAll();
         await boot.clearCleanupIntent();
         return;

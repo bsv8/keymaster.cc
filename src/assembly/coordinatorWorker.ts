@@ -1,4 +1,4 @@
-import { configureDatabaseRuntime } from "@keymaster/runtime/storage";
+import { bindSqliteDomainClient, configureDatabaseRuntime, configureSqliteRuntime, createSqliteDomainClient, deleteMsFileKvDatabase, deleteMsFileSeedsGeneration, ensureMsFileKvDatabase } from "@keymaster/runtime/storage";
 import { createPlugins as createWorkerPlugins } from "../../generated/worker.js";
 import { isBitfsControl, type CoordinatorMsFileControl } from "@keymaster/contracts";
 import { serviceBaseUrl, serviceOverride } from "@keymaster/contracts";
@@ -25,7 +25,7 @@ import { createWindowP2pWorkerRuntime, type WindowP2pWorkerPorts, type WindowP2p
 import { SAT_SUBSCRIPTION_RESOURCE_LIMITS } from "@keymaster/contracts";
 import { createVaultWorkerRuntime } from "@keymaster/plugin-vault/worker";
 import { createSatWorkerLifecycle, type SatWorkerRuntimeState } from "@keymaster/plugin-sat-subscription/worker";
-import { createMsfileControl, isMsfileMutationControl as isFileWrite, createMsFileWorkerLifecycle, productArbitrationServices, collectorForOwner, stopCollectorForOwner } from "@keymaster/plugin-msfile/worker";
+import { createMsfileControl, isMsfileMutationControl as isFileWrite, createMsFileWorkerLifecycle, productArbitrationServices, collectorForOwner, stopCollectorForOwner, createBitfsSellerPricing } from "@keymaster/plugin-msfile/worker";
 import { createBitfsFunding, createP2pkhWorkerRuntime, createP2pkhWorkerOperations } from "@keymaster/plugin-p2pkh/worker";
 import { createWocWorkerRuntime } from "@keymaster/plugin-woc/worker";
 
@@ -67,7 +67,7 @@ import { createWalletStateSource } from "@keymaster/plugin-vault/coordinator";
 
 import "../shims/buffer.js";
 
-import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorClientRequest, CoordinatorResponse, CoordinatorTopicEvent, CoordinatorBootstrapSnapshot, CoordinatorTopic, CoordinatorBackgroundSyncSettings, CoordinatorTopicBaseline, SessionStateEvent, P2pkhTransactionBroadcastProvider, P2pkhUtxoSnapshotResult, CoordinatorSatStateEvent, CoordinatorWorkerUnitStateEvent, CoordinatorWorkerUnitPublicSnapshot, CoordinatorAuthorityRecovery, CoordinatorRpcRequest, CoordinatorRpcResponse, CoordinatorRpcCommandRequest, CoordinatorSessionOpenRequest, CoordinatorSessionBinding, CoordinatorTopicSubscription } from "@keymaster/contracts";
+import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorClientRequest, CoordinatorResponse, CoordinatorTopicEvent, CoordinatorBootstrapSnapshot, CoordinatorTopic, CoordinatorBackgroundSyncSettings, CoordinatorTopicBaseline, SessionStateEvent, P2pkhTransactionBroadcastProvider, P2pkhUtxoSnapshotResult, CoordinatorSatStateEvent, CoordinatorWorkerUnitStateEvent, CoordinatorWorkerUnitPublicSnapshot, CoordinatorAuthorityRecovery, CoordinatorRpcRequest, CoordinatorRpcResponse, CoordinatorRpcCommandRequest, CoordinatorSessionOpenRequest, CoordinatorSessionBinding, CoordinatorTopicSubscription, SqliteDomainClient} from "@keymaster/contracts";
 
 import { coordinatorClientRequestFromRpc, projectCoordinatorResponse, isValidBackgroundSyncIntervalMs, BACKGROUND_TRIGGER_REASON, isValidAutoLockTimeoutMs, normalizeAutoLockTimeoutMs, getSettingsDefaults, getVaultDefaults, getBackgroundDefaults } from "@keymaster/contracts";
 import { createLogContext } from "@keymaster/dev-logging";
@@ -389,8 +389,56 @@ async function requirePluginDatabaseConnection(pluginId: string): Promise<Plugin
 
 configureDatabaseRuntime(requirePluginDatabaseConnection);
 
+// 共享 SQLite 客户端（Coordinator 侧）：连接由 Leader 标签页的专用 DB Worker 持有，
+// 本进程只发已注册语句；写操作经最终 I/O 租约，与 IDB 写事务同一审计口径。
+const sqliteDbClient = createSqliteDomainClient({
+  generation: () => currentPluginDatabaseGeneration() || undefined,
+});
+const sqliteDbWrapped: SqliteDomainClient = {
+  query: (domain, statementId, params) => withCoordinatorFinalIoLease(
+    "read", undefined, () => sqliteDbClient.query(domain, statementId, params),
+    { auditOperation: "plugin.database.read" },
+  ),
+  execute: (domain, statementId, params) => withCoordinatorFinalIoLease(
+    "write", undefined, () => sqliteDbClient.execute(domain, statementId, params),
+    { auditOperation: "plugin.database.write", durableLease: true },
+  ),
+  transact: (domain, steps) => withCoordinatorFinalIoLease(
+    "write", undefined, () => sqliteDbClient.transact(domain, steps),
+    { auditOperation: "plugin.database.write", durableLease: true },
+  ),
+  ensureReady: () => sqliteDbClient.ensureReady(),
+  ensureGeneration: (generation) => sqliteDbClient.ensureGeneration(generation),
+  deleteGeneration: (generation) => sqliteDbClient.deleteGeneration(generation),
+  close: () => sqliteDbClient.close(),
+};
+
+configureSqliteRuntime(() => sqliteDbWrapped);
+
+// 宿主内各业务运行时同样按域绑定：注入点只能以所属域发语句（#7）。
+const sqliteSettingsClient = bindSqliteDomainClient(sqliteDbWrapped, "settings");
+const sqliteProtocolClient = bindSqliteDomainClient(sqliteDbWrapped, "protocol");
+const sqliteVaultClient = bindSqliteDomainClient(sqliteDbWrapped, "vault");
+const sqliteMsfileClient = bindSqliteDomainClient(sqliteDbWrapped, "msfile");
+const sqliteBitfsClient = bindSqliteDomainClient(sqliteDbWrapped, "bitfs");
+const sqliteSatClient = bindSqliteDomainClient(sqliteDbWrapped, "sat-subscription");
+const sqliteP2pkhClient = bindSqliteDomainClient(sqliteDbWrapped, "p2pkh");
+/** 售价真值（bitfs 域）端口：供 MsFileService 缓存预热与写穿（#D2）。 */
+const bitfsSellerPricing = createBitfsSellerPricing(sqliteBitfsClient);
+
 const walletEngine = createBootstrapEngine(pluginDatabases, {
   onBlocked: () => { traceDev("plugin-database", "bootstrap.blocked"); emitStorageState(); },
+  sqlite: {
+    ensureGeneration: async (generation) => {
+      await sqliteDbClient.ensureGeneration(generation);
+      await ensureMsFileKvDatabase(generation);
+    },
+    deleteGeneration: async (generation) => {
+      await sqliteDbClient.deleteGeneration(generation);
+      await deleteMsFileKvDatabase(generation, { onBlocked: () => { traceDev("plugin-database", "msfile-kv.delete.blocked"); emitStorageState(); } });
+      await deleteMsFileSeedsGeneration(generation);
+    },
+  },
 });
 
 const vaultWalletWorker = createVaultWalletWorker({
@@ -463,16 +511,16 @@ async function installPluginStorageBinding(): Promise<void> {
   let candidateSettings: WalletSettings | undefined;
   try {
     await pluginDatabases.ensureForGeneration(generation);
-    candidateSettings = await openWalletSettings(pluginDatabases.requireConnection("settings"), requireSettingsNetwork);
+    await sqliteDbClient.ensureGeneration(generation);
+    candidateSettings = await openWalletSettings(sqliteSettingsClient, requireSettingsNetwork);
     if (!platformArtifactsMatch(binding)) throw storageUnavailableError("Plugin storage candidate became stale");
     walletSettings?.close();
     configureConnectStorageRepository(
-      pluginDatabases.requireConnection("protocol"),
+      sqliteProtocolClient,
       candidateSettings.service,
     );
     walletSettings = candidateSettings;
     candidateSettings = undefined;
-    coordinatorProtocolDatabase = pluginDatabases.requireConnection("protocol");
     coordinatorPlatformArtifactsBinding = binding;
     storageBindingReady = true;
     storageBindingFailed = false;
@@ -494,7 +542,6 @@ function ensurePluginStorageBinding(): Promise<void> {
 function discardCurrentStorageBinding(): void {
   walletSettings?.close();
   walletSettings = undefined;
-  coordinatorProtocolDatabase = undefined;
   coordinatorSettingsOverrides = {};
   coordinatorSettingsNetwork = undefined;
   coordinatorSettingsReady = false;
@@ -510,7 +557,7 @@ const vaultWorkerKeys = createVaultWorkerKeys({
     unavailable: storageUnavailableError
   },
   signatureRecords: () => {
-    try { return createSignatureRecordRepository(pluginDatabases.requireConnection("vault")); }
+    try { return createSignatureRecordRepository(sqliteVaultClient); }
     catch { return undefined; }
   },
   lock: reason => closeWalletRuntime(reason), providerScope: () => vaultWorkerRuntime.providerScope(),
@@ -538,8 +585,6 @@ function platformArtifactsMatch(binding = coordinatorPlatformArtifactsBinding): 
   return Boolean(binding && binding.walletGeneration === coordinatorState.walletGeneration
     && binding.sessionEpoch === coordinatorState.sessionEpoch && binding.runGeneration === coordinatorState.runGeneration);
 }
-/** Protocol 协调器侧仓储的数据库连接（权威会话读取用）。 */
-let coordinatorProtocolDatabase: PluginDatabaseConnection | undefined;
 /** 冷启动只读结果；corrupt/unsupported 时进入明确错误界面，不静默建空钱包。 */
 
 let coordinatorInitializationInProgress = false;
@@ -1089,9 +1134,7 @@ const bitfsBindings = createBitfsBindings({
 });
 const readCoordinatorBitfsBlockHeight = bitfsBindings.blockHeight;
 /** BitFS 插件库连接（协调器统一调度，测试域走测试代次）。 */
-function bitfsDatabase(): PluginDatabaseConnection {
-  return requirePluginDatabase("bitfs");
-}
+// BitFS 业务存储已迁共享 SQLite bitfs 域：装配直接注入 sqliteDbWrapped（见下方运行时构造）。
 
 let testSettingsService: import("@keymaster/contracts").SettingsService | undefined;
 let testMsfileRuntimeOverride: MsFileServiceImpl | undefined;
@@ -1121,7 +1164,7 @@ function activeMsfileCollector() {
   const epoch = session.sessionEpoch;
   const service = collectorForOwner(owner, epoch, {
     volume: msfileWorkerLifecycle.volumes().volume,
-    database: () => requirePluginDatabase("msfile"),
+    database: sqliteMsfileClient,
     crypto: () => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner),
     isAlive: () => {
       const current = networkSession();
@@ -1164,7 +1207,7 @@ const msfileWorkerLifecycle = createMsFileWorkerLifecycle({
 
 const msfileFundingRuntime = createWorkerFundingRuntime({
   session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch }),
-  database: () => bitfsDatabase(),
+  database: sqliteBitfsClient,
   funding: () => testDomainUnitReadiness
     ? createBitfsFunding(p2pkhWorkerRuntime.transfer, () => assertCoordinatorUnitConstructible("p2pkh.coordinator-worker"))
     : bitfsBindings.funding(),
@@ -1182,7 +1225,8 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
   service: () => msfileWorkerLifecycle.service(),
   ensureService: () => ensureMsfileRuntime(),
   files: () => msfileWorkerLifecycle.volumes().volume,
-  database: () => bitfsDatabase(),
+  database: sqliteBitfsClient,
+  generation: () => currentPluginDatabaseGeneration(),
   woc: () => testDomainUnitReadiness ? p2pkhWocService : bitfsBindings.chain(),
   walletIdentity: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity(),
   effectiveFeeRate: () => currentWalletFeeRate(),
@@ -1331,8 +1375,10 @@ async function ensureMsfileRuntime(expectedInstanceId?: string, boundStores?: Ms
       if (!testSettingsService) throw new Error("MSFile fixture requires Settings service");
       return testSettingsService;
     },
-    database: () => requirePluginDatabase("msfile"),
+    sqliteClient: sqliteMsfileClient,
+    generation: currentPluginDatabaseGeneration(),
   };
+  if (stores && !stores.sellerPricing) stores = { ...stores, sellerPricing: bitfsSellerPricing };
   const runtime = await msfileWorkerLifecycle.ensure(stores, assertScopeActive);
   const unit = activateCoordinatorOwnerWorkerUnit("msfile.coordinator-worker", expectedInstanceId);
   coordinatorWorkerUnitRegistry.ready(unit.unitId, unit.instanceId);
@@ -1352,9 +1398,9 @@ function emitSatState(event: import("@keymaster/contracts").CoordinatorSatEvent)
   publishTopicEvent("sat.events", next);
 }
 
-async function ensureSatRuntime(expectedInstanceId?: string, database?: PluginDatabaseConnection, assertScopeActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
+async function ensureSatRuntime(expectedInstanceId?: string, database?: SqliteDomainClient, assertScopeActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
   assertCoordinatorUnitConstructible("sat-subscription.coordinator-worker");
-  const runtime = await satWorkerLifecycle.ensure(database ?? (coordinatorState.walletGeneration || testDomainUnitReadiness ? requirePluginDatabase("sat-subscription") : undefined), assertScopeActive);
+  const runtime = await satWorkerLifecycle.ensure(database ?? (coordinatorState.walletGeneration || testDomainUnitReadiness ? sqliteSatClient : undefined), assertScopeActive);
   const unit = activateCoordinatorOwnerWorkerUnit("sat-subscription.coordinator-worker", expectedInstanceId);
   coordinatorWorkerUnitRegistry.ready(unit.unitId, unit.instanceId);
   return runtime;
@@ -2384,7 +2430,7 @@ const p2pkhWorkerRuntime = createP2pkhWorkerRuntime({
     loadSettings: (owner) => loadP2pkhSettingForOwner(owner),
     effectiveFeeRate: network => wocWorkerRuntime.fees.snapshot()[network].effectiveSatoshisPerKb,
     walletState: () => testDomainUnitReadiness ? createWorkerWalletState() : p2pkhWorkerRuntime.binding()!.walletState,
-    database: () => testDomainUnitReadiness ? requirePluginDatabase("p2pkh") : p2pkhWorkerRuntime.binding()!.database,
+    database: () => testDomainUnitReadiness ? sqliteP2pkhClient : p2pkhWorkerRuntime.binding()!.database,
     crypto: (owner) => testDomainUnitReadiness ? vaultWorkerKeys.createWorkerActiveKeyCrypto(owner) : p2pkhWorkerRuntime.binding()!.crypto.createActiveKeyCrypto(),
     vaultStatus: () => coordinatorState.vaultStatus === "fatal" ? "locked" : coordinatorState.vaultStatus,
     snapshot: async (input, refresh) => {
@@ -2682,7 +2728,7 @@ const executeFileControl = createMsfileControl({
   session: networkSession,
   service: () => msfileWorkerLifecycle.service(),
   ensureService: () => ensureMsfileRuntime(),
-  database: () => requirePluginDatabase("msfile"),
+  database: () => sqliteMsfileClient,
   content: () => msfileWorkerLifecycle.volumes().volume,
   crypto: owner => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner),
   diagnosticsEnabled: () => devServicesEnabled,
@@ -3001,8 +3047,8 @@ const resetP2pkhSettingsRuntime = p2pkhWorkerSettings.reset;
 /** Resource tables are keyed by the borrowed store object. All production
  * snapshot paths must use the same handle owned by the current P2PKH unit;
  * a second handle to the same files has an empty, separate resource table. */
-function currentP2pkhDomainStorage(): PluginDatabaseConnection {
-  if (testDomainUnitReadiness) return requirePluginDatabase("p2pkh");
+function currentP2pkhDomainStorage(): SqliteDomainClient {
+  if (testDomainUnitReadiness) return sqliteP2pkhClient;
   if (!p2pkhWorkerRuntime.binding()) throw new Error("P2PKH Worker instance is unavailable");
   p2pkhWorkerRuntime.binding()!.assertActive();
   return p2pkhWorkerRuntime.binding()!.database;

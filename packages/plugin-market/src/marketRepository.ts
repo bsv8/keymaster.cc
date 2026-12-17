@@ -1,75 +1,20 @@
 import {
-  DEFAULT_MARKET_SOURCE_ID,
   getMarketDefaults,
   MANUAL_SOURCE_ID,
+  type AppDisplay,
   type AppSourceChange,
   type AppSourceChangeResult,
   type AppSourceEntry,
   type BsvNetwork,
-  type PluginDatabaseConnection,
+  type SqliteDomainClient,
+  type SqliteValue,
+  type SqliteStep,
 } from "@keymaster/contracts";
-import { idbRequest } from "@keymaster/runtime/storage";
 import type { MarketConfig, MarketJournal, MarketPendingItem, MarketRepository, MarketStateDocument, MarketSyncRecord } from "./marketTypes.js";
-import {
-  MARKET_APPLIED_STORE,
-  MARKET_INFLIGHT_CHANGES_STORE,
-  MARKET_INFLIGHT_KEY,
-  MARKET_INFLIGHT_STORE,
-  MARKET_MARKETS_STORE,
-  MARKET_META_STORE,
-  MARKET_PENDING_STORE,
-  MARKET_REVISION_KEY,
-  MARKET_SYNC_STORE,
-} from "./database.js";
+import { marketContentKey } from "./marketValidate.js";
 
-interface MarketRow {
-  marketId: string;
-  name: string;
-  directoryUrl: string;
-  builtIn: boolean;
-  createdAtMs: number;
-  ord: number;
-}
-interface AppliedRow {
-  marketId: string;
-  appPublicKeyHex: string;
-  publication: AppSourceEntry;
-}
-type PendingRow = MarketPendingItem & { verifiedPubkeyHex?: string };
-interface SyncRow {
-  marketId: string;
-  lastSuccessAt: number | null;
-  lastError: string | null;
-  lastRejected: MarketSyncRecord["lastRejected"];
-}
-interface InflightRow {
-  key: string;
-  marketId: string;
-  pendingId?: string;
-  revision?: number;
-}
-interface InflightChangeRow {
-  seq: number;
-  kind: "submit" | "invalidate";
-  sourceId: string;
-  appPublicKeyHex: string;
-  appVersion?: string;
-  publication?: AppSourceEntry;
-}
-interface MetaRow {
-  key: string;
-  value: number;
-}
+const DOMAIN = "apps";
 
-const ALL_STORES = [
-  MARKET_MARKETS_STORE,
-  MARKET_APPLIED_STORE,
-  MARKET_PENDING_STORE,
-  MARKET_SYNC_STORE,
-  MARKET_INFLIGHT_STORE,
-  MARKET_INFLIGHT_CHANGES_STORE,
-  MARKET_META_STORE,
-] as const;
 
 function conflict(): Error {
   return Object.assign(new Error("Market document revision conflict"), { code: "storage_conflict" });
@@ -85,54 +30,145 @@ function builtinMarkets(network: BsvNetwork): MarketConfig[] {
   return getMarketDefaults(network).defaultMarkets.map(m => ({ id: m.id, name: m.name, directoryUrl: m.directoryUrl, builtIn: m.builtIn }));
 }
 
-function pendingRow(item: MarketPendingItem): PendingRow {
+function pendingParams(item: MarketPendingItem): SqliteValue[] {
+  return [
+    item.pendingId,
+    item.revision,
+    item.kind,
+    item.url ?? null,
+    item.validation,
+    item.validationError ?? null,
+    item.verifiedPublication?.appPublicKeyHex ?? null,
+    item.verifiedAt ?? null,
+    item.syncStatus,
+    item.syncError ?? null,
+    item.createdAt,
+    item.updatedAt,
+  ];
+}
+
+function pendingItemFromRow(row: Record<string, unknown>, verifiedPublication?: AppSourceEntry): MarketPendingItem {
   return clean({
-    pendingId: item.pendingId,
-    revision: item.revision,
-    kind: item.kind,
-    url: item.url,
-    validation: item.validation,
-    validationError: item.validationError,
-    verifiedPublication: item.verifiedPublication ? structuredClone(item.verifiedPublication) : undefined,
-    verifiedPubkeyHex: item.verifiedPublication?.appPublicKeyHex,
-    verifiedAt: item.verifiedAt,
-    syncStatus: item.syncStatus,
-    syncError: item.syncError,
-    createdAt: item.createdAt,
-    updatedAt: item.updatedAt,
-  }) as PendingRow;
+    pendingId: String(row.pending_id),
+    revision: Number(row.revision),
+    kind: String(row.kind),
+    url: row.url === null || row.url === undefined ? undefined : String(row.url),
+    validation: String(row.validation),
+    validationError: row.validation_error === null || row.validation_error === undefined ? undefined : String(row.validation_error),
+    verifiedPublication,
+    verifiedAt: row.verified_at === null || row.verified_at === undefined ? undefined : Number(row.verified_at),
+    syncStatus: String(row.sync_status),
+    syncError: row.sync_error === null || row.sync_error === undefined ? undefined : String(row.sync_error),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  }) as MarketPendingItem;
 }
 
-function pendingItem(row: PendingRow): MarketPendingItem {
-  const { verifiedPubkeyHex: _drop, ...item } = structuredClone(row);
-  void _drop;
-  return clean(item) as MarketPendingItem;
-}
-
-function syncRow(marketId: string, record: MarketSyncRecord): SyncRow {
+function displayFromRow(row: Record<string, unknown>): AppDisplay {
   return {
-    marketId,
-    lastSuccessAt: record.lastSuccessAt ?? null,
-    lastError: record.lastError ?? null,
-    lastRejected: structuredClone(record.lastRejected ?? []),
+    name: String(row.display_name),
+    description: String(row.display_description),
+    icon: String(row.display_icon),
   };
 }
 
-function syncRecord(row: SyncRow | undefined): MarketSyncRecord {
+function optText(value: unknown): string | undefined {
+  return value === null || value === undefined ? undefined : String(value);
+}
+
+/** 由发布头行 + URL/文件子行组装整份发布（子行已按 ord 排序）。 */
+function publicationFromParts(
+  appPublicKeyHex: string,
+  header: Record<string, unknown>,
+  urlRows: readonly Record<string, unknown>[],
+  fileRows: readonly Record<string, unknown>[],
+): AppSourceEntry {
+  return clean({
+    appVersion: String(header.app_version),
+    appPublicKeyHex,
+    name: optText(header.name),
+    description: optText(header.description),
+    icon: optText(header.icon),
+    urls: urlRows.map(row => clean({
+      url: String(row.url),
+      origin: String(row.origin),
+      display: displayFromRow(row),
+      verifiedAt: row.verified_at === null || row.verified_at === undefined ? undefined : Number(row.verified_at),
+    })),
+    files: fileRows.map(row => clean({
+      indexseedhashhex: String(row.indexseedhashhex),
+      display: displayFromRow(row),
+      verifiedAt: row.verified_at === null || row.verified_at === undefined ? undefined : Number(row.verified_at),
+    })),
+  }) as AppSourceEntry;
+}
+
+function urlInsertParams(key: SqliteValue, ord: number, url: AppSourceEntry["urls"][number]): SqliteValue[] {
+  return [key, ord, url.url, url.origin, url.display.name, url.display.description, url.display.icon, url.verifiedAt ?? null];
+}
+
+function fileInsertParams(key: SqliteValue, ord: number, file: AppSourceEntry["files"][number]): SqliteValue[] {
+  return [key, ord, file.indexseedhashhex, file.display.name, file.display.description, file.display.icon, file.verifiedAt ?? null];
+}
+
+function syncRecordFromRow(row: Record<string, unknown> | undefined, rejectedRows: readonly Record<string, unknown>[] = []): MarketSyncRecord {
+  if (!row) return { lastSuccessAt: null, lastError: null, lastRejected: [] };
   return {
-    lastSuccessAt: row?.lastSuccessAt ?? null,
-    lastError: row?.lastError ?? null,
-    lastRejected: structuredClone(row?.lastRejected ?? []),
+    lastSuccessAt: row.last_success_at === null || row.last_success_at === undefined ? null : Number(row.last_success_at),
+    lastError: row.last_error === null || row.last_error === undefined ? null : String(row.last_error),
+    lastRejected: rejectedRows.map(r => clean({
+      sourceId: String(r.source_id),
+      appPublicKeyHex: String(r.app_public_key_hex),
+      status: String(r.status),
+      reason: optText(r.reason),
+    })),
   };
+}
+
+/** 同步行全量步骤：主行 upsert + 拒绝明细整表替换（同一事务）。 */
+function syncSteps(marketId: string, record: MarketSyncRecord): SqliteStep[] {
+  const steps: SqliteStep[] = [
+    { statementId: "apps.upsertSync", params: [marketId, record.lastSuccessAt ?? null, record.lastError ?? null] },
+    { statementId: "apps.deleteSyncRejected", params: [marketId] },
+  ];
+  (record.lastRejected ?? []).forEach((entry, ord) => {
+    steps.push({
+      statementId: "apps.insertSyncRejected",
+      params: [marketId, ord, entry.sourceId, entry.appPublicKeyHex, entry.status, entry.reason ?? null],
+    });
+  });
+  return steps;
+}
+
+/** 待验证项全量步骤：主行 + 已验证发布头/URL/文件子行（同一事务整替）。 */
+function pendingSteps(item: MarketPendingItem): SqliteStep[] {
+  const steps: SqliteStep[] = [
+    { statementId: "apps.upsertPending", params: pendingParams(item) },
+    { statementId: "apps.deletePendingPublication", params: [item.pendingId] },
+  ];
+  const publication = item.verifiedPublication;
+  if (publication) {
+    steps.push({
+      statementId: "apps.upsertPendingPublication",
+      params: [item.pendingId, publication.appVersion, publication.name ?? null, publication.description ?? null, publication.icon ?? null],
+    });
+    (publication.urls ?? []).forEach((url, ord) => {
+      steps.push({ statementId: "apps.insertPendingPublicationUrl", params: urlInsertParams(item.pendingId, ord, url) });
+    });
+    (publication.files ?? []).forEach((file, ord) => {
+      steps.push({ statementId: "apps.insertPendingPublicationFile", params: fileInsertParams(item.pendingId, ord, file) });
+    });
+  }
+  return steps;
 }
 
 /**
- * Market 自有数据库仓储（细则 §三 apps 行）：全部写操作按业务动作定位
- * 目标行（市场/应用/待验证项/同步行/在途批次），单事务内先核对 meta
- * revision 再写受影响行并推进 revision。read 只在首次装配时整份装配；
- * 运行期单项修改不读取无关市场、应用或同步记录。连接由装配统一调度。
+ * Market 自有数据库仓储（共享 SQLite 的 apps 域）：全部写操作按业务动作定位
+ * 目标行（市场/应用摘要/待验证项及其发布子行/同步行与拒绝明细/在途批次），
+ * 仓库内串行队列 + meta revision CAS（守卫语句同事务）双重保证；
+ * read 只在首次装配时整份装配。连接由装配统一调度签发受限客户端，本仓储不关闭连接。
  */
-export function openMarketRepository(connection: PluginDatabaseConnection, network: () => BsvNetwork): MarketRepository {
+export function openMarketRepository(client: SqliteDomainClient, network: () => BsvNetwork): MarketRepository {
   let writeTail: Promise<void> = Promise.resolve();
   const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
     const run = writeTail.then(operation as () => Promise<T>);
@@ -140,64 +176,159 @@ export function openMarketRepository(connection: PluginDatabaseConnection, netwo
     return run;
   };
 
-  async function checkedRevision(tx: IDBTransaction, ifRevision: number | undefined): Promise<number> {
-    const meta = await idbRequest(tx.objectStore(MARKET_META_STORE).get(MARKET_REVISION_KEY) as IDBRequest<MetaRow | undefined>);
-    const current = meta?.value ?? 0;
-    if (ifRevision !== undefined && ifRevision !== current) throw conflict();
-    return current;
+  async function currentRevision(): Promise<number> {
+    const rows = await client.query(DOMAIN, "apps.readMeta");
+    return rows[0] ? Number(rows[0].value) : 0;
   }
 
-  async function bumpRevision(tx: IDBTransaction, current: number): Promise<number> {
-    const revision = current + 1;
-    await idbRequest(tx.objectStore(MARKET_META_STORE).put({ key: MARKET_REVISION_KEY, value: revision }) as IDBRequest<IDBValidKey>);
-    return revision;
+  function casStep(current: number): SqliteStep {
+    return { statementId: "apps.casMeta", params: [current + 1, current], expectChanges: 1 };
   }
 
-  async function clearJournal(tx: IDBTransaction): Promise<void> {
-    await idbRequest(tx.objectStore(MARKET_INFLIGHT_STORE).delete(MARKET_INFLIGHT_KEY) as IDBRequest<undefined>);
-    await idbRequest(tx.objectStore(MARKET_INFLIGHT_CHANGES_STORE).clear() as IDBRequest<undefined>);
+  async function transactOrConflict(steps: SqliteStep[]): Promise<void> {
+    try {
+      await client.transact(DOMAIN, steps);
+    } catch (error) {
+      if ((error as { code?: string })?.code === "storage_conflict") throw conflict();
+      throw error;
+    }
+  }
+
+  function writeOp(ifRevision: number | undefined, build: () => Promise<SqliteStep[]>): Promise<number> {
+    return enqueue(async () => {
+      const current = await currentRevision();
+      if (ifRevision !== undefined && ifRevision !== current) throw conflict();
+      const steps = await build();
+      steps.unshift(casStep(current));
+      await transactOrConflict(steps);
+      return current + 1;
+    });
+  }
+
+  async function readInflightHeader(): Promise<{ marketId: string; pendingId?: string; revision?: number } | undefined> {
+    const rows = await client.query(DOMAIN, "apps.readInflight");
+    const row = rows[0];
+    if (!row) return undefined;
+    return {
+      marketId: String(row.market_id),
+      ...(row.pending_id === null || row.pending_id === undefined ? {} : { pendingId: String(row.pending_id) }),
+      ...(row.revision === null || row.revision === undefined ? {} : { revision: Number(row.revision) }),
+    };
+  }
+
+  async function hydratePendingItem(row: Record<string, unknown>): Promise<MarketPendingItem> {
+    const pendingId = String(row.pending_id);
+    const headerRows = await client.query(DOMAIN, "apps.getPendingPublication", [pendingId]);
+    if (!headerRows[0]) return pendingItemFromRow(row);
+    const [urlRows, fileRows] = await Promise.all([
+      client.query(DOMAIN, "apps.listPendingPublicationUrls"),
+      client.query(DOMAIN, "apps.listPendingPublicationFiles"),
+    ]);
+    const pubkey = String(row.verified_pubkey_hex);
+    const publication = publicationFromParts(
+      pubkey,
+      headerRows[0],
+      urlRows.filter(r => String(r.pending_id) === pendingId),
+      fileRows.filter(r => String(r.pending_id) === pendingId),
+    );
+    return pendingItemFromRow(row, publication);
   }
 
   async function read(): Promise<{ document: MarketStateDocument; revision: number } | null> {
-    const loaded = await connection.run(ALL_STORES, "readonly", async tx => {
-      const [meta, marketRows, appliedRows, pendingRows, syncRows, inflight, changeRows] = await Promise.all([
-        idbRequest(tx.objectStore(MARKET_META_STORE).get(MARKET_REVISION_KEY) as IDBRequest<MetaRow | undefined>),
-        idbRequest(tx.objectStore(MARKET_MARKETS_STORE).getAll() as IDBRequest<MarketRow[]>),
-        idbRequest(tx.objectStore(MARKET_APPLIED_STORE).getAll() as IDBRequest<AppliedRow[]>),
-        idbRequest(tx.objectStore(MARKET_PENDING_STORE).getAll() as IDBRequest<PendingRow[]>),
-        idbRequest(tx.objectStore(MARKET_SYNC_STORE).getAll() as IDBRequest<SyncRow[]>),
-        idbRequest(tx.objectStore(MARKET_INFLIGHT_STORE).get(MARKET_INFLIGHT_KEY) as IDBRequest<InflightRow | undefined>),
-        idbRequest(tx.objectStore(MARKET_INFLIGHT_CHANGES_STORE).getAll() as IDBRequest<InflightChangeRow[]>),
-      ]);
-      return { meta, marketRows, appliedRows, pendingRows, syncRows, inflight, changeRows };
-    });
-    const { meta, marketRows, appliedRows, pendingRows, syncRows, inflight, changeRows } = loaded;
-    if (!meta || !Number.isSafeInteger(meta.value) || meta.value < 1) return null;
-    const custom = [...marketRows]
-      .sort((a, b) => a.ord - b.ord || (a.marketId < b.marketId ? -1 : a.marketId > b.marketId ? 1 : 0))
-      .map(row => ({ id: row.marketId, name: row.name, directoryUrl: row.directoryUrl, builtIn: false }));
+    const [metaResult, marketRows, appliedRows, pendingRows, pendingPubRows, pendingUrlRows, pendingFileRows, syncRows, rejectedRows, inflightResult, changeRows, inflightPubRows, inflightUrlRows, inflightFileRows] = await client.transact(DOMAIN, [
+      { statementId: "apps.readMeta" },
+      { statementId: "apps.listMarkets" },
+      { statementId: "apps.listApplied" },
+      { statementId: "apps.listPending" },
+      { statementId: "apps.listPendingPublications" },
+      { statementId: "apps.listPendingPublicationUrls" },
+      { statementId: "apps.listPendingPublicationFiles" },
+      { statementId: "apps.listSync" },
+      { statementId: "apps.listSyncRejected" },
+      { statementId: "apps.readInflight" },
+      { statementId: "apps.listInflightChanges" },
+      { statementId: "apps.listInflightPublications" },
+      { statementId: "apps.listInflightPublicationUrls" },
+      { statementId: "apps.listInflightPublicationFiles" },
+    ]);
+    const metaValue = metaResult?.rows[0] ? Number(metaResult.rows[0].value) : undefined;
+    if (metaValue === undefined || !Number.isSafeInteger(metaValue) || metaValue < 1) return null;
+    const custom = (marketRows?.rows ?? []).map(row => ({
+      id: String(row.market_id),
+      name: String(row.name),
+      directoryUrl: String(row.directory_url),
+      builtIn: false,
+    }));
     const applied: MarketStateDocument["applied"] = {};
-    for (const row of appliedRows) {
-      (applied[row.marketId] ??= {})[row.appPublicKeyHex] = structuredClone(row.publication);
+    for (const row of appliedRows?.rows ?? []) {
+      (applied[String(row.market_id)] ??= {})[String(row.app_public_key_hex)] = {
+        appVersion: String(row.app_version),
+        contentKey: String(row.content_key),
+      };
+    }
+    const pendingPubById = new Map((pendingPubRows?.rows ?? []).map(row => [String(row.pending_id), row]));
+    const pendingUrlsById = new Map<string, Record<string, unknown>[]>();
+    for (const row of pendingUrlRows?.rows ?? []) {
+      const id = String(row.pending_id);
+      (pendingUrlsById.get(id) ?? pendingUrlsById.set(id, []).get(id)!).push(row);
+    }
+    const pendingFilesById = new Map<string, Record<string, unknown>[]>();
+    for (const row of pendingFileRows?.rows ?? []) {
+      const id = String(row.pending_id);
+      (pendingFilesById.get(id) ?? pendingFilesById.set(id, []).get(id)!).push(row);
     }
     const pending: MarketStateDocument["pending"] = {};
-    for (const row of pendingRows) pending[row.pendingId] = pendingItem(row);
+    for (const row of pendingRows?.rows ?? []) {
+      const pendingId = String(row.pending_id);
+      const header = pendingPubById.get(pendingId);
+      const publication = header && row.verified_pubkey_hex !== null && row.verified_pubkey_hex !== undefined
+        ? publicationFromParts(String(row.verified_pubkey_hex), header, pendingUrlsById.get(pendingId) ?? [], pendingFilesById.get(pendingId) ?? [])
+        : undefined;
+      pending[pendingId] = pendingItemFromRow(row, publication);
+    }
+    const rejectedByMarket = new Map<string, Record<string, unknown>[]>();
+    for (const row of rejectedRows?.rows ?? []) {
+      const id = String(row.market_id);
+      (rejectedByMarket.get(id) ?? rejectedByMarket.set(id, []).get(id)!).push(row);
+    }
     const sync: MarketStateDocument["sync"] = {};
-    for (const row of syncRows) sync[row.marketId] = syncRecord(row);
-    const journal: MarketStateDocument["journal"] = inflight
+    for (const row of syncRows?.rows ?? []) sync[String(row.market_id)] = syncRecordFromRow(row, rejectedByMarket.get(String(row.market_id)) ?? []);
+    const headerRow = inflightResult?.rows[0];
+    const inflightPubBySeq = new Map((inflightPubRows?.rows ?? []).map(row => [Number(row.seq), row]));
+    const inflightUrlsBySeq = new Map<number, Record<string, unknown>[]>();
+    for (const row of inflightUrlRows?.rows ?? []) {
+      const seq = Number(row.seq);
+      (inflightUrlsBySeq.get(seq) ?? inflightUrlsBySeq.set(seq, []).get(seq)!).push(row);
+    }
+    const inflightFilesBySeq = new Map<number, Record<string, unknown>[]>();
+    for (const row of inflightFileRows?.rows ?? []) {
+      const seq = Number(row.seq);
+      (inflightFilesBySeq.get(seq) ?? inflightFilesBySeq.set(seq, []).get(seq)!).push(row);
+    }
+    const journal: MarketStateDocument["journal"] = headerRow
       ? {
-          marketId: inflight.marketId,
-          ...(inflight.pendingId !== undefined ? { pendingId: inflight.pendingId } : {}),
-          ...(inflight.revision !== undefined ? { revision: inflight.revision } : {}),
-          changes: [...changeRows]
-            .sort((a, b) => a.seq - b.seq)
-            .map(row => clean({
-              kind: row.kind,
-              sourceId: row.sourceId,
-              appPublicKeyHex: row.appPublicKeyHex,
-              appVersion: row.appVersion,
-              publication: row.publication ? structuredClone(row.publication) : undefined,
-            })),
+          marketId: String(headerRow.market_id),
+          ...(headerRow.pending_id === null || headerRow.pending_id === undefined ? {} : { pendingId: String(headerRow.pending_id) }),
+          ...(headerRow.revision === null || headerRow.revision === undefined ? {} : { revision: Number(headerRow.revision) }),
+          changes: (changeRows?.rows ?? []).map(row => {
+            const seq = Number(row.seq);
+            const pubHeader = inflightPubBySeq.get(seq);
+            const publication = pubHeader
+              ? publicationFromParts(
+                  String(row.app_public_key_hex),
+                  { app_version: String(row.app_version), name: pubHeader.name, description: pubHeader.description, icon: pubHeader.icon },
+                  inflightUrlsBySeq.get(seq) ?? [],
+                  inflightFilesBySeq.get(seq) ?? [],
+                )
+              : undefined;
+            return clean({
+              kind: String(row.kind),
+              sourceId: String(row.source_id),
+              appPublicKeyHex: String(row.app_public_key_hex),
+              appVersion: row.app_version === null || row.app_version === undefined ? undefined : String(row.app_version),
+              publication,
+            });
+          }),
         } as MarketStateDocument["journal"]
       : null;
     return {
@@ -209,110 +340,92 @@ export function openMarketRepository(connection: PluginDatabaseConnection, netwo
         sync,
         journal,
       },
-      revision: meta.value,
+      revision: metaValue,
     };
   }
 
   function putPending(item: MarketPendingItem, ifRevision?: number): Promise<number> {
-    return enqueue(() => connection.run([MARKET_PENDING_STORE, MARKET_META_STORE], "readwrite", async tx => {
-      const current = await checkedRevision(tx, ifRevision);
-      await idbRequest(tx.objectStore(MARKET_PENDING_STORE).put(pendingRow(item)) as IDBRequest<IDBValidKey>);
-      return bumpRevision(tx, current);
-    }));
+    return writeOp(ifRevision, async () => pendingSteps(item));
   }
 
   function deletePending(pendingId: string, ifRevision?: number): Promise<number> {
-    return enqueue(() => connection.run([MARKET_PENDING_STORE, MARKET_META_STORE], "readwrite", async tx => {
-      const current = await checkedRevision(tx, ifRevision);
-      await idbRequest(tx.objectStore(MARKET_PENDING_STORE).delete(pendingId) as IDBRequest<undefined>);
-      return bumpRevision(tx, current);
-    }));
+    return writeOp(ifRevision, async () => [{ statementId: "apps.deletePending", params: [pendingId] }]);
   }
 
   function putSync(marketId: string, record: MarketSyncRecord, ifRevision?: number): Promise<number> {
-    return enqueue(() => connection.run([MARKET_SYNC_STORE, MARKET_META_STORE], "readwrite", async tx => {
-      const current = await checkedRevision(tx, ifRevision);
-      await idbRequest(tx.objectStore(MARKET_SYNC_STORE).put(syncRow(marketId, record)) as IDBRequest<IDBValidKey>);
-      return bumpRevision(tx, current);
-    }));
+    return writeOp(ifRevision, async () => syncSteps(marketId, record));
   }
 
   function addMarket(market: MarketConfig, ifRevision?: number): Promise<number> {
-    return enqueue(() => connection.run(
-      [MARKET_MARKETS_STORE, MARKET_SYNC_STORE, MARKET_META_STORE],
-      "readwrite",
-      async tx => {
-        const current = await checkedRevision(tx, ifRevision);
-        const markets = tx.objectStore(MARKET_MARKETS_STORE);
-        const ord = await idbRequest(markets.count() as IDBRequest<number>);
-        await idbRequest(markets.put({
-          marketId: market.id,
-          name: market.name,
-          directoryUrl: market.directoryUrl,
-          builtIn: false,
-          createdAtMs: Date.now(),
-          ord,
-        } satisfies MarketRow) as IDBRequest<IDBValidKey>);
-        await idbRequest(tx.objectStore(MARKET_SYNC_STORE).put({
-          marketId: market.id, lastSuccessAt: null, lastError: null, lastRejected: [],
-        } satisfies SyncRow) as IDBRequest<IDBValidKey>);
-        return bumpRevision(tx, current);
-      },
-    ));
+    return writeOp(ifRevision, async () => {
+      const countRows = await client.query(DOMAIN, "apps.countMarkets");
+      const ord = Number(countRows[0]?.n ?? 0);
+      return [
+        { statementId: "apps.upsertMarket", params: [market.id, market.name, market.directoryUrl, 0, Date.now(), ord] },
+        ...syncSteps(market.id, { lastSuccessAt: null, lastError: null, lastRejected: [] }),
+      ];
+    });
   }
 
   function deleteMarket(marketId: string, ifRevision?: number): Promise<number> {
-    return enqueue(() => connection.run(
-      [MARKET_MARKETS_STORE, MARKET_APPLIED_STORE, MARKET_SYNC_STORE, MARKET_INFLIGHT_STORE, MARKET_INFLIGHT_CHANGES_STORE, MARKET_META_STORE],
-      "readwrite",
-      async tx => {
-        const current = await checkedRevision(tx, ifRevision);
-        await idbRequest(tx.objectStore(MARKET_MARKETS_STORE).delete(marketId) as IDBRequest<undefined>);
-        await idbRequest(tx.objectStore(MARKET_SYNC_STORE).delete(marketId) as IDBRequest<undefined>);
-        const applied = tx.objectStore(MARKET_APPLIED_STORE);
-        const keys = await idbRequest(
-          applied.getAllKeys(IDBKeyRange.bound([marketId, ""], [marketId, "\uffff"])) as IDBRequest<IDBValidKey[]>);
-        for (const key of keys) await idbRequest(applied.delete(key) as IDBRequest<undefined>);
-        const header = await idbRequest(
-          tx.objectStore(MARKET_INFLIGHT_STORE).get(MARKET_INFLIGHT_KEY) as IDBRequest<InflightRow | undefined>);
-        if (header?.marketId === marketId) await clearJournal(tx);
-        return bumpRevision(tx, current);
-      },
-    ));
+    return writeOp(ifRevision, async () => {
+      const steps: SqliteStep[] = [
+        { statementId: "apps.deleteMarket", params: [marketId] },
+        { statementId: "apps.deleteSync", params: [marketId] },
+        { statementId: "apps.deleteAppliedByMarket", params: [marketId] },
+      ];
+      const header = await readInflightHeader();
+      if (header?.marketId === marketId) {
+        steps.push({ statementId: "apps.deleteInflight" }, { statementId: "apps.clearInflightChanges" });
+      }
+      return steps;
+    });
   }
 
   function setJournal(journal: MarketJournal | null, ifRevision?: number): Promise<number> {
-    return enqueue(() => connection.run(
-      [MARKET_INFLIGHT_STORE, MARKET_INFLIGHT_CHANGES_STORE, MARKET_META_STORE],
-      "readwrite",
-      async tx => {
-        const current = await checkedRevision(tx, ifRevision);
-        await clearJournal(tx);
-        if (journal) {
-          await idbRequest(tx.objectStore(MARKET_INFLIGHT_STORE).put(clean({
-            key: MARKET_INFLIGHT_KEY,
-            marketId: journal.marketId,
-            pendingId: journal.pendingId,
-            revision: journal.revision,
-          }) as InflightRow) as IDBRequest<IDBValidKey>);
-          const changes = tx.objectStore(MARKET_INFLIGHT_CHANGES_STORE);
-          for (const change of journal.changes) {
-            await idbRequest(changes.add(clean({
-              kind: change.kind,
-              sourceId: change.sourceId,
-              appPublicKeyHex: change.appPublicKeyHex,
-              appVersion: change.kind === "submit" ? change.appVersion : undefined,
-              publication: change.kind === "submit" ? structuredClone(change.publication) : undefined,
-            })) as IDBRequest<IDBValidKey>);
+    return writeOp(ifRevision, async () => {
+      const steps: SqliteStep[] = [
+        { statementId: "apps.deleteInflight" },
+        { statementId: "apps.clearInflightChanges" },
+      ];
+      if (journal) {
+        steps.push({
+          statementId: "apps.upsertInflight",
+          params: [journal.marketId, journal.pendingId ?? null, journal.revision ?? null],
+        });
+        journal.changes.forEach((change, index) => {
+          const seq = index + 1;
+          steps.push({
+            statementId: "apps.insertInflightChange",
+            params: [
+              seq,
+              change.kind,
+              change.sourceId,
+              change.appPublicKeyHex,
+              change.kind === "submit" ? change.appVersion : null,
+            ],
+          });
+          if (change.kind === "submit") {
+            const publication = change.publication;
+            steps.push({
+              statementId: "apps.upsertInflightPublication",
+              params: [seq, publication.name ?? null, publication.description ?? null, publication.icon ?? null],
+            });
+            (publication.urls ?? []).forEach((url, ord) => {
+              steps.push({ statementId: "apps.insertInflightPublicationUrl", params: urlInsertParams(seq, ord, url) });
+            });
+            (publication.files ?? []).forEach((file, ord) => {
+              steps.push({ statementId: "apps.insertInflightPublicationFile", params: fileInsertParams(seq, ord, file) });
+            });
           }
-        }
-        return bumpRevision(tx, current);
-      },
-    ));
+        });
+      }
+      return steps;
+    });
   }
 
   /**
-   * 市场批次记账（单事务）：按结果更新本市场已应用行（范围读写）、同步行与
+   * 市场批次记账（单事务）：按结果更新本市场已应用摘要行、同步行与
    * 在途头清除。successAt/error 为 undefined 表示保留现有时间戳/错误。
    */
   function applySyncOutcome(input: {
@@ -322,45 +435,41 @@ export function openMarketRepository(connection: PluginDatabaseConnection, netwo
     successAt?: number | null;
     error?: string | null;
   }, ifRevision?: number): Promise<number> {
-    return enqueue(() => connection.run(
-      [MARKET_APPLIED_STORE, MARKET_SYNC_STORE, MARKET_INFLIGHT_STORE, MARKET_INFLIGHT_CHANGES_STORE, MARKET_META_STORE],
-      "readwrite",
-      async tx => {
-        const current = await checkedRevision(tx, ifRevision);
-        const applied = tx.objectStore(MARKET_APPLIED_STORE);
-        const rejected: MarketSyncRecord["lastRejected"] = [];
-        for (const [index, change] of input.changes.entries()) {
-          const result = input.results[index];
-          if (!result) continue;
-          if (result.status === "applied" || result.status === "unchanged") {
-            if (change.kind === "submit") {
-              await idbRequest(applied.put({
-                marketId: input.marketId,
-                appPublicKeyHex: change.appPublicKeyHex,
-                publication: structuredClone(change.publication as AppSourceEntry),
-              } satisfies AppliedRow) as IDBRequest<IDBValidKey>);
-            } else {
-              await idbRequest(applied.delete([input.marketId, change.appPublicKeyHex]) as IDBRequest<undefined>);
-            }
+    return writeOp(ifRevision, async () => {
+      const steps: SqliteStep[] = [];
+      const rejected: MarketSyncRecord["lastRejected"] = [];
+      for (const [index, change] of input.changes.entries()) {
+        const result = input.results[index];
+        if (!result) continue;
+        if (result.status === "applied" || result.status === "unchanged") {
+          if (change.kind === "submit") {
+            const publication = change.publication as AppSourceEntry;
+            steps.push({
+              statementId: "apps.upsertApplied",
+              params: [input.marketId, change.appPublicKeyHex, publication.appVersion, marketContentKey(publication)],
+            });
           } else {
-            rejected.push({ sourceId: result.sourceId, appPublicKeyHex: result.appPublicKeyHex, status: result.status, ...(result.reason ? { reason: result.reason } : {}) });
+            steps.push({ statementId: "apps.deleteApplied", params: [input.marketId, change.appPublicKeyHex] });
           }
+        } else {
+          rejected.push({ sourceId: result.sourceId, appPublicKeyHex: result.appPublicKeyHex, status: result.status, ...(result.reason ? { reason: result.reason } : {}) });
         }
-        const syncStore = tx.objectStore(MARKET_SYNC_STORE);
-        const existingSync = syncRecord(
-          await idbRequest(syncStore.get(input.marketId) as IDBRequest<SyncRow | undefined>));
-        const nextSync: MarketSyncRecord = {
-          lastSuccessAt: input.successAt !== undefined ? input.successAt : existingSync.lastSuccessAt,
-          lastError: input.error !== undefined ? input.error : existingSync.lastError,
-          lastRejected: rejected,
-        };
-        await idbRequest(syncStore.put(syncRow(input.marketId, nextSync)) as IDBRequest<IDBValidKey>);
-        const header = await idbRequest(
-          tx.objectStore(MARKET_INFLIGHT_STORE).get(MARKET_INFLIGHT_KEY) as IDBRequest<InflightRow | undefined>);
-        if (header?.marketId === input.marketId) await clearJournal(tx);
-        return bumpRevision(tx, current);
-      },
-    ));
+      }
+      const existingRows = await client.query(DOMAIN, "apps.getSync", [input.marketId]);
+      const existingRejected = await client.query(DOMAIN, "apps.listSyncRejectedByMarket", [input.marketId]);
+      const existingSync = syncRecordFromRow(existingRows[0], existingRejected);
+      const nextSync: MarketSyncRecord = {
+        lastSuccessAt: input.successAt !== undefined ? input.successAt : existingSync.lastSuccessAt,
+        lastError: input.error !== undefined ? input.error : existingSync.lastError,
+        lastRejected: rejected,
+      };
+      steps.push(...syncSteps(input.marketId, nextSync));
+      const header = await readInflightHeader();
+      if (header?.marketId === input.marketId) {
+        steps.push({ statementId: "apps.deleteInflight" }, { statementId: "apps.clearInflightChanges" });
+      }
+      return steps;
+    });
   }
 
   /**
@@ -368,42 +477,39 @@ export function openMarketRepository(connection: PluginDatabaseConnection, netwo
    * 清除在途批次。头行与期望不一致时不写入并返回当前 revision。
    */
   function settleManual(input: { pendingId: string; result: AppSourceChangeResult }, ifRevision?: number): Promise<number> {
-    return enqueue(() => connection.run(
-      [MARKET_PENDING_STORE, MARKET_INFLIGHT_STORE, MARKET_INFLIGHT_CHANGES_STORE, MARKET_META_STORE],
-      "readwrite",
-      async tx => {
-        const current = await checkedRevision(tx, ifRevision);
-        const header = await idbRequest(
-          tx.objectStore(MARKET_INFLIGHT_STORE).get(MARKET_INFLIGHT_KEY) as IDBRequest<InflightRow | undefined>);
-        if (!header || header.marketId !== MANUAL_SOURCE_ID || header.pendingId !== input.pendingId) return current;
-        const pending = tx.objectStore(MARKET_PENDING_STORE);
-        const row = await idbRequest(pending.get(input.pendingId) as IDBRequest<PendingRow | undefined>);
-        if (!row) return current;
-        const item = pendingItem(row);
-        item.updatedAt = Date.now();
-        if (input.result.status === "applied" || input.result.status === "unchanged") {
-          item.syncStatus = "synced";
-          delete item.syncError;
-          const pubkey = item.verifiedPublication!.appPublicKeyHex;
-          const peers = await idbRequest(
-            pending.index("byVerifiedPubkey").getAll(pubkey) as IDBRequest<PendingRow[]>);
-          for (const peer of peers) {
-            if (peer.pendingId !== input.pendingId && peer.validation === "verified") {
-              await idbRequest(pending.delete(peer.pendingId) as IDBRequest<undefined>);
-            }
+    return enqueue(async () => {
+      const current = await currentRevision();
+      if (ifRevision !== undefined && ifRevision !== current) throw conflict();
+      const header = await readInflightHeader();
+      if (!header || header.marketId !== MANUAL_SOURCE_ID || header.pendingId !== input.pendingId) return current;
+      const pendingRows = await client.query(DOMAIN, "apps.getPending", [input.pendingId]);
+      if (!pendingRows[0]) return current;
+      const item = await hydratePendingItem(pendingRows[0]);
+      item.updatedAt = Date.now();
+      const steps: SqliteStep[] = [];
+      if (input.result.status === "applied" || input.result.status === "unchanged") {
+        item.syncStatus = "synced";
+        delete item.syncError;
+        const pubkey = item.verifiedPublication!.appPublicKeyHex;
+        const peers = await client.query(DOMAIN, "apps.listPendingByVerifiedPubkey", [pubkey]);
+        for (const peer of peers) {
+          if (String(peer.pending_id) !== input.pendingId && String(peer.validation) === "verified") {
+            steps.push({ statementId: "apps.deletePending", params: [String(peer.pending_id)] });
           }
-        } else if (input.result.status === "lower-version-rejected") {
-          item.syncStatus = "lower-version";
-          item.syncError = "已验证，版本较低，未更新目录";
-        } else {
-          item.syncStatus = "sync-failed";
-          item.syncError = input.result.reason ?? "同步失败";
         }
-        await idbRequest(pending.put(pendingRow(item)) as IDBRequest<IDBValidKey>);
-        await clearJournal(tx);
-        return bumpRevision(tx, current);
-      },
-    ));
+      } else if (input.result.status === "lower-version-rejected") {
+        item.syncStatus = "lower-version";
+        item.syncError = "已验证，版本较低，未更新目录";
+      } else {
+        item.syncStatus = "sync-failed";
+        item.syncError = input.result.reason ?? "同步失败";
+      }
+      steps.push(...pendingSteps(item));
+      steps.push({ statementId: "apps.deleteInflight" }, { statementId: "apps.clearInflightChanges" });
+      steps.unshift(casStep(current));
+      await transactOrConflict(steps);
+      return current + 1;
+    });
   }
 
   return { read, putPending, deletePending, putSync, addMarket, deleteMarket, setJournal, applySyncOutcome, settleManual };

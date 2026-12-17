@@ -9,7 +9,7 @@
 // 资金责任写入（已签付款、普通转账签名后落盘、协议证据、claim 状态迁移）
 // 由各异步调用方 await 到事务 complete 后才广播；本门面不关闭连接。
 
-import type { PluginDatabaseConnection } from "@keymaster/contracts";
+import type { SqliteDomainClient } from "@keymaster/contracts";
 import type {
   P2pkhHistoryRecord,
   P2pkhKeyResource,
@@ -45,7 +45,7 @@ export interface P2pkhStateMemory {
 
 export interface P2pkhStateRepositoryBundle {
   close(): void;
-  readonly connection: PluginDatabaseConnection;
+  readonly connection: SqliteDomainClient;
   readonly database: P2pkhDatabaseRepository;
   /** 共享内存热读投影（资源/同步状态）。 */
   readonly memory: P2pkhStateMemory;
@@ -65,7 +65,7 @@ function boundedLimit(value: number | undefined): number | undefined {
 
 function claimId(resourceId: string, txid: string, vout: number): string { return `${resourceId}:${txid}:${vout}`; }
 
-export async function openP2pkhStateRepository(connection: PluginDatabaseConnection): Promise<P2pkhStateRepositoryBundle> {
+export async function openP2pkhStateRepository(connection: SqliteDomainClient): Promise<P2pkhStateRepositoryBundle> {
   const cached = bundlesByConnection.get(connection);
   if (cached) return cached;
   const bundle: P2pkhStateRepositoryBundle = {

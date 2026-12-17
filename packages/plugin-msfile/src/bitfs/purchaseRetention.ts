@@ -1,21 +1,17 @@
-// 采购删除边界与恢复保留：删除记录按 Seed 单行存于 deleted_history。
+// 采购删除边界与恢复保留：删除记录按 Seed 单行存于 bitfs_deleted_history。
 // 内容写入与删除共用按 Seed 串行锁；恢复内容行见 windowContent 的栅栏句柄。
-import type { PluginDatabaseConnection } from "@keymaster/contracts";
-import { idbRequest } from "@keymaster/runtime/storage";
-import { BITFS_DELETED_HISTORY_STORE } from "./database.js";
-import { resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
+import type { SqliteDomainClient } from "@keymaster/contracts";
 import type { BitfsSessionRecord } from "./sessionJournal.js";
 import type { BitfsFundingAccount } from "./funding.js";
 
-interface DeletedHistoryRow {
+const DOMAIN = "bitfs";
+
+interface DeletedHistoryRecord {
+  version: 1;
   seedHashHex: string;
-  record: {
-    version: 1;
-    seedHashHex: string;
-    sessionIds: string[];
-    hiddenSessionIds?: string[];
-    erasableSessionIds?: string[];
-  };
+  sessionIds: string[];
+  hiddenSessionIds?: string[];
+  erasableSessionIds?: string[];
 }
 
 const queues = new Map<string, Promise<void>>();
@@ -28,15 +24,13 @@ export async function withBitfsContentLock<T>(key: string, run: () => Promise<T>
   await prior;
   try { return await run(); } finally { release(); if (queues.get(key) === gate) queues.delete(key); }
 }
-export function bitfsContentLockKey(database: ConnectionProvider, owner: string, seed: string): string {
-  const name = typeof database === "object" && database !== null && "name" in database ? (database as PluginDatabaseConnection).name : "bitfs";
-  return `${name}:${owner}:${seed}`;
+export function bitfsContentLockKey(owner: string, seed: string): string {
+  return `bitfs-content:${owner}:${seed}`;
 }
 
 const SESSION_ID = /^[0-9a-z][0-9a-z._-]{0,127}$/u;
 
-function validateHistory(row: DeletedHistoryRow, seed: string): { deleted: Set<string>; hidden: Set<string>; erasable: Set<string> } {
-  const value = row.record;
+function validateHistory(value: DeletedHistoryRecord, seed: string): { deleted: Set<string>; hidden: Set<string>; erasable: Set<string> } {
   if (value.version !== 1 || value.seedHashHex !== seed || !Array.isArray(value.sessionIds)
     || value.sessionIds.some(id => !SESSION_ID.test(id))) throw new Error("采购删除记录损坏");
   const deleted = new Set(value.sessionIds);
@@ -45,55 +39,52 @@ function validateHistory(row: DeletedHistoryRow, seed: string): { deleted: Set<s
   return { deleted, hidden: new Set(value.hiddenSessionIds ?? []), erasable: new Set(value.erasableSessionIds ?? []) };
 }
 
-async function readHistory(database: ConnectionProvider, seed: string): Promise<{ deleted: Set<string>; hidden: Set<string>; erasable: Set<string> }> {
+async function readHistory(client: SqliteDomainClient, seed: string): Promise<{ deleted: Set<string>; hidden: Set<string>; erasable: Set<string> }> {
   if (!/^[0-9a-f]{64}$/.test(seed)) throw new Error("删除记录 Seed Hash 无效");
-  const connection = await resolveConnection(database);
   const empty = { deleted: new Set<string>(), hidden: new Set<string>(), erasable: new Set<string>() };
-  const row = await connection.run([BITFS_DELETED_HISTORY_STORE], "readonly", (tx) =>
-    idbRequest(tx.objectStore(BITFS_DELETED_HISTORY_STORE).get(seed) as IDBRequest<DeletedHistoryRow | undefined>));
-  return row === undefined ? empty : validateHistory(row, seed);
+  const rows = await client.query(DOMAIN, "bitfs.getDeletedHistory", [seed]);
+  if (!rows[0]) return empty;
+  const sessionRows = await client.query(DOMAIN, "bitfs.listDeletedHistorySessions", [seed]);
+  return validateHistory({
+    version: 1,
+    seedHashHex: seed,
+    sessionIds: sessionRows.filter((r) => String(r.kind) === "deleted").map((r) => String(r.session_id)),
+    hiddenSessionIds: sessionRows.filter((r) => String(r.kind) === "hidden").map((r) => String(r.session_id)),
+    erasableSessionIds: sessionRows.filter((r) => String(r.kind) === "erasable").map((r) => String(r.session_id)),
+  }, seed);
 }
 
-export async function readBitfsDeletedHistory(database: ConnectionProvider, seed: string): Promise<Set<string>> {
-  return (await readHistory(database, seed)).deleted;
+export async function readBitfsDeletedHistory(client: SqliteDomainClient, seed: string): Promise<Set<string>> {
+  return (await readHistory(client, seed)).deleted;
 }
 /** 只有清理成功才从普通历史隐藏，失败仍可看到原记录并重试。 */
-export async function readBitfsHiddenHistory(database: ConnectionProvider, seed: string): Promise<Set<string>> {
-  return (await readHistory(database, seed)).hidden;
+export async function readBitfsHiddenHistory(client: SqliteDomainClient, seed: string): Promise<Set<string>> {
+  return (await readHistory(client, seed)).hidden;
 }
-export async function readBitfsErasableHistory(database: ConnectionProvider, seed: string): Promise<Set<string>> {
-  return (await readHistory(database, seed)).erasable;
+export async function readBitfsErasableHistory(client: SqliteDomainClient, seed: string): Promise<Set<string>> {
+  return (await readHistory(client, seed)).erasable;
 }
 
-async function writeHistory(database: ConnectionProvider, seed: string, mutate: (history: { deleted: Set<string>; hidden: Set<string>; erasable: Set<string> }) => void): Promise<void> {
+async function writeHistory(client: SqliteDomainClient, seed: string, mutate: (history: { deleted: Set<string>; hidden: Set<string>; erasable: Set<string> }) => void): Promise<void> {
   if (!/^[0-9a-f]{64}$/.test(seed)) throw new Error("删除记录 Seed Hash 无效");
-  const connection = await resolveConnection(database);
-  await connection.run([BITFS_DELETED_HISTORY_STORE], "readwrite", async (tx) => {
-    const store = tx.objectStore(BITFS_DELETED_HISTORY_STORE);
-    const row = await idbRequest(store.get(seed) as IDBRequest<DeletedHistoryRow | undefined>);
-    const history = row === undefined
-      ? { deleted: new Set<string>(), hidden: new Set<string>(), erasable: new Set<string>() }
-      : validateHistory(row, seed);
-    mutate(history);
-    await idbRequest(store.put({
-      seedHashHex: seed,
-      record: {
-        version: 1, seedHashHex: seed,
-        sessionIds: [...history.deleted],
-        hiddenSessionIds: [...history.hidden],
-        erasableSessionIds: [...history.erasable],
-      },
-    } satisfies DeletedHistoryRow) as IDBRequest<IDBValidKey>);
-  });
+  const history = await readHistory(client, seed);
+  mutate(history);
+  await client.transact(DOMAIN, [
+    { statementId: "bitfs.upsertDeletedHistory", params: [seed] },
+    { statementId: "bitfs.deleteDeletedHistorySessions", params: [seed] },
+    ...[...history.deleted].map((sessionId) => ({ statementId: "bitfs.insertDeletedHistorySession", params: [seed, sessionId, "deleted"] })),
+    ...[...history.hidden].map((sessionId) => ({ statementId: "bitfs.insertDeletedHistorySession", params: [seed, sessionId, "hidden"] })),
+    ...[...history.erasable].map((sessionId) => ({ statementId: "bitfs.insertDeletedHistorySession", params: [seed, sessionId, "erasable"] })),
+  ]);
 }
 
-export async function completeBitfsHistoryDeletion(database: ConnectionProvider, seed: string, ids: readonly string[]): Promise<void> {
-  await writeHistory(database, seed, (history) => {
+export async function completeBitfsHistoryDeletion(client: SqliteDomainClient, seed: string, ids: readonly string[]): Promise<void> {
+  await writeHistory(client, seed, (history) => {
     for (const id of ids) history.hidden.add(id);
   });
 }
-export async function markBitfsDeletedHistory(database: ConnectionProvider, seed: string, ids: readonly string[], safeIds: readonly string[] = []): Promise<void> {
-  await writeHistory(database, seed, (history) => {
+export async function markBitfsDeletedHistory(client: SqliteDomainClient, seed: string, ids: readonly string[], safeIds: readonly string[] = []): Promise<void> {
+  await writeHistory(client, seed, (history) => {
     for (const id of ids) history.deleted.add(id);
     for (const id of safeIds) history.erasable.add(id);
   });
