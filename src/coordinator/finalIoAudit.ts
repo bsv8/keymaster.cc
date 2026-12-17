@@ -13,14 +13,10 @@ export type FinalIoAuditOperation =
   | "vault.address.derive"
   | "service.owner-generation.read"
   | "service.crypto.sign"
-  | "storage.control"
-  | "storage.owner.data"
-  /** Worker 内置模块文件根（model: "files"）的最终 I/O 边界。 */
-  | "storage.module.files"
-  | "storage.owner.files"
-  /** 只读存储浏览（设置 → 存储）的最终 I/O 边界。 */
-  | "storage.browse"
-  | "storage.retired-plugin-intent.cleanup"
+  | "wallet.control"
+  /** 插件数据库事务的最终 I/O 边界（细则 §一：装配统一调度）。 */
+  | "plugin.database.read"
+  | "plugin.database.write"
   | "msfile.data"
   | "msfile.control"
   | "sat.operation"

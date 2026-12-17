@@ -1,12 +1,12 @@
-import { SETTINGS_SERVICE_CAPABILITY } from "@keymaster/contracts";
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { assemblePlugin } from "webloom-framework";
 import contract from "../public/worker.js";
-import { VAULT_WALLET_STATE_CAPABILITY, requireUnlockedWalletIdentity, serviceBaseUrl, getMarketDefaults, type BsvNetwork, STORAGE_FILE_CLIENTS_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, MANUAL_SOURCE_ID, DEFAULT_MARKET_SOURCE_ID, traceDev, type AppSourceChangeResult, type ConnectAppSourceBatch, type AppSourceChange } from "@keymaster/contracts";
+import { VAULT_WALLET_STATE_CAPABILITY, requireUnlockedWalletIdentity, serviceBaseUrl, getMarketDefaults, type BsvNetwork, CONNECT_APP_SOURCE_BATCH_CAPABILITY, MANUAL_SOURCE_ID, DEFAULT_MARKET_SOURCE_ID, traceDev, type AppSourceChangeResult, type ConnectAppSourceBatch, type AppSourceChange } from "@keymaster/contracts";
 import { MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS, type MarketWorkerSnapshot } from "../marketWorkerContract.js";
 import { openMarketRepository } from "../marketRepository.js";
 import { decodeProtocolDirectory, marketContentKey } from "../marketValidate.js";
 import { verifyManualUrl } from "../marketVerify.js";
-import type { MarketPendingItem, MarketStateDocument, MarketSyncRecord } from "../marketTypes.js";
+import type { MarketConfig, MarketPendingItem, MarketStateDocument, MarketSyncRecord } from "../marketTypes.js";
 import type { AppSourceEntry } from "@keymaster/contracts";
 
 // KeymasterMarketProtocol v1 HTTP 目录上限。
@@ -26,8 +26,8 @@ export default function createMarketWorkerPlugin(_input: undefined) {
   return assemblePlugin(contract, "shared-worker", async ctx => {
     const wallet = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
     const network = (): BsvNetwork => requireUnlockedWalletIdentity(wallet.snapshot()).bsvNetwork;
-    const files = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
-    const repository = openMarketRepository(files, network, ctx.capability(SETTINGS_SERVICE_CAPABILITY));
+    const database = await ownDatabase(ctx.consumer, ctx.scope);
+    const repository = openMarketRepository(database, network);
     // setup 可能早于钱包就绪：初始占位不含任何市场缺省（不得猜测 main），
     // 首次就绪时载入持久化记录，无记录才按显式网络重建缺省。
     const defaultMarketState = (): MarketStateDocument => ({
@@ -97,14 +97,15 @@ export default function createMarketWorkerPlugin(_input: undefined) {
       emit();
     })();
     let queue: Promise<void> = Promise.resolve();
-    const transaction = (change: (doc: MarketStateDocument) => void) => {
+    // 写收口：仓储定位写成功后才更新内存镜像并发出快照（不再整份文档复制/回写）。
+    const commitWrite = (write: () => Promise<number>, apply: () => void) => {
       const work = queue.then(async () => {
         await ensureReady(); ctx.scope.assertActive(); if (blocked) throw blocked;
-        const next = structuredClone(state); change(next); ctx.scope.assertActive();
-        const stored = await repository.write(next, { ifRevision: revision });
-        ctx.scope.assertActive(); revision = stored; state = next; emit();
+        const stored = await write();
+        ctx.scope.assertActive(); revision = stored; apply(); emit();
+        return stored;
       });
-      queue = work.catch(cause => { traceDev("market", "write.failed", () => ({ error: cause })); });
+      queue = work.then(() => undefined, cause => { traceDev("market", "write.failed", () => ({ error: cause })); });
       return work;
     };
     let controlTail: Promise<void> = Promise.resolve();
@@ -182,16 +183,19 @@ export default function createMarketWorkerPlugin(_input: undefined) {
       }
       const results = journal.changes.length ? await batch.applyChanges(journal.changes) : [];
       ctx.scope.assertActive();
-      await transaction(doc => {
-        if (!doc.journal || doc.journal.marketId !== journal.marketId) return;
-        if (journal.marketId === MANUAL_SOURCE_ID && pendingId) {
-          if (!results[0]) throw new Error("Connect 未返回手工来源结果");
-          accountManual(doc, pendingId, results[0]);
-        } else {
-          accountBatch(doc, journal.marketId, journal.changes, results);
-        }
-        doc.journal = null;
-      });
+      if (journal.marketId === MANUAL_SOURCE_ID && pendingId) {
+        if (!results[0]) throw new Error("Connect 未返回手工来源结果");
+        const result = results[0];
+        await commitWrite(
+          () => repository.settleManual({ pendingId, result }, revision),
+          () => { accountManual(state, pendingId, result); state.journal = null; },
+        );
+      } else {
+        await commitWrite(
+          () => repository.applySyncOutcome({ marketId: journal.marketId, changes: journal.changes, results }, revision),
+          () => { accountBatch(state, journal.marketId, journal.changes, results); state.journal = null; },
+        );
+      }
     }
 
     /**
@@ -203,7 +207,11 @@ export default function createMarketWorkerPlugin(_input: undefined) {
       const batch = getBatch();
       if (!batch) throw new Error("Connect 不可用");
       if (changes.length) {
-        await transaction(doc => { doc.journal = { marketId, changes: structuredClone(changes) }; });
+        const journal: MarketStateDocument["journal"] = { marketId, changes: structuredClone(changes) };
+        await commitWrite(
+          () => repository.setJournal(journal, revision),
+          () => { state.journal = journal; },
+        );
       }
       const results = changes.length ? await batch.applyChanges(changes) : [];
       ctx.scope.assertActive();
@@ -246,24 +254,28 @@ export default function createMarketWorkerPlugin(_input: undefined) {
         }
         try {
           const results = await commitMarketChanges(marketId, changes);
-          await transaction(doc => {
-            accountBatch(doc, marketId, changes, results);
-            // 成功记账与清除本批日志同一次写入，避免中断后重放。
-            if (doc.journal?.marketId === marketId) doc.journal = null;
-            if (!fetchError) {
-              doc.sync[marketId] ??= { lastSuccessAt: null, lastError: null, lastRejected: [] };
-              doc.sync[marketId]!.lastSuccessAt = Date.now();
-            }
-            doc.sync[marketId] ??= { lastSuccessAt: null, lastError: null, lastRejected: [] };
-            doc.sync[marketId]!.lastError = fetchError ?? null;
-          });
+          const successAt = fetchError ? null : Date.now();
+          const outcomeError = fetchError ?? null;
+          await commitWrite(
+            () => repository.applySyncOutcome({ marketId, changes, results, successAt, error: outcomeError }, revision),
+            () => {
+              accountBatch(state, marketId, changes, results);
+              // 成功记账与清除本批日志同一次写入，避免中断后重放。
+              if (state.journal?.marketId === marketId) state.journal = null;
+              state.sync[marketId] ??= { lastSuccessAt: null, lastError: null, lastRejected: [] };
+              if (successAt !== null) state.sync[marketId]!.lastSuccessAt = successAt;
+              state.sync[marketId]!.lastError = outcomeError;
+            },
+          );
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           traceDev("market", "sync.failed", () => ({ marketId, error }));
-          await transaction(doc => {
-            doc.sync[marketId] ??= { lastSuccessAt: null, lastError: null, lastRejected: [] };
-            doc.sync[marketId]!.lastError = message;
-          });
+          const current = state.sync[marketId] ?? { lastSuccessAt: null, lastError: null, lastRejected: [] };
+          const nextSync: MarketSyncRecord = { ...structuredClone(current), lastError: message };
+          await commitWrite(
+            () => repository.putSync(marketId, structuredClone(nextSync), revision),
+            () => { state.sync[marketId] = nextSync; },
+          );
         }
       });
     }
@@ -318,12 +330,14 @@ export default function createMarketWorkerPlugin(_input: undefined) {
             (item.syncStatus !== "unsynced" && item.syncStatus !== "sync-failed")) return;
         const publication = item.verifiedPublication;
         if (!getBatch()) throw new Error("Connect 不可用");
-        await transaction(doc => {
-          doc.journal = {
-            marketId: MANUAL_SOURCE_ID, pendingId, revision: item.revision,
-            changes: [{ kind: "submit", sourceId: MANUAL_SOURCE_ID, appPublicKeyHex: publication.appPublicKeyHex, appVersion: publication.appVersion, publication }],
-          };
-        });
+        const journal: MarketStateDocument["journal"] = {
+          marketId: MANUAL_SOURCE_ID, pendingId, revision: item.revision,
+          changes: [{ kind: "submit", sourceId: MANUAL_SOURCE_ID, appPublicKeyHex: publication.appPublicKeyHex, appVersion: publication.appVersion, publication: structuredClone(publication) }],
+        };
+        await commitWrite(
+          () => repository.setJournal(journal, revision),
+          () => { state.journal = journal; },
+        );
         await settlePreviousBatch();
       };
       try {
@@ -331,14 +345,17 @@ export default function createMarketWorkerPlugin(_input: undefined) {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         traceDev("market", "manual-submit.failed", () => ({ pendingId, error }));
-        await transaction(doc => {
-          const item = doc.pending[pendingId];
-          if (!item || item.validation !== "verified" ||
-              (item.syncStatus !== "unsynced" && item.syncStatus !== "sync-failed")) return;
-          item.syncStatus = "sync-failed";
-          item.syncError = message;
-          item.updatedAt = Date.now();
-        });
+        const current = state.pending[pendingId];
+        if (current && current.validation === "verified" &&
+            (current.syncStatus === "unsynced" || current.syncStatus === "sync-failed")) {
+          const nextItem: MarketPendingItem = {
+            ...structuredClone(current), syncStatus: "sync-failed", syncError: message, updatedAt: Date.now(),
+          };
+          await commitWrite(
+            () => repository.putPending(structuredClone(nextItem), revision),
+            () => { state.pending[pendingId] = nextItem; },
+          );
+        }
       }
     }
 
@@ -348,41 +365,53 @@ export default function createMarketWorkerPlugin(_input: undefined) {
         const current = state.pending[pendingId];
         if (!current || current.revision !== revisionAtStart) return;
         if (!current.url) {
-          await transaction(doc => {
-            const item = doc.pending[pendingId];
-            if (!item || item.revision !== revisionAtStart) return;
-            item.validation = "failed";
-            item.validationError = "缺少应用网址";
-            item.updatedAt = Date.now();
-          });
+          const base = state.pending[pendingId];
+          if (base && base.revision === revisionAtStart) {
+            const nextItem: MarketPendingItem = {
+              ...structuredClone(base), validation: "failed", validationError: "缺少应用网址", updatedAt: Date.now(),
+            };
+            await commitWrite(
+              () => repository.putPending(structuredClone(nextItem), revision),
+              () => { state.pending[pendingId] = nextItem; },
+            );
+          }
           return;
         }
         try {
           const publication = await verifyManualUrl(current.url, ctx.scope.signal);
           ctx.scope.assertActive();
-          await transaction(doc => {
-            const item = doc.pending[pendingId];
-            if (!item || item.revision !== revisionAtStart) return;
-            item.validation = "verified";
-            delete item.validationError;
-            item.verifiedPublication = publication;
-            item.verifiedAt = Date.now();
-            item.syncStatus = "unsynced";
-            delete item.syncError;
-            item.updatedAt = Date.now();
+          const base = state.pending[pendingId];
+          if (base && base.revision === revisionAtStart) {
+            const nextItem: MarketPendingItem = {
+              ...structuredClone(base),
+              validation: "verified",
+              verifiedPublication: publication,
+              verifiedAt: Date.now(),
+              syncStatus: "unsynced",
+              updatedAt: Date.now(),
+            };
+            delete nextItem.validationError;
+            delete nextItem.syncError;
             // 同公钥旧记录不在此处删除：Connect 接受本次提交后才归并（见 submitManualNow），
             // 低版本被拒时旧来源的管理记录原样保留。
-          });
+            await commitWrite(
+              () => repository.putPending(structuredClone(nextItem), revision),
+              () => { state.pending[pendingId] = nextItem; },
+            );
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           traceDev("market", "validation.failed", () => ({ pendingId, error }));
-          await transaction(doc => {
-            const item = doc.pending[pendingId];
-            if (!item || item.revision !== revisionAtStart) return;
-            item.validation = "failed";
-            item.validationError = message;
-            item.updatedAt = Date.now();
-          });
+          const base = state.pending[pendingId];
+          if (base && base.revision === revisionAtStart) {
+            const nextItem: MarketPendingItem = {
+              ...structuredClone(base), validation: "failed", validationError: message, updatedAt: Date.now(),
+            };
+            await commitWrite(
+              () => repository.putPending(structuredClone(nextItem), revision),
+              () => { state.pending[pendingId] = nextItem; },
+            );
+          }
           return;
         }
         await submitManual(pendingId);
@@ -400,11 +429,12 @@ export default function createMarketWorkerPlugin(_input: undefined) {
             // 先等存储就绪再枚举市场，避免首轮漏掉已保存的第三方市场。
             await ensureReady(); ctx.scope.assertActive(); if (blocked) throw blocked;
             for (const market of state.markets) {
-              await transaction(doc => {
-                doc.sync[market.id] ??= { lastSuccessAt: null, lastError: null, lastRejected: [] };
-                doc.sync[market.id]!.lastError = "Connect 不可用";
-                doc.sync[market.id]!.lastRejected = [];
-              });
+              const current = state.sync[market.id] ?? { lastSuccessAt: null, lastError: null, lastRejected: [] };
+              const nextSync: MarketSyncRecord = { ...structuredClone(current), lastError: "Connect 不可用", lastRejected: [] };
+              await commitWrite(
+                () => repository.putSync(market.id, structuredClone(nextSync), revision),
+                () => { state.sync[market.id] = nextSync; },
+              );
             }
           }).then(markInitialSynced).catch(() => undefined);
           return;
@@ -438,11 +468,17 @@ export default function createMarketWorkerPlugin(_input: undefined) {
         if (state.markets.some(m => visibleDirectory(m) === full)) throw new Error("该目录地址已登记");
       });
       const marketId = `market_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
-      await transaction(doc => {
-        if (doc.markets.some(m => visibleDirectory(m) === full)) throw new Error("该目录地址已登记");
-        doc.markets.push({ id: marketId, name: name.trim(), directoryUrl: full, builtIn: false });
-        doc.sync[marketId] = { lastSuccessAt: null, lastError: null, lastRejected: [] };
-      });
+      const newMarket: MarketConfig = { id: marketId, name: name.trim(), directoryUrl: full, builtIn: false };
+      await commitWrite(
+        async () => {
+          if (state.markets.some(m => visibleDirectory(m) === full)) throw new Error("该目录地址已登记");
+          return repository.addMarket(structuredClone(newMarket), revision);
+        },
+        () => {
+          state.markets.push(structuredClone(newMarket));
+          state.sync[marketId] = { lastSuccessAt: null, lastError: null, lastRejected: [] };
+        },
+      );
       // 新市场首拉一次；后台失败只记该市场同步错误。
       void syncMarket(marketId).catch(() => undefined);
       return { marketId };
@@ -463,13 +499,16 @@ export default function createMarketWorkerPlugin(_input: undefined) {
         const applied = state.applied[marketId] ?? {};
         const changes: AppSourceChange[] = Object.values(applied).map(entry => ({ kind: "invalidate", sourceId: marketId, appPublicKeyHex: entry.appPublicKeyHex }));
         const results = await commitMarketChanges(marketId, changes);
-        await transaction(doc => {
-          delete doc.applied[marketId];
-          delete doc.sync[marketId];
-          if (doc.journal?.marketId === marketId) doc.journal = null;
-          doc.markets = doc.markets.filter(m => m.id !== marketId);
-          void results;
-        });
+        await commitWrite(
+          () => repository.deleteMarket(marketId, revision),
+          () => {
+            delete state.applied[marketId];
+            delete state.sync[marketId];
+            if (state.journal?.marketId === marketId) state.journal = null;
+            state.markets = state.markets.filter(m => m.id !== marketId);
+            void results;
+          },
+        );
         inflight.get(marketId)?.controller.abort();
       });
     }
@@ -507,7 +546,10 @@ export default function createMarketWorkerPlugin(_input: undefined) {
             pendingId, revision: 1, kind: "url", url,
             validation: "pending", syncStatus: "unsynced", createdAt: at, updatedAt: at,
           };
-          await transaction(doc => { doc.pending[pendingId] = structuredClone(item); });
+          await commitWrite(
+            () => repository.putPending(structuredClone(item), revision),
+            () => { state.pending[pendingId] = structuredClone(item); },
+          );
           void validateItem(pendingId, 1);
           return { pendingId };
         }
@@ -532,15 +574,18 @@ export default function createMarketWorkerPlugin(_input: undefined) {
           if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("仅支持 HTTP(S) 应用网址");
           const nextUrl = parsed.href;
           const nextRevision = existing.revision + 1;
-          await transaction(doc => {
-            const item = doc.pending[command.pendingId];
-            if (!item) return;
-            item.url = nextUrl; item.revision = nextRevision;
-            item.validation = "pending"; delete item.validationError;
-            delete item.verifiedPublication; delete item.verifiedAt;
-            item.syncStatus = "unsynced"; delete item.syncError;
-            item.updatedAt = Date.now();
-          });
+          {
+            const nextItem = structuredClone(existing);
+            nextItem.url = nextUrl; nextItem.revision = nextRevision;
+            nextItem.validation = "pending"; delete nextItem.validationError;
+            delete nextItem.verifiedPublication; delete nextItem.verifiedAt;
+            nextItem.syncStatus = "unsynced"; delete nextItem.syncError;
+            nextItem.updatedAt = Date.now();
+            await commitWrite(
+              () => repository.putPending(structuredClone(nextItem), revision),
+              () => { state.pending[command.pendingId] = nextItem; },
+            );
+          }
           void validateItem(command.pendingId, nextRevision);
           return;
         }
@@ -549,23 +594,29 @@ export default function createMarketWorkerPlugin(_input: undefined) {
           if (!existing) throw new Error("待验证项不存在");
           if (existing.validation !== "verified") {
             const nextRevision = existing.revision + 1;
-            await transaction(doc => {
-              const item = doc.pending[command.pendingId];
-              if (!item) return;
-              item.revision = nextRevision;
-              item.validation = "pending"; delete item.validationError;
-              item.updatedAt = Date.now();
-            });
+            {
+              const nextItem = structuredClone(existing);
+              nextItem.revision = nextRevision;
+              nextItem.validation = "pending"; delete nextItem.validationError;
+              nextItem.updatedAt = Date.now();
+              await commitWrite(
+                () => repository.putPending(structuredClone(nextItem), revision),
+                () => { state.pending[command.pendingId] = nextItem; },
+              );
+            }
             void validateItem(command.pendingId, nextRevision);
             return;
           }
-          await transaction(doc => {
-            const item = doc.pending[command.pendingId];
-            if (!item) return;
-            if (item.syncStatus === "sync-failed" || item.syncStatus === "unsynced") item.syncStatus = "unsynced";
-            delete item.syncError;
-            item.updatedAt = Date.now();
-          });
+          {
+            const nextItem = structuredClone(existing);
+            if (nextItem.syncStatus === "sync-failed" || nextItem.syncStatus === "unsynced") nextItem.syncStatus = "unsynced";
+            delete nextItem.syncError;
+            nextItem.updatedAt = Date.now();
+            await commitWrite(
+              () => repository.putPending(structuredClone(nextItem), revision),
+              () => { state.pending[command.pendingId] = nextItem; },
+            );
+          }
           // 手工重试直接提交 Connect，不经市场拉取；市场无响应时不被阻塞。
           // retry 已在命令队列内执行，直接调用核心，不再二次入队。
           await submitManualNow(command.pendingId);
@@ -587,7 +638,10 @@ export default function createMarketWorkerPlugin(_input: undefined) {
               throw new Error(result?.reason ?? "来源失效失败");
             }
           }
-          await transaction(doc => { delete doc.pending[command.pendingId]; });
+          await commitWrite(
+            () => repository.deletePending(command.pendingId, revision),
+            () => { delete state.pending[command.pendingId]; },
+          );
           return;
         }
         default: throw new Error("Unknown Market command");

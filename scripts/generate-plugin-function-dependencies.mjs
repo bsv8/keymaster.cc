@@ -60,7 +60,7 @@ for (const file of program.getSourceFiles()) {
   }
   visit(file);
 }
-const packageCatalog = new Map(catalog.map(plugin => [plugin.id === "storage" ? "platform-storage" : plugin.id === "apps" ? "plugin-market" : plugin.id === "protocol" ? "plugin-connect" : "plugin-" + plugin.id, plugin]));
+const packageCatalog = new Map(catalog.map(plugin => [plugin.id === "apps" ? "plugin-market" : plugin.id === "protocol" ? "plugin-connect" : "plugin-" + plugin.id, plugin]));
 const bitfsFiles = /^packages\/plugin-msfile\/src\/(?:bitfs\/|bitfsLane\.ts$|MsFile(?:DemandsPage|FundingPoolsTable|PurchasePanel|PurchasesPage)\.tsx$)/u;
 // 显示名已统一为 Market/Connect，但 pluginId 仍保留 apps/protocol（A 方案硬切换，不迁移存储）。
 // 目录已随包名改为 plugin-market/plugin-connect，这里显式映射持久身份到新目录。

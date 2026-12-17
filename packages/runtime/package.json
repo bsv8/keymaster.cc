@@ -5,8 +5,6 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./msfile-volumes": "./src/storage/msFileVolumes.ts",
-    "./wallet-engine": "./src/storage/walletEngine.ts",
     "./storage": "./src/storage/index.ts",
     "./assembly": "./src/assembly.ts"
   },
@@ -15,8 +13,6 @@
     "@keymaster/contracts": "*",
     "webloom-framework": "0.7.1"
   },
-  "devDependencies": {
-    "@keymaster/platform-storage": "workspace:*"
-  },
+  "devDependencies": {},
   "scripts": {}
 }

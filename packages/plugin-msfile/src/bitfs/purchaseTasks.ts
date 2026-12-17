@@ -1,6 +1,8 @@
 // 文件采购生命周期真值。一个 Owner 的同 Seed 只有一个 active 指针；
 // 多卖家会话只是任务成员，资金回收与内容存在性均不改变该唯一约束。
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import { idbRequest } from "@keymaster/runtime/storage";
+import { BITFS_PURCHASE_TASKS_STORE } from "./database.js";
+import { resolveConnection, sameJson, type ConnectionProvider } from "../storage/rowStore.js";
 
 export interface BitfsPurchaseTask {
   taskId: string;
@@ -13,55 +15,88 @@ export interface BitfsPurchaseTask {
   /** 一次性接管旧记录时保留原计划路径，后续新任务使用独立计划。 */
   legacyPlan?: boolean;
 }
-interface TaskIndex { version: 1; seedHashHex: string; revision: number; tasks: BitfsPurchaseTask[] }
 const locks = new Map<string, Promise<void>>();
 
-export function createBitfsPurchaseTasks(store: BorrowedModuleFileStore, owner: string, seed: string) {
+interface PurchaseTaskRow {
+  taskId: string;
+  seedHashHex: string;
+  state: "active" | "ended";
+  createdAtMs: number;
+  revision: number;
+  /** 插入序号：保持列表与旧索引文件一致的顺序（rows.at(-1) 为最近任务）。 */
+  seq: number;
+  record: BitfsPurchaseTask;
+}
+
+function validateTask(task: BitfsPurchaseTask): BitfsPurchaseTask {
+  if (!/^[0-9a-z][0-9a-z._-]{0,127}$/.test(task.taskId) || !["active", "ended"].includes(task.state)
+    || !Array.isArray(task.sessionIds) || typeof task.demandId !== "string"
+    || !Number.isFinite(Date.parse(task.createdAt)) || (task.state === "ended" && (!task.endReason || !task.endedAt))) throw new Error("采购任务字段无效");
+  return task;
+}
+
+export function createBitfsPurchaseTasks(connectionProvider: ConnectionProvider, owner: string, seed: string) {
   if (!/^[0-9a-f]{66}$/.test(owner) || !/^[0-9a-f]{64}$/.test(seed)) throw new Error("采购任务身份无效");
-  const path = `purchase-tasks/${seed}.json`;
   const key = `${owner}:${seed}`;
-  const read = async () => {
-    const object = await store.get(path);
-    if (!object) return undefined;
-    const row = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(object.bytes)) as TaskIndex;
-    if (row.version !== 1 || row.seedHashHex !== seed || !Number.isSafeInteger(row.revision) || !Array.isArray(row.tasks)
-      || row.tasks.filter(t => t.state === "active").length > 1 || new Set(row.tasks.map(t => t.taskId)).size !== row.tasks.length) throw new Error("采购任务索引损坏");
-    for (const task of row.tasks) {
-      if (!/^[0-9a-z][0-9a-z._-]{0,127}$/.test(task.taskId) || !["active", "ended"].includes(task.state)
-        || !Array.isArray(task.sessionIds) || typeof task.demandId !== "string"
-        || !Number.isFinite(Date.parse(task.createdAt)) || (task.state === "ended" && (!task.endReason || !task.endedAt))) throw new Error("采购任务字段无效");
-    }
-    if (new Set(row.tasks.flatMap(t => t.sessionIds)).size !== row.tasks.reduce((n,t) => n+t.sessionIds.length,0)) throw new Error("卖家会话重复归属采购任务");
-    return { row, revision: object.revision };
+  const loadRowsAt = async (tx: IDBTransaction): Promise<PurchaseTaskRow[]> => {
+    const range = IDBKeyRange.bound([seed, "", ""], [seed, "\uffff", "\uffff"]);
+    const rows = await idbRequest(tx.objectStore(BITFS_PURCHASE_TASKS_STORE).index("bySeedState").getAll(range) as IDBRequest<PurchaseTaskRow[]>);
+    rows.sort((a, b) => a.seq - b.seq);
+    const tasks = rows.map((row) => validateTask(row.record));
+    if (tasks.filter(t => t.state === "active").length > 1 || new Set(tasks.map(t => t.taskId)).size !== tasks.length) throw new Error("采购任务索引损坏");
+    if (new Set(tasks.flatMap(t => t.sessionIds)).size !== tasks.reduce((n,t) => n+t.sessionIds.length,0)) throw new Error("卖家会话重复归属采购任务");
+    return rows;
   };
-  const mutate = async <T>(change: (row: TaskIndex) => T): Promise<T> => {
+  const mutate = async <T>(change: (row: { tasks: BitfsPurchaseTask[] }) => T): Promise<T> => {
     const previous = locks.get(key) ?? Promise.resolve();
     let release!: () => void;
     const tail = new Promise<void>(resolve => { release = resolve; });
     locks.set(key, tail);
     await previous;
     try {
-      for (let attempt=0; attempt<8; attempt++) {
-        const stored = await read();
-        const row = structuredClone(stored?.row ?? { version: 1 as const, seedHashHex: seed, revision: 0, tasks: [] });
+      const connection = await resolveConnection(connectionProvider);
+      return await connection.run([BITFS_PURCHASE_TASKS_STORE], "readwrite", async (tx) => {
+        const rows = await loadRowsAt(tx);
+        const row = { tasks: rows.map((entry) => structuredClone(entry.record)) };
         const result = change(row);
         if (row.tasks.filter(t => t.state === "active").length > 1) throw new Error("同 Hash 只能有一个进行中任务");
-        row.revision++;
-        try { await store.put(path, new TextEncoder().encode(JSON.stringify(row)), stored ? { ifRevision: stored.revision } : { ifNoneMatch: true }); }
-        catch (error) {
-          if (error && typeof error === "object" && "code" in error && error.code === "storage_conflict") continue;
-          throw error;
+        const store = tx.objectStore(BITFS_PURCHASE_TASKS_STORE);
+        const beforeById = new Map(rows.map((entry) => [entry.taskId, entry]));
+        const afterIds = new Set<string>();
+        let maxSeq = rows.length ? Math.max(...rows.map((entry) => entry.seq)) : -1;
+        for (const task of row.tasks) {
+          validateTask(task);
+          afterIds.add(task.taskId);
+          const prior = beforeById.get(task.taskId);
+          const nextRow: PurchaseTaskRow = {
+            taskId: task.taskId, seedHashHex: seed, state: task.state,
+            createdAtMs: Date.parse(task.createdAt), revision: (prior?.revision ?? 0) + 1, seq: prior?.seq ?? ++maxSeq, record: task,
+          };
+          if (!prior || !sameJson(prior.record, task)) {
+            await idbRequest(store.put(nextRow) as IDBRequest<IDBValidKey>);
+          }
+        }
+        for (const prior of rows) {
+          if (!afterIds.has(prior.taskId)) await idbRequest(store.delete(prior.taskId) as IDBRequest<undefined>);
         }
         return result;
-      }
-      throw new Error("采购任务并发修改冲突");
+      });
     } finally { release(); if (locks.get(key) === tail) locks.delete(key); }
   };
   return {
-    async exists() { return Boolean(await read()); },
-    async list() { return (await read())?.row.tasks ?? []; },
-    /** 旧记录只在索引不存在时迁入；之后不再从 phase 推断生命周期。 */
-    async initialize(tasks: BitfsPurchaseTask[]) { await mutate(row => { if (row.revision === 0) row.tasks = structuredClone(tasks); }); },
+    async exists() {
+      const connection = await resolveConnection(connectionProvider);
+      return connection.run([BITFS_PURCHASE_TASKS_STORE], "readonly", async (tx) => (await loadRowsAt(tx)).length > 0);
+    },
+    async list() {
+      const connection = await resolveConnection(connectionProvider);
+      return connection.run([BITFS_PURCHASE_TASKS_STORE], "readonly", async (tx) => (await loadRowsAt(tx)).map((row) => row.record));
+    },
+    /**
+     * 硬切换后新库不存在可迁入的旧文档：任务行只由 begin/recordFailedAttempt 创建，
+     * 本方法保留签名但不写入（原“从旧会话推断并迁入”路径已随旧库隔离移除）。
+     */
+    async initialize(_tasks: BitfsPurchaseTask[]) { void _tasks; },
     async begin(taskId: string, demandId: string, now: number, firstSessionId?: string) {
       return mutate(row => {
         const active = row.tasks.find(t => t.state === "active");
@@ -99,4 +134,13 @@ export function createBitfsPurchaseTasks(store: BorrowedModuleFileStore, owner: 
       task.state = "ended"; task.endReason = reason; task.endedAt = new Date(now).toISOString();
     }); },
   };
+}
+
+export async function listBitfsPurchaseTasksBySeed(connectionProvider: ConnectionProvider, seed: string): Promise<BitfsPurchaseTask[]> {
+  const connection = await resolveConnection(connectionProvider);
+  return connection.run([BITFS_PURCHASE_TASKS_STORE], "readonly", async (tx) => {
+    const range = IDBKeyRange.bound([seed, "", ""], [seed, "\uffff", "\uffff"]);
+    const rows = await idbRequest(tx.objectStore(BITFS_PURCHASE_TASKS_STORE).index("bySeedState").getAll(range) as IDBRequest<PurchaseTaskRow[]>);
+    return rows.map((row) => validateTask(row.record));
+  });
 }

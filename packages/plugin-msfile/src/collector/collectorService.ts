@@ -2,7 +2,7 @@
 // 调度与签名由 Worker 侧驱动；锁定后停止新签名，解锁后恢复。
 // dev 保留诊断日志，生产不输出诊断内容、不记录秘密。
 
-import type { ActiveKeyCrypto, BorrowedModuleFileStore, MsFileCollectorConfig, MsFileCollectorConfigInput, MsFileCollectorHealthResult, MsFileCollectorStatus } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, MsFileCollectorConfig, MsFileCollectorConfigInput, MsFileCollectorHealthResult, MsFileCollectorStatus, PluginDatabaseConnection } from "@keymaster/contracts";
 import {
   COLLECTOR_HEADERS,
   COLLECTOR_SIG_VERSION,
@@ -21,10 +21,7 @@ import {
 } from "./collectorCodec.js";
 import {
   COLLECTOR_HOURLY_MS,
-  collectorConfirm,
   collectorShouldTrigger,
-  collectorUpsert,
-  type CollectorInflight,
 } from "./collectorQueue.js";
 import { CollectorStore } from "./collectorState.js";
 
@@ -43,8 +40,8 @@ export interface CollectorSigner {
 
 export interface CollectorServiceDeps {
   volume: import("@keymaster/contracts").MsFileVolume;
-  /** owner 文件句柄（msfiles 根）。 */
-  files: BorrowedModuleFileStore;
+  /** msfile 插件库连接（采集状态与端点同库）。 */
+  database: PluginDatabaseConnection | (() => Promise<PluginDatabaseConnection> | PluginDatabaseConnection);
   /** 当前 owner 的 Vault 签名能力；锁定后拒绝。 */
   crypto: () => Promise<ActiveKeyCrypto>;
   /** 当前会话是否仍有效（epoch 一致且已解锁），失效即自停。 */
@@ -76,7 +73,7 @@ export class CollectorService {
 
   constructor(deps: CollectorServiceDeps) {
     this.#deps = deps;
-    this.#store = new CollectorStore(deps.files, deps.defaultEnabled, deps.settings);
+    this.#store = new CollectorStore(deps.database, deps.defaultEnabled, deps.settings);
   }
 
   nowMs(): number {
@@ -109,14 +106,16 @@ export class CollectorService {
   /** 仅恢复尚未尝试的目标，已尝试者不重发。 */
   async #resumeInflightIfNeeded(): Promise<void> {
     if (!this.#alive() || this.#sending) return;
-    let doc;
+    let enabled: boolean;
+    let hasInflight: boolean;
     try {
-      doc = await this.#store.snapshot();
+      enabled = await this.#store.getEnabled();
+      hasInflight = (await this.#store.getInflightMeta()) !== null;
     } catch (error) {
       this.#log("resume.load-failed", error instanceof Error ? error.message : String(error));
       return;
     }
-    if (!doc.config.enabled || !doc.inflight) return;
+    if (!enabled || !hasInflight) return;
     // 快照返回后状态可能已变：取互斥前同步复核（与置位之间无 await，不会被并发入口穿透）。
     if (!this.#alive() || this.#sending) return;
     this.#sending = true;
@@ -156,11 +155,11 @@ export class CollectorService {
     await this.#resumeInflightIfNeeded();
     let ready: boolean;
     try {
-      ready = await this.#store.snapshot().then(doc => {
-        if (doc.config.enabled && doc.meta.backfillCursor !== null) void this.#backfill();
-        if (!doc.config.enabled || doc.inflight) return false;
-        if (Object.keys(doc.pending).length === 0) return false;
-        return this.nowMs() - doc.meta.lastAttemptAt >= COLLECTOR_HOURLY_MS;
+      ready = await this.#store.getTriggerState().then(state => {
+        if (state.enabled && state.backfillCursor !== null) void this.#backfill();
+        if (!state.enabled || state.hasInflight) return false;
+        if (state.pendingCount === 0) return false;
+        return this.nowMs() - state.lastAttemptAt >= COLLECTOR_HOURLY_MS;
       });
     } catch (error) {
       this.#log("tick.load-failed", error instanceof Error ? error.message : String(error));
@@ -174,23 +173,20 @@ export class CollectorService {
     if (!this.#alive() || this.#backfilling) return;
     this.#backfilling = true;
     try {
-      const state = await this.#store.snapshot();
-      if (!state.config.enabled || state.meta.backfillCursor === null) return;
+      const meta = await this.#store.getMeta();
+      if (!(await this.#store.getEnabled()) || meta.backfillCursor === null) return;
+      let cursor = meta.backfillCursor;
       while (this.#alive()) {
-        const more = await this.#store.update(async doc => {
-          if (!this.#alive() || !doc.config.enabled || doc.meta.backfillCursor === null) return false;
-          const cursor = doc.meta.backfillCursor;
-          const page = await this.#deps.volume.search({ query: "", limit: 200, ...(cursor === undefined ? {} : { cursor }) });
-          if (!this.#alive()) throw new Error("MSFile collector session expired");
-          for (const { seedHashHex, fileName, description, mediaType, fileSizeBytes } of page.files) {
-            doc.descriptions[seedHashHex] = description;
-            collectorUpsert(doc.confirmed, doc.pending, { seedHashHex, fileName, description, mediaType, fileSizeBytes });
-          }
-          doc.meta.backfillCursor = page.nextCursor ?? null;
-          return page.nextCursor !== undefined;
-        });
+        if (!(await this.#store.getEnabled())) break;
+        const page = await this.#deps.volume.search({ query: "", limit: 200, ...(cursor === undefined ? {} : { cursor }) });
+        if (!this.#alive()) throw new Error("MSFile collector session expired");
+        await this.#store.applyBackfillPage(
+          page.files.map(({ seedHashHex, fileName, description, mediaType, fileSizeBytes }) => ({ seedHashHex, fileName, description, mediaType, fileSizeBytes })),
+          page.nextCursor ?? null,
+        );
         await this.#maybeEarly();
-        if (!more) break;
+        if (page.nextCursor === undefined) break;
+        cursor = page.nextCursor;
       }
     } catch (error) {
       if (this.#alive()) console.error("MSFile collector backfill failed", error);
@@ -201,14 +197,12 @@ export class CollectorService {
 
   /** 全仓文件完整入库、改名或更新备注后通知。待发送记录取最新注释（含初次导入附带注释与空字符串）。 */
   async notifyStored(input: { seedHashHex: string; fileName: string; mediaType: string; fileSizeBytes: string; description?: string }): Promise<void> {
-    const result = await this.#store.update((doc) => {
-      const description = input.description ?? doc.descriptions[input.seedHashHex] ?? "";
-      doc.descriptions[input.seedHashHex] = description;
-      const { description: _inputDescription, ...rest } = input;
-      void _inputDescription;
-      const record: CollectorRecord = { ...rest, description };
-      return collectorUpsert(doc.confirmed, doc.pending, record);
-    });
+    const description = input.description ?? await this.#store.getDescription(input.seedHashHex) ?? "";
+    await this.#store.putDescription(input.seedHashHex, description);
+    const { description: _inputDescription, ...rest } = input;
+    void _inputDescription;
+    const record: CollectorRecord = { ...rest, description };
+    const result = await this.#store.upsertPending(record);
     if (result === "noop") return;
     this.#log("notify.stored", { seed: input.seedHashHex });
     await this.#maybeEarly();
@@ -216,20 +210,7 @@ export class CollectorService {
 
   /** 介绍编辑成功后更新队列；无记录可附着时只保存介绍。 */
   async setDescription(seedHashHex: string, description: string): Promise<void> {
-    const queued = await this.#store.update((doc) => {
-      doc.descriptions[seedHashHex] = description;
-      const queuedRecord = doc.pending[seedHashHex];
-      if (queuedRecord) {
-        const known = doc.confirmed[seedHashHex];
-        if (queuedRecord.description === description && known?.description === description) return false;
-        doc.pending[seedHashHex] = { ...queuedRecord, description };
-        return true;
-      }
-      const known = doc.confirmed[seedHashHex];
-      if (!known || known.description === description) return false;
-      doc.pending[seedHashHex] = { ...known, description };
-      return true;
-    });
+    const queued = await this.#store.applyDescription(seedHashHex, description);
     if (queued) {
       this.#log("description.set", { seed: seedHashHex });
       await this.#maybeEarly();
@@ -248,36 +229,37 @@ export class CollectorService {
   }
 
   async getConfig(): Promise<MsFileCollectorConfig> {
-    const { config } = await this.#store.snapshot();
-    return { enabled: config.enabled, defaultEndpoint: this.#deps.defaultEndpoint, endpoints: this.#endpoints(config.endpoints) };
+    return {
+      enabled: await this.#store.getEnabled(),
+      defaultEndpoint: this.#deps.defaultEndpoint,
+      endpoints: this.#endpoints(await this.#store.getEndpoints()),
+    };
   }
 
   async updateConfig(input: MsFileCollectorConfigInput): Promise<MsFileCollectorConfig> {
-    await this.#store.update(doc => {
-      const config = doc.config;
-      if ("reset" in input || "enabled" in input) delete doc.meta.backfillCursor;
-      if ("reset" in input && input.reset) {
-        config.enabled = this.#deps.defaultEnabled;
-        delete doc.userEnabled;
-        config.endpoints = [];
-        if (doc.inflight) doc.inflight.remaining = doc.inflight.remaining.filter(url => url === this.#deps.defaultEndpoint);
-      } else if ("enabled" in input && typeof input.enabled === "boolean") {
-        doc.userEnabled = input.enabled;
-        config.enabled = input.enabled;
-      } else if ("add" in input && typeof input.add === "string") {
-        const endpoint = input.add.trim();
-        if (endpoint !== this.#testedEndpoint) throw new Error("请先测试采集服务");
-        const endpoints = this.#endpoints(config.endpoints);
-        if (this.#endpoints([...endpoints, endpoint]).length === endpoints.length) throw new Error("采集服务已存在");
-        config.endpoints.push(endpoint);
-      } else if ("remove" in input && typeof input.remove === "string") {
-        if (!this.#endpoints(config.endpoints).slice(1).includes(input.remove)) throw new Error("不能删除默认或不存在的采集服务");
-        config.endpoints = config.endpoints.filter(url => url !== input.remove);
-        if (doc.inflight) doc.inflight.remaining = doc.inflight.remaining.filter(url => url !== input.remove);
-      } else {
-        throw new Error("无效的采集设置");
-      }
-    });
+    if ("reset" in input || "enabled" in input) {
+      await this.#store.setMeta({ backfillCursor: undefined });
+    }
+    if ("reset" in input && input.reset) {
+      await this.#store.setUserEnabled(undefined);
+      await this.#store.setEndpoints([]);
+      await this.#store.filterInflightRemaining(url => url === this.#deps.defaultEndpoint);
+    } else if ("enabled" in input && typeof input.enabled === "boolean") {
+      await this.#store.setUserEnabled(input.enabled);
+    } else if ("add" in input && typeof input.add === "string") {
+      const endpoint = input.add.trim();
+      if (endpoint !== this.#testedEndpoint) throw new Error("请先测试采集服务");
+      const endpoints = await this.#store.getEndpoints();
+      if (this.#endpoints([...endpoints, endpoint]).length === this.#endpoints(endpoints).length) throw new Error("采集服务已存在");
+      await this.#store.setEndpoints([...endpoints, endpoint]);
+    } else if ("remove" in input && typeof input.remove === "string") {
+      const endpoints = await this.#store.getEndpoints();
+      if (!this.#endpoints(endpoints).slice(1).includes(input.remove)) throw new Error("不能删除默认或不存在的采集服务");
+      await this.#store.setEndpoints(endpoints.filter(url => url !== input.remove));
+      await this.#store.filterInflightRemaining(url => url !== input.remove);
+    } else {
+      throw new Error("无效的采集设置");
+    }
     this.#testedEndpoint = null;
     const config = await this.getConfig();
     this.#log("config.update", { enabled: config.enabled, count: config.endpoints.length });
@@ -340,14 +322,14 @@ export class CollectorService {
   }
 
   async getStatus(): Promise<MsFileCollectorStatus> {
-    const doc = await this.#store.snapshot();
+    const [meta, inflight] = await Promise.all([this.#store.getMeta(), this.#store.getInflightMeta()]);
     return {
-      enabled: doc.config.enabled,
-      endpoints: this.#endpoints(doc.config.endpoints),
-      pendingCount: Object.keys(doc.pending).length,
-      inflight: doc.inflight !== null,
-      lastSuccessAt: doc.meta.lastSuccessAt,
-      lastError: doc.meta.lastError,
+      enabled: await this.#store.getEnabled(),
+      endpoints: this.#endpoints(await this.#store.getEndpoints()),
+      pendingCount: await this.#store.countPending(),
+      inflight: inflight !== null,
+      lastSuccessAt: meta.lastSuccessAt,
+      lastError: meta.lastError,
     };
   }
 
@@ -355,9 +337,9 @@ export class CollectorService {
     if (!this.#alive()) return;
     let trigger: string | null;
     try {
-      trigger = await this.#store.snapshot().then((doc) => {
-        if (!doc.config.enabled || doc.inflight) return null;
-        return collectorShouldTrigger(Object.keys(doc.pending).length, this.nowMs(), doc.meta.lastAttemptAt) === "early" ? "early" : null;
+      trigger = await this.#store.getTriggerState().then((state) => {
+        if (!state.enabled || state.hasInflight) return null;
+        return collectorShouldTrigger(state.pendingCount, this.nowMs(), state.lastAttemptAt) === "early" ? "early" : null;
       });
     } catch (error) {
       this.#log("maybe-early.load-failed", error instanceof Error ? error.message : String(error));
@@ -371,9 +353,9 @@ export class CollectorService {
     if (!this.#alive()) return false;
     let ready: boolean;
     try {
-      ready = await this.#store.snapshot().then((doc) => {
-        if (!doc.config.enabled || doc.inflight) return false;
-        return Object.keys(doc.pending).length > 0;
+      ready = await this.#store.getTriggerState().then((state) => {
+        if (!state.enabled || state.hasInflight) return false;
+        return state.pendingCount > 0;
       });
     } catch (error) {
       this.#log("flush.load-failed", error instanceof Error ? error.message : String(error));
@@ -388,36 +370,31 @@ export class CollectorService {
     if (this.#sending || !this.#alive()) return;
     this.#sending = true;
     try {
-      const { config, pending, inflight } = await this.#store.snapshot();
-      const records = Object.values(pending);
-      if (!config.enabled || inflight || !records.length) return;
-      const targets = this.#endpoints(config.endpoints);
+      if (!(await this.#store.getEnabled())) return;
+      if ((await this.#store.getInflightMeta()) !== null) return;
+      const records = await this.#store.loadPendingBatch();
+      if (!records.length) return;
+      const targets = this.#endpoints(await this.#store.getEndpoints());
       const canonical = new TextEncoder().encode(collectorCanonicalJson(records));
       const gzip = await (this.#deps.gzip ?? defaultCollectorGzip)(canonical);
       const digest = await (this.#deps.sha256 ?? defaultCollectorSha256)(collectorDigestInput(gzip));
       const signer = await this.#buildSigner();
       const signature = await signer.signDigest(digest);
       const signatureHex = collectorHex(signature);
-      await this.#store.update((doc) => {
-        const current = this.#endpoints(doc.config.endpoints);
-        const inflight: CollectorInflight = {
-          remaining: targets.filter(url => current.includes(url)),
-          gzipBase64: collectorBase64Encode(gzip),
-          signatureHex,
-          pubkeyHex: signer.pubkeyHex,
-          records: Object.fromEntries(records.map((record) => [record.seedHashHex, record])),
-          trigger,
-        };
-        doc.inflight = inflight;
-        doc.meta.lastError = null;
-        doc.meta.lastAttemptAt = this.nowMs();
-      });
+      // 持久化时按当前配置复核目标（签名计算期间配置可能已变更）。
+      const current = this.#endpoints(await this.#store.getEndpoints());
+      await this.#store.beginInflight({
+        remaining: targets.filter(url => current.includes(url)),
+        gzipBase64: collectorBase64Encode(gzip),
+        signatureHex,
+        pubkeyHex: signer.pubkeyHex,
+        records: Object.fromEntries(records.map((record) => [record.seedHashHex, record])),
+        trigger,
+      }, this.nowMs());
       await this.#sendInflight();
     } catch (error) {
       this.#log("submit.prepare-failed", error instanceof Error ? error.message : String(error));
-      await this.#store.update((doc) => {
-        doc.meta.lastError = error instanceof Error ? error.message : String(error);
-      });
+      await this.#store.setMeta({ lastError: error instanceof Error ? error.message : String(error) });
     } finally {
       this.#sending = false;
     }
@@ -443,23 +420,13 @@ export class CollectorService {
 
   /** 每个服务只尝试一次。先持久化进度，避免超时或重启重复上报。 */
   async #sendInflight(): Promise<void> {
-    const batch = (await this.#store.snapshot()).inflight;
-    if (!batch) return;
-    const gzip = collectorBase64Decode(batch.gzipBase64);
+    const batchMeta = await this.#store.getInflightMeta();
+    if (!batchMeta) return;
+    const gzip = collectorBase64Decode(batchMeta.gzipBase64);
     while (this.#alive()) {
-      const endpoint = await this.#store.update(doc => {
-        const current = doc.inflight;
-        if (!current || !doc.config.enabled || !this.#alive()) return null;
-        const active = this.#endpoints(doc.config.endpoints);
-        while (current.remaining.length) {
-          const next = current.remaining.shift()!;
-          if (active.includes(next)) return next;
-        }
-        // 全部目标均已处理（包括失败跳过），只结清该批版本。
-        collectorConfirm(doc.confirmed, doc.pending, current.records);
-        doc.inflight = null;
-        return null;
-      });
+      if (!(await this.#store.getEnabled())) return;
+      const active = new Set(this.#endpoints(await this.#store.getEndpoints()));
+      const endpoint = await this.#store.takeNextInflightTarget(active);
       if (!endpoint || !this.#alive()) return;
       let failure: string | null = null;
       try {
@@ -467,8 +434,8 @@ export class CollectorService {
           method: "POST",
           headers: {
             "content-type": "application/gzip",
-            [COLLECTOR_HEADERS.pubkey]: batch.pubkeyHex,
-            [COLLECTOR_HEADERS.signature]: batch.signatureHex,
+            [COLLECTOR_HEADERS.pubkey]: batchMeta.pubkeyHex,
+            [COLLECTOR_HEADERS.signature]: batchMeta.signatureHex,
             [COLLECTOR_HEADERS.sigVersion]: String(COLLECTOR_SIG_VERSION),
           },
           body: gzip as BodyInit,
@@ -481,10 +448,7 @@ export class CollectorService {
         failure = error instanceof Error ? error.message : String(error);
         this.#log("send.skipped", failure);
       }
-      await this.#store.update(doc => {
-        if (failure !== null) doc.meta.lastError = failure;
-        else doc.meta.lastSuccessAt = this.nowMs();
-      });
+      await this.#store.setMeta(failure !== null ? { lastError: failure } : { lastSuccessAt: this.nowMs() });
     }
   }
 }

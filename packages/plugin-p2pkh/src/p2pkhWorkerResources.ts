@@ -1,10 +1,10 @@
 import { deriveP2pkhAddress } from "@keymaster/contracts";
-import type { BorrowedModuleFileStore, P2pkhUtxoSnapshotResult } from "@keymaster/contracts";
+import type { PluginDatabaseConnection, P2pkhUtxoSnapshotResult } from "@keymaster/contracts";
 
 import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
 import type { P2pkhUtxoSnapshotStore, P2pkhUtxoSnapshotResource } from "./p2pkhUtxoSnapshot.js";
-export async function ensureWorkerP2pkhResources(storage: BorrowedModuleFileStore, ownerPublicKeyHex: string, bsvNetwork: "main" | "test"): Promise<P2pkhUtxoSnapshotResource[]> {
-  const repository = createP2pkhStateRepository(await openP2pkhStateRepository(storage));
+export async function ensureWorkerP2pkhResources(connection: PluginDatabaseConnection, ownerPublicKeyHex: string, bsvNetwork: "main" | "test"): Promise<P2pkhUtxoSnapshotResource[]> {
+  const repository = createP2pkhStateRepository(await openP2pkhStateRepository(connection));
   const existing = await repository.listAddresses();
   const networks: Array<"main" | "test"> = bsvNetwork === "test" ? ["test"] : ["main"];
   const createdAt = new Date().toISOString();
@@ -29,7 +29,7 @@ export async function ensureWorkerP2pkhResources(storage: BorrowedModuleFileStor
 
 
 export interface P2pkhWorkerRefreshDependencies {
-  storage: BorrowedModuleFileStore;
+  database: PluginDatabaseConnection;
   ownerPublicKeyHex: string;
   bsvNetwork: "main" | "test";
   snapshots: P2pkhUtxoSnapshotStore;
@@ -40,7 +40,7 @@ export interface P2pkhWorkerRefreshDependencies {
 export async function refreshWorkerP2pkhResources(deps: P2pkhWorkerRefreshDependencies, signal?: AbortSignal): Promise<{ main?: number; test?: number }> {
   deps.assertFresh();
   const bsvNetwork = deps.bsvNetwork;
-  const resources = await ensureWorkerP2pkhResources(deps.storage, deps.ownerPublicKeyHex, bsvNetwork);
+  const resources = await ensureWorkerP2pkhResources(deps.database, deps.ownerPublicKeyHex, bsvNetwork);
   deps.assertFresh();
   const utxoSeqs: { main?: number; test?: number } = {};
   for (const resource of resources) {

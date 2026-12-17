@@ -1,12 +1,13 @@
-import type { BorrowedModuleFileStore, MsFileBitfsTaskSnapshot } from "@keymaster/contracts";
+import type { MsFileBitfsTaskSnapshot } from "@keymaster/contracts";
 import { restoreTask, view, type State, type View } from "keymaster-trade-scheduler";
 import type { BitfsSessionRecord } from "../sessionJournal.js";
 import { createSchedulerSnapshotStore } from "./store.js";
+import type { ConnectionProvider } from "../../storage/rowStore.js";
 
 /** 从唯一持久快照读取任务事实，不能依赖当前进程是否还有连接或适配器。
  * taskId 是宿主购买执行编号（快照文件定位键）；内核下载对象身份只看 seedHash。 */
 export async function readSchedulerTaskState(input: {
-  store: BorrowedModuleFileStore; ownerPublicKeyHex: string; network: string; taskId: string;
+  database: ConnectionProvider; ownerPublicKeyHex: string; network: string; taskId: string;
 }): Promise<State | undefined> {
   const stored = await createSchedulerSnapshotStore(input).load();
   if (!stored) return undefined;

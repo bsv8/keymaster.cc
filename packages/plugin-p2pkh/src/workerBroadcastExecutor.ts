@@ -1,4 +1,4 @@
-import type { BorrowedModuleFileStore, CoordinatorClientRequest, CoordinatorResponse, P2pkhTransactionBroadcastProvider } from "@keymaster/contracts";
+import type { PluginDatabaseConnection, CoordinatorClientRequest, CoordinatorResponse, P2pkhTransactionBroadcastProvider } from "@keymaster/contracts";
 import { traceDev, createLogger, isDefinitelyNotDispatchedBroadcastError, type LogContext } from "@keymaster/contracts";
 import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
 import { createWorkerProtocolEvidence } from "./workerProtocolEvidence.js";
@@ -7,7 +7,7 @@ import { parseP2pkhTransaction } from "./p2pkhTransactionParser.js";
 type BroadcastRequest = Extract<CoordinatorClientRequest, {kind: "p2pkh.broadcast"}> & {submission: {managerAllocationId: string}};
 export interface WorkerBroadcastDependencies {
  assertFresh(): void; signal?: AbortSignal; provider?: P2pkhTransactionBroadcastProvider;
- storage(): BorrowedModuleFileStore; sessionEpoch(): string;
+ database(): PluginDatabaseConnection; sessionEpoch(): string;
  abortNotDispatched(request: BroadcastRequest, reason: string): Promise<void>;
  publishChanged(event: {type: "asset.data-changed"; providerId: string; publicKeyHex: string; kinds: string[]}): void;
 }
@@ -22,9 +22,10 @@ export async function executeWorkerP2pkhBroadcast(requestId: string, request: Br
  const contract = createLogger("keymaster.p2pkh.broadcast", diagnostic ?? {});
  const trace = (event: string, details: () => unknown, level: "debug" | "info" | "error" = "debug") =>
   traceDev("keymaster.p2pkh.broadcast", event, details, { ...(diagnostic ?? {}), level });
- const repository = createP2pkhStateRepository(await openP2pkhStateRepository(deps.storage()));
+ const repository = createP2pkhStateRepository(await openP2pkhStateRepository(deps.database()));
  const now = new Date().toISOString();
- let local = (await repository.listLocalTransactions()).find(row => row.id === request.submissionId && row.network === request.network);
+ const existingLocal = await repository.getLocalTransaction(request.submissionId);
+ let local = existingLocal && existingLocal.network === request.network ? existingLocal : undefined;
  if (!local) {
   local = {id: request.submissionId, resourceId: submission.resourceId, publicKeyHex: request.ownerPublicKeyHex, network: request.network,
    txid: parsed.canonicalTxid, rawTxHex: submission.rawTxHex, localState: "submitting", chainResolution: "unresolved",
@@ -33,8 +34,8 @@ export async function executeWorkerP2pkhBroadcast(requestId: string, request: Br
  }
  const startedAt = new Date().toISOString();
  try {
-  deps.assertFresh(); const evidence = createWorkerProtocolEvidence(deps.storage()); const protocol = await evidence.getProtocolSubmission(request.submissionId);
-  if (protocol) await evidence.putProtocolSubmission({...protocol, status: "unknown", updatedAt: startedAt});
+  deps.assertFresh(); const evidence = createWorkerProtocolEvidence(deps.database()); const protocol = await evidence.getProtocolSubmission(request.submissionId);
+  if (protocol) await evidence.putProtocolSubmission({...protocol, status: "unknown", updatedAt: startedAt}, submission.rawTxHex);
   deps.assertFresh();
   trace("provider.start", () => ({requestId, submissionId: request.submissionId, allocationId: submission.managerAllocationId, txid: parsed.canonicalTxid, network: request.network, providerId: provider.descriptor.id, transactionBytes: submission.rawTxHex.length / 2}));
   const result = await provider.broadcast({network: request.network, canonicalTxid: parsed.canonicalTxid, rawTxHex: submission.rawTxHex, signal: deps.signal, ...(diagnostic ? {diagnostic} : {})});
@@ -50,7 +51,7 @@ export async function executeWorkerP2pkhBroadcast(requestId: string, request: Br
   if (result.canonicalTxid !== parsed.canonicalTxid) throw new Error("Broadcast provider returned a different transaction id");
   // Return success even if display-audit I/O fails afterwards. The caller must
   // still inject change: an audit failure is not a transaction failure.
-  try {await repository.finishLocalSubmission({submissionId: local.id, localState: "local-confirmed", attempt: {
+  try {await repository.updateLocalSubmission({submissionId: local.id, localState: "local-confirmed", attempt: {
    id: `${local.id}:${startedAt}`, submissionId: local.id, providerId: provider.descriptor.id, startedAt, finishedAt: new Date().toISOString(), status: result.status,
    providerCode: result.providerCode, providerMessage: result.providerMessage, providerReference: result.providerReference}});} catch (error) {console.warn("P2PKH successful submission audit failed", error);}
   return respond({status: result.status === "already-known" ? "already-known" : "local-confirmed", txid: parsed.canonicalTxid, canonicalTxid: result.canonicalTxid,
@@ -68,7 +69,7 @@ export async function executeWorkerP2pkhBroadcast(requestId: string, request: Br
     error,
   }, { refs: { txid: parsed.canonicalTxid, submissionId: request.submissionId } });
   if (isDefinitelyNotDispatchedBroadcastError(error)) {await deps.abortNotDispatched(request, message); return respond({status: "not-dispatched", reason: "coordinator-not-dispatched"});}
-  try {await repository.finishLocalSubmission({submissionId: local.id, localState: "isolated", reason: message, attempt: {
+  try {await repository.updateLocalSubmission({submissionId: local.id, localState: "isolated", reason: message, attempt: {
    id: `${local.id}:${startedAt}`, submissionId: local.id, providerId: provider.descriptor.id, startedAt, finishedAt: new Date().toISOString(), status: "isolated", providerMessage: message, providerCode}});} catch (auditError) {console.warn("P2PKH submission failure audit failed", auditError);}
   return respond({status: "isolated", txid: parsed.canonicalTxid, reason: message, providerId: provider.descriptor.id, providerCode});
  }

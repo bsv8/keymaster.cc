@@ -12,7 +12,7 @@ try {
   const facts = WEB_PLUGIN_CATALOG.map(plugin => ({ id: plugin.id, name: plugin.name,
     units: plugin.units.map(unit => ({ id: unit.id, runtime: unit.runtime, scopeKind: unit.scopeKind,
       provides: (unit.provides ?? []).map(descriptor), privateProvides: (unit.privateProvides ?? []).map(descriptor), dependencies: (unit.dependencies ?? []).map(dependency => ({ ...dependency, capability: descriptor(dependency.capability) })),
-      connect: unit.connect, permissions: unit.permissions ?? [], storages: unit.storages ?? (unit.storage ? [unit.storage] : []),
+      connect: unit.connect, permissions: unit.permissions ?? [],
     })),
   }));
   const generatedPath = resolve(root, "packages/contracts/src/generated/pluginDefinitions.ts");

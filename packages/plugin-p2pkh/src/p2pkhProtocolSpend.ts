@@ -46,7 +46,8 @@ export interface P2pkhProtocolSpendClaimStore {
 
 export interface P2pkhProtocolSpendSubmissionStore {
   getProtocolSubmission(input: { publicKeyHex: string; id: string }): Promise<P2pkhProtocolSubmission | undefined>;
-  putProtocolSubmission(record: P2pkhProtocolSubmission): Promise<void>;
+  /** rawHex 给定时，原文与提交行在同一事务写入 raw_txs（键为 canonicalTxid）。 */
+  putProtocolSubmission(record: P2pkhProtocolSubmission, rawHex?: string): Promise<void>;
 }
 
 /**
@@ -254,6 +255,8 @@ export function createP2pkhProtocolSpendService(deps: P2pkhProtocolSpendDeps): P
         if (managerAllocationId && plan.feeSatoshis < Math.ceil(serializedSizeBytes * originalPlan.feeRateSatoshisPerKb / 1000)) throw new Error("Signed protocol size exceeds original funding fee");
 
         if (deps.submissionStore) {
+          // 预签即落盘资金责任：证据行与原文同一事务，重启后可按 canonicalTxid
+          // 取回相同字节提交，不能凭内存计划重签。
           await deps.submissionStore.putProtocolSubmission(buildProtocolSubmissionRecord({
             submissionId,
             resourceId: resourceIdFor(input.network),
@@ -264,7 +267,7 @@ export function createP2pkhProtocolSpendService(deps: P2pkhProtocolSpendDeps): P
             protectedClaimIds,
             localInputClaimIds: inputClaimIds,
             status: "prepared"
-          }));
+          }), rawTxHex);
         }
         return {
           ownerPublicKeyHex: resolvedOwner.publicKeyHex,
@@ -466,7 +469,7 @@ export function createP2pkhProtocolSpendService(deps: P2pkhProtocolSpendDeps): P
             status: "rejected",
             droppedReason: "prepared-spend-released",
             createdAt: existing.createdAt,
-          }));
+          }), preview.rawTxHex);
         }
         if (plan?.allocationId) await deps.protocolManager!.release({...scope, allocationId: plan.allocationId});
         if (protectedClaimIds.length > 0 && deps.protectedOutpoints) {

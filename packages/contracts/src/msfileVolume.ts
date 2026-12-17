@@ -148,6 +148,10 @@ export interface MsFileFileEntry {
   /** createdAt 的兼容别名（与创建时间同一瞬间）。 */
   storedAt: string;
   updatedAt: string;
+  /** 独立售价（Seed 价，单位聪字符串）；显式零价保留，未单独定价时缺省。 */
+  sellerSeedPriceSatoshis?: string;
+  /** 独立售价（完整块价，单位聪字符串）；显式零价保留，未单独定价时缺省。 */
+  sellerFullBlockPriceSatoshis?: string;
 }
 
 /** 按哈希查询的已提交内容描述。 */
@@ -293,10 +297,15 @@ export interface MsFileVolume {
   declareImportCandidate(importId: string, seedHashHex: string): Promise<void>;
   /** 只清理已确认失去所有者（跨实例锁可获取）的中断导入，活跃任务不受影响。 */
   recoverStaleImports(): Promise<void>;
+  /**
+   * 登记候选块引用并写入缺失块字节（单事务）：每块登记 importBlocks 引用，
+   * 在途任务保护全部依赖块（含复用块）；bytes 缺省表示只登记引用不写块，
+   * 调用方应在存在性检查前先登记全部块引用，关闭删除回收竞态窗口。
+   */
   putImportBlocks(
     importId: string,
     seedHashHex: string,
-    blocks: readonly { blockHashHex: string; bytes: Uint8Array }[],
+    blocks: readonly { blockHashHex: string; bytes?: Uint8Array }[],
     signal?: AbortSignal,
   ): Promise<void>;
   /** 返回已存在（已提交或候选已写）的块哈希集合，用于跳过重复写入。 */

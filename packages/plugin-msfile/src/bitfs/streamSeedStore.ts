@@ -5,7 +5,20 @@ import type { MsFileContent } from "../msfileContent.js";
 // 已验证的身份、链状态、冲突、follow 和控制出站证据写入独立 bitfs-journal。
 // 所有状态替换使用 ModuleFileStore 的 ifRevision/ifNoneMatch CAS。
 
-import type { BorrowedModuleFileStore, StorageObjectRevision } from "@keymaster/contracts";
+/** 存储行修订号（十进制字符串）；与旧文件句柄的 revision 形状兼容。 */
+export type StorageObjectRevision = string;
+import { idbRequest } from "@keymaster/runtime/storage";
+import {
+  STREAM_CONFLICTS_STORE,
+  STREAM_FOLLOWS_STORE,
+  STREAM_INBOX_STORE,
+  STREAM_NODES_STORE,
+  STREAM_NOTIFICATIONS_STORE,
+  STREAM_OUTBOX_STORE,
+  STREAM_PROGRAMS_STORE,
+  STREAM_STREAMS_STORE,
+} from "./database.js";
+import { dbConflict, resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
 import {
   bytesToHex,
   decodeControl,
@@ -25,7 +38,6 @@ import type { MsFileSeedMeta } from "../msfile/public/types.js";
 
 const FORMAT = "keymaster.streamseed-journal";
 const VERSION = 1;
-const PREFIX = "streamseed";
 const HASH_PATTERN = /^[0-9a-f]{64}$/u;
 const PUBLIC_KEY_PATTERN = /^(02|03)[0-9a-f]{64}$/u;
 const UINT64_MAX = 0xffffffffffffffffn;
@@ -192,42 +204,98 @@ export interface StreamSeedStore {
 
 export function createStreamSeedStore(input: {
   content: Pick<MsFileContent, "listSeedHashes" | "read">;
-  journal: BorrowedModuleFileStore;
+  database: ConnectionProvider;
 }): StreamSeedStore {
-  const { content, journal } = input;
-  const programPath = (streamId: string) => `${PREFIX}/programs/${assertHash(streamId)}.json`;
-  const nodePath = (streamId: string, nodeId: string) => `${PREFIX}/nodes/${assertHash(streamId)}/${assertNodeId(nodeId)}.json`;
-  const conflictPath = (streamId: string, nodeId: string, seedHash: string) => `${PREFIX}/conflicts/${assertHash(streamId)}/${assertNodeId(nodeId)}/${assertHash(seedHash)}.json`;
-  const followPath = (streamId: string, follower: string) => `${PREFIX}/follows/${assertHash(streamId)}/${assertPublicKey(follower)}.json`;
-  const statePath = (streamId: string) => `${PREFIX}/streams/${assertHash(streamId)}.json`;
-  const outboxBytesPath = (id: string) => `${PREFIX}/control/outbox/${assertHash(id)}.cbor`;
-  const outboxRecordPath = (id: string) => `${PREFIX}/control/outbox/${assertHash(id)}.json`;
-  const requestBytesPath = (id: string) => `${PREFIX}/control/inbox/${assertHash(id)}.cbor`;
-  const requestRecordPath = (id: string) => `${PREFIX}/control/inbox/${assertHash(id)}.json`;
-  const notificationPath = (seedHash: string) => `${PREFIX}/notifications/${assertHash(seedHash)}.json`;
+  const { content } = input;
+  const database = input.database;
 
-  async function readRecord<T>(path: string, parse: (value: unknown) => T): Promise<{ record: T; revision: StorageObjectRevision } | undefined> {
-    const object = await journal.get(path);
-    if (!object) return undefined;
-    return { record: parse(decodeJson(object.bytes, path)), revision: object.revision };
+  interface StoredRow<T> {
+    record?: T;
+    bytes?: Uint8Array;
+    rev: number;
+    [key: string]: unknown;
   }
 
-  async function putRecord(path: string, value: unknown, condition: { ifRevision?: StorageObjectRevision; ifNoneMatch?: true }, nowMs: number): Promise<StorageObjectRevision> {
-    const bytes = encodeJson(value);
-    const result = await journal.put(path, bytes, { ...condition, contentType: "application/json", signal: undefined });
-    // A successful conditional put is the commit point. The caller may re-read
-    // when it needs the resulting record; no unconditional overwrite is allowed.
-    void nowMs;
-    return result.revision;
+  async function readRow<T>(store: string, key: IDBValidKey, parse: (value: unknown) => T): Promise<{ record: T; revision: StorageObjectRevision } | undefined> {
+    const connection = await resolveConnection(database);
+    const row = await connection.run([store], "readonly", (tx) =>
+      idbRequest(tx.objectStore(store).get(key) as IDBRequest<StoredRow<T> | undefined>));
+    if (!row || row.record === undefined) return undefined;
+    return { record: parse({ format: FORMAT, version: VERSION, ...row.record }), revision: String(row.rev) as StorageObjectRevision };
   }
+
+  async function putRow<T>(
+    store: string,
+    key: IDBValidKey,
+    fields: Record<string, unknown>,
+    record: T,
+    condition: { ifRevision?: StorageObjectRevision; ifNoneMatch?: true },
+  ): Promise<StorageObjectRevision> {
+    const connection = await resolveConnection(database);
+    return connection.run([store], "readwrite", async (tx) => {
+      const objectStore = tx.objectStore(store);
+      const existing = await idbRequest(objectStore.get(key) as IDBRequest<StoredRow<T> | undefined>);
+      if (condition.ifNoneMatch === true && existing) throw dbConflict("StreamSeed journal row already exists");
+      if (condition.ifRevision !== undefined && String(existing?.rev) !== condition.ifRevision) throw dbConflict("StreamSeed journal revision changed");
+      const rev = (existing?.rev ?? 0) + 1;
+      const row: StoredRow<T> = { ...fields, record, rev };
+      if (existing?.bytes !== undefined) row.bytes = existing.bytes;
+      await idbRequest(objectStore.put(row) as IDBRequest<IDBValidKey>);
+      return String(rev) as StorageObjectRevision;
+    });
+  }
+
+  async function listRows<T>(
+    store: string,
+    parse: (value: unknown) => T,
+    options: { index?: string; range?: IDBKeyRange | null; signal?: AbortSignal } = {},
+  ): Promise<Array<{ record: T; revision: StorageObjectRevision }>> {
+    options.signal?.throwIfAborted();
+    const connection = await resolveConnection(database);
+    const rows = await connection.run([store], "readonly", async (tx) => {
+      const source = options.index === undefined ? tx.objectStore(store) : tx.objectStore(store).index(options.index);
+      return idbRequest(source.getAll(options.range ?? undefined) as IDBRequest<Array<StoredRow<T>>>);
+    });
+    return rows.filter((row) => row.record !== undefined)
+      .map((row) => ({ record: parse({ format: FORMAT, version: VERSION, ...row.record }), revision: String(row.rev) as StorageObjectRevision }));
+  }
+
+  async function getRowBytes(store: string, key: IDBValidKey): Promise<Uint8Array | undefined> {
+    const connection = await resolveConnection(database);
+    const row = await connection.run([store], "readonly", (tx) =>
+      idbRequest(tx.objectStore(store).get(key) as IDBRequest<StoredRow<unknown> | undefined>));
+    return row?.bytes?.slice();
+  }
+
+  async function putRowBytesIfAbsent(store: string, key: IDBValidKey, fields: Record<string, unknown>, bytes: Uint8Array): Promise<void> {
+    const connection = await resolveConnection(database);
+    await connection.run([store], "readwrite", async (tx) => {
+      const objectStore = tx.objectStore(store);
+      const existing = await idbRequest(objectStore.get(key) as IDBRequest<StoredRow<unknown> | undefined>);
+      if (existing) throw dbConflict("StreamSeed journal row already exists");
+      await idbRequest(objectStore.put({ ...fields, bytes: bytes.slice(), rev: 1 } as StoredRow<unknown>) as IDBRequest<IDBValidKey>);
+    });
+  }
+
+  async function deleteRow(store: string, key: IDBValidKey): Promise<void> {
+    const connection = await resolveConnection(database);
+    await connection.run([store], "readwrite", (tx) =>
+      idbRequest(tx.objectStore(store).delete(key) as IDBRequest<undefined>));
+  }
+
+  const programKey = (streamId: string) => assertHash(streamId);
+  const nodeKey = (streamId: string, nodeId: string): [string, string] => [assertHash(streamId), assertNodeId(nodeId)];
+  const conflictKey = (streamId: string, nodeId: string, seedHash: string): [string, string, string] => [assertHash(streamId), assertNodeId(nodeId), assertHash(seedHash)];
+  const followKey = (streamId: string, follower: string): [string, string] => [assertHash(streamId), assertPublicKey(follower)];
+  const streamPrefixRange = (streamId: string): IDBKeyRange => IDBKeyRange.bound([streamId, ""], [streamId, "\uffff"]);
 
   async function readProgramRecord(streamIdHex: string): Promise<StreamSeedProgramRecord | undefined> {
-    const saved = await readRecord(programPath(streamIdHex), parseProgramRecord);
+    const saved = await readRow(STREAM_PROGRAMS_STORE, programKey(streamIdHex), parseProgramRecord);
     return saved?.record;
   }
 
   async function readNodeRecord(streamIdHex: string, nodeId: string): Promise<StreamSeedNodeRecord | undefined> {
-    const saved = await readRecord(nodePath(streamIdHex, nodeId), parseNodeRecord);
+    const saved = await readRow(STREAM_NODES_STORE, nodeKey(streamIdHex, nodeId), parseNodeRecord);
     return saved?.record;
   }
 
@@ -256,7 +324,7 @@ export function createStreamSeedStore(input: {
 
   async function advanceStreamState(streamIdHex: string, node: StreamSeedNodeRecord, nowMs: number): Promise<void> {
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const saved = await readRecord(statePath(streamIdHex), parseStreamState);
+      const saved = await readRow(STREAM_STREAMS_STORE, programKey(streamIdHex), parseStreamState);
       const current = saved?.record;
       if (current?.sealed && current.latestNodeId !== null && BigInt(node.nodeId) > BigInt(current.latestNodeId)) {
         await recordConflict(streamIdHex, node, current.latestNodeSeedHashHex, "sequence-conflict", nowMs);
@@ -283,7 +351,7 @@ export function createStreamSeedStore(input: {
         updatedAt: iso(nowMs),
       };
       try {
-        await putRecord(statePath(streamIdHex), envelope(next), saved === undefined ? { ifNoneMatch: true } : { ifRevision: saved.revision }, nowMs);
+        await putRow(STREAM_STREAMS_STORE, programKey(streamIdHex), { streamId: programKey(streamIdHex) }, next, saved === undefined ? { ifNoneMatch: true } : { ifRevision: saved.revision });
         return;
       } catch (error) {
         if (!isCasConflict(error)) throw error;
@@ -301,8 +369,8 @@ export function createStreamSeedStore(input: {
       reason,
       detectedAt: iso(nowMs),
     };
-    const path = conflictPath(streamIdHex, node.nodeId, node.nodeSeedHashHex);
-    const existing = await readRecord(path, parseConflictRecord);
+    const key = conflictKey(streamIdHex, node.nodeId, node.nodeSeedHashHex);
+    const existing = await readRow(STREAM_CONFLICTS_STORE, key, parseConflictRecord);
     if (existing) {
       if (existing.record.canonicalNodeSeedHashHex !== canonical || existing.record.reason !== reason) {
         throw new Error("StreamSeed conflict journal identity changed");
@@ -310,10 +378,10 @@ export function createStreamSeedStore(input: {
       return existing.record;
     }
     try {
-      await putRecord(path, envelope(record), { ifNoneMatch: true }, nowMs);
+      await putRow(STREAM_CONFLICTS_STORE, key, { streamId: key[0], nodeId: key[1], seedHashHex: key[2] }, record, { ifNoneMatch: true });
     } catch (error) {
       if (!isCasConflict(error)) throw error;
-      const raced = await readRecord(path, parseConflictRecord);
+      const raced = await readRow(STREAM_CONFLICTS_STORE, key, parseConflictRecord);
       if (!raced || raced.record.canonicalNodeSeedHashHex !== canonical || raced.record.reason !== reason) throw error;
       return raced.record;
     }
@@ -338,7 +406,7 @@ export function createStreamSeedStore(input: {
         return { record: existing, verified: verified.verified, bytes: verified.bytes, meta: verified.meta };
       }
       try {
-        await putRecord(programPath(id), envelope(record), { ifNoneMatch: true }, Date.now());
+        await putRow(STREAM_PROGRAMS_STORE, programKey(id), { streamId: id }, record, { ifNoneMatch: true });
       } catch (error) {
         if (!isCasConflict(error)) throw error;
         const raced = await readProgramRecord(id);
@@ -383,7 +451,7 @@ export function createStreamSeedStore(input: {
         return { node: { ...candidate, record: existing }, created: false };
       }
       try {
-        await putRecord(nodePath(streamId, id), envelope(record), { ifNoneMatch: true }, Date.now());
+        await putRow(STREAM_NODES_STORE, nodeKey(streamId, id), { streamId, nodeId: id, seedHashHex: record.nodeSeedHashHex }, record, { ifNoneMatch: true });
       } catch (error) {
         if (!isCasConflict(error)) throw error;
         const raced = await readNodeRecord(streamId, id);
@@ -403,29 +471,29 @@ export function createStreamSeedStore(input: {
     readNode: loadNode,
 
     async listPrograms(signal) {
-      return (await listRecords(journal, `${PREFIX}/programs/`, parseProgramRecord, signal)).map(row => row.record);
+      return (await listRows(STREAM_PROGRAMS_STORE, parseProgramRecord, { signal })).map(row => row.record);
     },
 
     async listNodes(streamIdHex, signal) {
-      const prefix = streamIdHex === undefined ? `${PREFIX}/nodes/` : `${PREFIX}/nodes/${assertHash(streamIdHex)}/`;
-      return (await listRecords(journal, prefix, parseNodeRecord, signal)).map(row => row.record);
+      const range = streamIdHex === undefined ? null : streamPrefixRange(assertHash(streamIdHex));
+      return (await listRows(STREAM_NODES_STORE, parseNodeRecord, { range, signal })).map(row => row.record);
     },
 
     async listConflicts(streamIdHex, signal) {
-      const prefix = streamIdHex === undefined ? `${PREFIX}/conflicts/` : `${PREFIX}/conflicts/${assertHash(streamIdHex)}/`;
-      return (await listRecords(journal, prefix, parseConflictRecord, signal)).map(row => row.record);
+      const range = streamIdHex === undefined ? null : streamPrefixRange(assertHash(streamIdHex));
+      return (await listRows(STREAM_CONFLICTS_STORE, parseConflictRecord, { range, signal })).map(row => row.record);
     },
 
     async listFollows(streamIdHex, signal) {
-      const prefix = streamIdHex === undefined ? `${PREFIX}/follows/` : `${PREFIX}/follows/${assertHash(streamIdHex)}/`;
-      return (await listRecords(journal, prefix, parseFollowRecord, signal)).map(row => row.record);
+      const range = streamIdHex === undefined ? null : streamPrefixRange(assertHash(streamIdHex));
+      return (await listRows(STREAM_FOLLOWS_STORE, parseFollowRecord, { range, signal })).map(row => row.record);
     },
 
     async setFollow(streamIdHex, followerPublicKeyHex, nowMs, demand) {
       const streamId = assertHash(streamIdHex);
       const follower = assertPublicKey(followerPublicKeyHex);
-      const path = followPath(streamId, follower);
-      const existing = await readRecord(path, parseFollowRecord);
+      const key = followKey(streamId, follower);
+      const existing = await readRow(STREAM_FOLLOWS_STORE, key, parseFollowRecord);
       const record: StreamSeedFollowRecord = {
         streamIdHex: streamId,
         followerPublicKeyHex: follower,
@@ -438,14 +506,14 @@ export function createStreamSeedStore(input: {
           windowLeaseId: assertLeaseId(demand.windowLeaseId),
         }),
       };
-      if (existing) await putRecord(path, envelope(record), { ifRevision: existing.revision }, nowMs);
+      if (existing) await putRow(STREAM_FOLLOWS_STORE, key, { streamId, follower }, record, { ifRevision: existing.revision });
       else {
-        try { await putRecord(path, envelope(record), { ifNoneMatch: true }, nowMs); }
+        try { await putRow(STREAM_FOLLOWS_STORE, key, { streamId, follower }, record, { ifNoneMatch: true }); }
         catch (error) {
           if (!isCasConflict(error)) throw error;
-          const raced = await readRecord(path, parseFollowRecord);
+          const raced = await readRow(STREAM_FOLLOWS_STORE, key, parseFollowRecord);
           if (!raced) throw error;
-          await putRecord(path, envelope({ ...record, createdAt: raced.record.createdAt }), { ifRevision: raced.revision }, nowMs);
+          await putRow(STREAM_FOLLOWS_STORE, key, { streamId, follower }, { ...record, createdAt: raced.record.createdAt }, { ifRevision: raced.revision });
           return { ...record, createdAt: raced.record.createdAt };
         }
       }
@@ -453,11 +521,11 @@ export function createStreamSeedStore(input: {
     },
 
     async removeFollow(streamIdHex, followerPublicKeyHex) {
-      await journal.delete(followPath(streamIdHex, followerPublicKeyHex));
+      await deleteRow(STREAM_FOLLOWS_STORE, followKey(streamIdHex, followerPublicKeyHex));
     },
 
     async getStreamState(streamIdHex) {
-      return readRecord(statePath(streamIdHex), parseStreamState);
+      return readRow(STREAM_STREAMS_STORE, programKey(streamIdHex), parseStreamState);
     },
 
     async backfillStreamState(streamIdHex, nodes, blockedNodeIds = new Set(), nowMs = Date.now()) {
@@ -472,7 +540,7 @@ export function createStreamSeedStore(input: {
         latest = node;
       }
       for (let attempt = 0; attempt < 8; attempt += 1) {
-        const saved = await readRecord(statePath(streamId), parseStreamState);
+        const saved = await readRow(STREAM_STREAMS_STORE, programKey(streamId), parseStreamState);
         const current = saved?.record;
         if (current?.latestNodeId !== null && current?.latestNodeId !== undefined) {
           const currentId = BigInt(current.latestNodeId);
@@ -481,7 +549,7 @@ export function createStreamSeedStore(input: {
         } else if (latest === undefined) {
           const empty: StreamSeedStreamState = { streamIdHex: streamId, latestNodeId: null, latestNodeSeedHashHex: null, sealed: false, updatedAt: iso(nowMs) };
           try {
-            const revision = await putRecord(statePath(streamId), envelope(empty), { ifNoneMatch: true }, nowMs);
+            const revision = await putRow(STREAM_STREAMS_STORE, programKey(streamId), { streamId }, empty, { ifNoneMatch: true });
             return { record: empty, revision };
           } catch (error) {
             if (!isCasConflict(error)) throw error;
@@ -496,7 +564,7 @@ export function createStreamSeedStore(input: {
           updatedAt: iso(nowMs),
         };
         try {
-          const revision = await putRecord(statePath(streamId), envelope(next), saved === undefined ? { ifNoneMatch: true } : { ifRevision: saved.revision }, nowMs);
+          const revision = await putRow(STREAM_STREAMS_STORE, programKey(streamId), { streamId }, next, saved === undefined ? { ifNoneMatch: true } : { ifRevision: saved.revision });
           return { record: next, revision };
         } catch (error) {
           if (!isCasConflict(error)) throw error;
@@ -507,21 +575,25 @@ export function createStreamSeedStore(input: {
 
     async findSeedReferences(seedHashHex, signal) {
       const seed = assertHash(seedHashHex);
-      const [programs, nodes, conflicts] = await Promise.all([
-        listRecords(journal, `${PREFIX}/programs/`, parseProgramRecord, signal),
-        listRecords(journal, `${PREFIX}/nodes/`, parseNodeRecord, signal),
-        listRecords(journal, `${PREFIX}/conflicts/`, parseConflictRecord, signal),
-      ]);
-      const nodeRefs = nodes.map(row => row.record)
+      signal?.throwIfAborted();
+      const program = await readRow(STREAM_PROGRAMS_STORE, programKey(seed), parseProgramRecord);
+      const nodeRows = await listRows(STREAM_NODES_STORE, parseNodeRecord, {
+        index: "bySeed",
+        range: IDBKeyRange.bound([seed, "", ""], [seed, "\uffff", "\uffff"]),
+        signal,
+      });
+      const nodeRefs = nodeRows.map(row => row.record)
         .filter(record => record.nodeSeedHashHex === seed)
         .map(record => ({ streamIdHex: record.streamIdHex, nodeId: record.nodeId }));
+      // 冲突行以 [streamId, nodeId, seed] 为主键，第三分量无法做前缀范围，按记录全扫（仅元数据行）。
+      const conflicts = await listRows(STREAM_CONFLICTS_STORE, parseConflictRecord, { signal });
       for (const conflict of conflicts.map(row => row.record)) {
         if (conflict.conflictingNodeSeedHashHex === seed && !nodeRefs.some(ref => ref.streamIdHex === conflict.streamIdHex && ref.nodeId === conflict.nodeId)) {
           nodeRefs.push({ streamIdHex: conflict.streamIdHex, nodeId: conflict.nodeId });
         }
       }
       return {
-        programs: programs.map(row => row.record.streamIdHex).filter(id => id === seed),
+        programs: program ? [program.record.streamIdHex] : [],
         nodes: nodeRefs,
       };
     },
@@ -537,17 +609,15 @@ export function createStreamSeedStore(input: {
       const decoded = decodeControl(exact);
       if (!bytesEqual(decoded.bytes, exact)) throw new Error("StreamSeed control bytes are not canonical");
       const idHex = await sha256Hex(exact);
-      const path = outboxBytesPath(idHex);
-      const prior = await journal.get(path);
-      if (prior && !bytesEqual(prior.bytes, exact)) throw new Error("StreamSeed control outbox ID collision");
+      const prior = await getRowBytes(STREAM_OUTBOX_STORE, idHex);
+      if (prior && !bytesEqual(prior, exact)) throw new Error("StreamSeed control outbox ID collision");
       if (!prior) {
-        try { await journal.put(path, exact.slice(), { ifNoneMatch: true }); }
+        try { await putRowBytesIfAbsent(STREAM_OUTBOX_STORE, idHex, { hash: idHex }, exact); }
         catch (error) { if (!isCasConflict(error)) throw error; }
       }
-      const committed = await journal.get(path);
-      if (!committed || !bytesEqual(committed.bytes, exact)) throw new Error("StreamSeed control outbox persistence verification failed");
-      const recordPath = outboxRecordPath(idHex);
-      const existing = await readRecord(recordPath, parseOutboxRecord);
+      const committed = await getRowBytes(STREAM_OUTBOX_STORE, idHex);
+      if (!committed || !bytesEqual(committed, exact)) throw new Error("StreamSeed control outbox persistence verification failed");
+      const existing = await readRow(STREAM_OUTBOX_STORE, idHex, parseOutboxRecord);
       const base: StreamSeedControlOutboxRecord = {
         idHex,
         kind: context.kind,
@@ -565,25 +635,25 @@ export function createStreamSeedStore(input: {
       if (existing) {
         if (!sameOutboxContext(existing.record, base)) throw new Error("StreamSeed control outbox context changed");
       } else {
-        try { await putRecord(recordPath, envelope(base), { ifNoneMatch: true }, nowMs); }
+        try { await putRow(STREAM_OUTBOX_STORE, idHex, { hash: idHex }, base, { ifNoneMatch: true }); }
         catch (error) {
           if (!isCasConflict(error)) throw error;
-          const raced = await readRecord(recordPath, parseOutboxRecord);
+          const raced = await readRow(STREAM_OUTBOX_STORE, idHex, parseOutboxRecord);
           if (!raced || !sameOutboxContext(raced.record, base)) throw error;
         }
       }
-      return { idHex, bytes: committed.bytes.slice(), record: existing?.record ?? base };
+      return { idHex, bytes: committed.slice(), record: existing?.record ?? base };
     },
 
     async markControlOutbound(idHex, state, nowMs, expectedRevision) {
       const id = assertHash(idHex);
       for (let attempt = 0; attempt < 8; attempt += 1) {
-        const saved = await readRecord(outboxRecordPath(id), parseOutboxRecord);
+        const saved = await readRow(STREAM_OUTBOX_STORE, id, parseOutboxRecord);
         if (!saved) throw new Error("StreamSeed control outbox is not prepared");
         if (expectedRevision !== undefined && expectedRevision !== saved.revision) throw new Error("StreamSeed control outbox revision changed");
         const record: StreamSeedControlOutboxRecord = { ...saved.record, state, updatedAt: iso(nowMs) };
         try {
-          await putRecord(outboxRecordPath(id), envelope(record), { ifRevision: saved.revision }, nowMs);
+          await putRow(STREAM_OUTBOX_STORE, id, { hash: id }, record, { ifRevision: saved.revision });
           return record;
         } catch (error) {
           if (!isCasConflict(error)) throw error;
@@ -594,15 +664,15 @@ export function createStreamSeedStore(input: {
 
     async restoreControlOutbound(idHex) {
       const id = assertHash(idHex);
-      const saved = await readRecord(outboxRecordPath(id), parseOutboxRecord);
-      const object = await journal.get(outboxBytesPath(id));
-      if (!saved || !object) return undefined;
-      const message = decodeControl(object.bytes);
+      const saved = await readRow(STREAM_OUTBOX_STORE, id, parseOutboxRecord);
+      const bytes = await getRowBytes(STREAM_OUTBOX_STORE, id);
+      if (!saved || !bytes) return undefined;
+      const message = decodeControl(bytes);
       return { message, record: saved.record };
     },
 
     async listControlOutbox(signal) {
-      return (await listRecords(journal, `${PREFIX}/control/outbox/`, parseOutboxRecord, signal)).map(row => row.record);
+      return (await listRows(STREAM_OUTBOX_STORE, parseOutboxRecord, { signal })).map(row => row.record);
     },
 
     async registerStoredObject(seedHashHex, signal) {
@@ -654,17 +724,16 @@ export function createStreamSeedStore(input: {
         expiresAtMs: assertTimestamp(input.expiresAtMs),
         receivedAt: iso(nowMs),
       };
-      const path = notificationPath(seedHash);
-      const existing = await readRecord(path, parseNotificationRecord);
+      const existing = await readRow(STREAM_NOTIFICATIONS_STORE, seedHash, parseNotificationRecord);
       if (existing) {
         const same = existing.record.streamIdHex === record.streamIdHex && existing.record.nodeId === record.nodeId
           && existing.record.publisherPublicKeyHex === record.publisherPublicKeyHex;
         return { created: false, conflict: !same };
       }
-      try { await putRecord(path, envelope(record), { ifNoneMatch: true }, nowMs); }
+      try { await putRow(STREAM_NOTIFICATIONS_STORE, seedHash, { seedHashHex: seedHash }, record, { ifNoneMatch: true }); }
       catch (error) {
         if (!isCasConflict(error)) throw error;
-        const raced = await readRecord(path, parseNotificationRecord);
+        const raced = await readRow(STREAM_NOTIFICATIONS_STORE, seedHash, parseNotificationRecord);
         if (!raced) throw error;
         const same = raced.record.streamIdHex === record.streamIdHex && raced.record.nodeId === record.nodeId
           && raced.record.publisherPublicKeyHex === record.publisherPublicKeyHex;
@@ -674,7 +743,7 @@ export function createStreamSeedStore(input: {
     },
 
     async listNodeNotifications(streamIdHex, signal) {
-      const rows = await listRecords(journal, `${PREFIX}/notifications/`, parseNotificationRecord, signal);
+      const rows = await listRows(STREAM_NOTIFICATIONS_STORE, parseNotificationRecord, { signal });
       return rows.map(row => row.record).filter(record => streamIdHex === undefined || record.streamIdHex === assertHash(streamIdHex));
     },
 
@@ -689,19 +758,19 @@ export function createStreamSeedStore(input: {
         sessionId: input.sessionId,
         createdAt: iso(nowMs),
       };
-      const existing = await readRecord(requestRecordPath(requestId), parseRequestRecord);
+      const existing = await readRow(STREAM_INBOX_STORE, requestId, parseRequestRecord);
       if (existing) {
         if (existing.record.requestDigestHex !== digest) throw new StreamSeedRequestConflictError();
         return { record: existing.record, created: false };
       }
-      try { await journal.put(requestBytesPath(requestId), input.bytes.slice(), { ifNoneMatch: true }); }
+      try { await putRowBytesIfAbsent(STREAM_INBOX_STORE, requestId, { requestId }, input.bytes); }
       catch (error) { if (!isCasConflict(error)) throw error; }
-      const committed = await journal.get(requestBytesPath(requestId));
-      if (!committed || !bytesEqual(committed.bytes, input.bytes)) throw new Error("StreamSeed control request persistence verification failed");
-      try { await putRecord(requestRecordPath(requestId), envelope(record), { ifNoneMatch: true }, nowMs); }
+      const committed = await getRowBytes(STREAM_INBOX_STORE, requestId);
+      if (!committed || !bytesEqual(committed, input.bytes)) throw new Error("StreamSeed control request persistence verification failed");
+      try { await putRow(STREAM_INBOX_STORE, requestId, { requestId }, record, { ifNoneMatch: true }); }
       catch (error) {
         if (!isCasConflict(error)) throw error;
-        const raced = await readRecord(requestRecordPath(requestId), parseRequestRecord);
+        const raced = await readRow(STREAM_INBOX_STORE, requestId, parseRequestRecord);
         if (!raced) throw error;
         if (raced.record.requestDigestHex !== digest) throw new StreamSeedRequestConflictError();
         return { record: raced.record, created: false };
@@ -897,36 +966,6 @@ function sameOutboxContext(left: StreamSeedControlOutboxRecord, right: StreamSee
     && left.streamIdHex === right.streamIdHex && left.peerPublicKeyHex === right.peerPublicKeyHex
     && left.demandIdHex === right.demandIdHex && left.requestIdHex === right.requestIdHex
     && left.nodeId === right.nodeId && left.nodeSeedHashHex === right.nodeSeedHashHex && left.quoteDigestHex === right.quoteDigestHex;
-}
-
-async function listRecords<T>(store: BorrowedModuleFileStore, prefix: string, parse: (value: unknown) => T, signal?: AbortSignal): Promise<Array<{ record: T; revision: StorageObjectRevision }>> {
-  const records: Array<{ record: T; revision: StorageObjectRevision }> = [];
-  let cursor: string | undefined;
-  do {
-    signal?.throwIfAborted();
-    const page = await store.list({ prefix, limit: 200, ...(cursor === undefined ? {} : { cursor }), ...(signal === undefined ? {} : { signal }) });
-    for (const file of page.files) {
-      if (!file.path.endsWith(".json")) continue;
-      const object = await store.get(file.path, signal === undefined ? {} : { signal });
-      if (!object) continue;
-      records.push({ record: parse(decodeJson(object.bytes, file.path)), revision: object.revision });
-    }
-    cursor = page.nextCursor;
-  } while (cursor !== undefined);
-  return records;
-}
-
-function decodeJson(bytes: Uint8Array, path: string): unknown {
-  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
-  catch { throw new Error(`StreamSeed journal JSON is invalid: ${path}`); }
-}
-
-function encodeJson(value: unknown): Uint8Array {
-  return new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
-}
-
-function envelope(record: object): object {
-  return { format: FORMAT, version: VERSION, ...record };
 }
 
 function objectRow(value: unknown): Record<string, unknown> {

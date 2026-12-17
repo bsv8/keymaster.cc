@@ -48,8 +48,8 @@ const REQUIRED_SECTIONS = [
   "deploymentHandover",
 ];
 const REQUIRED_IO_SCENARIOS = [
-  "owner-storage",
-  "platform-storage",
+  "plugin-database-initialize",
+  "plugin-database-cleanup",
   "msfile-upload",
   "remote-subscription",
   "p2pkh-broadcast",

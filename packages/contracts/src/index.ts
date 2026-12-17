@@ -44,7 +44,6 @@ export * from "./satSubscription.js";
 export * from "./appIdentity.js";
 export * from "./cipherSiteKey.js";
 export * from "./storage/index.js";
-export * from "./storage/systemStorageDeclarations.js";
 export * from "./cbor.js";
 export * from "./vaultSession.js";
 export * from "./sessionCoordinator.js";

@@ -1,6 +1,8 @@
 // 内核快照 + 命令 outbox 的原子持久化；沿用 bitfs-journal 的条件写（CAS）约定。
 
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import { idbRequest } from "@keymaster/runtime/storage";
+import { BITFS_SCHEDULER_OUTBOX_STORE, BITFS_SCHEDULER_TASKS_STORE } from "../database.js";
+import { dbConflict, isDbConflict, resolveConnection, sameJson, type ConnectionProvider } from "../../storage/rowStore.js";
 import type { Command, State } from "keymaster-trade-scheduler";
 
 const FORMAT = "keymaster.scheduler-host";
@@ -74,8 +76,57 @@ function validate(raw: unknown, owner: string, network: string, taskId: string):
   };
 }
 
+interface SchedulerTaskRow {
+  taskId: string;
+  seedHashHex: string;
+  state: string;
+  ownerPublicKeyHex: string;
+  network: string;
+  revision: number;
+  snapshot: SchedulerStoredSnapshot;
+}
+interface SchedulerOutboxRow {
+  taskId: string;
+  commandId: string;
+  ord: number;
+  command: SchedulerOutboxEntry;
+}
+
+/** 按 Seed 与状态索引列出任务快照（不读 outbox 命令原文）。 */
+export async function listSchedulerTaskSnapshots(connectionProvider: ConnectionProvider, input: {
+  seedHashHex?: string;
+  state?: string;
+}): Promise<SchedulerStoredSnapshot[]> {
+  const connection = await resolveConnection(connectionProvider);
+  return connection.run([BITFS_SCHEDULER_TASKS_STORE], "readonly", async (tx) => {
+    const store = tx.objectStore(BITFS_SCHEDULER_TASKS_STORE);
+    let rows: SchedulerTaskRow[];
+    if (input.seedHashHex !== undefined && input.state !== undefined) {
+      rows = await idbRequest(store.index("bySeedState").getAll(IDBKeyRange.bound([input.seedHashHex, input.state, ""], [input.seedHashHex, input.state, "\uffff"])) as IDBRequest<SchedulerTaskRow[]>);
+    } else if (input.seedHashHex !== undefined) {
+      rows = await idbRequest(store.index("bySeedState").getAll(IDBKeyRange.bound([input.seedHashHex, "", ""], [input.seedHashHex, "\uffff", "\uffff"])) as IDBRequest<SchedulerTaskRow[]>);
+    } else if (input.state !== undefined) {
+      rows = await idbRequest(store.index("bySeedState").getAll(IDBKeyRange.bound(["", input.state, ""], ["\uffff", input.state, "\uffff"])) as IDBRequest<SchedulerTaskRow[]>);
+    } else {
+      rows = await idbRequest(store.getAll() as IDBRequest<SchedulerTaskRow[]>);
+    }
+    return rows.map((row) => row.snapshot);
+  });
+}
+
+/** 删除一个调度任务的快照与 outbox 行。 */
+export async function deleteSchedulerTask(connectionProvider: ConnectionProvider, taskId: string): Promise<void> {
+  const connection = await resolveConnection(connectionProvider);
+  await connection.run([BITFS_SCHEDULER_TASKS_STORE, BITFS_SCHEDULER_OUTBOX_STORE], "readwrite", async (tx) => {
+    await idbRequest(tx.objectStore(BITFS_SCHEDULER_TASKS_STORE).delete(taskId) as IDBRequest<undefined>);
+    const outbox = tx.objectStore(BITFS_SCHEDULER_OUTBOX_STORE);
+    const keys = await idbRequest(outbox.getAllKeys(IDBKeyRange.bound([taskId, ""], [taskId, "\uffff"])) as IDBRequest<IDBValidKey[]>);
+    for (const key of keys) await idbRequest(outbox.delete(key) as IDBRequest<undefined>);
+  });
+}
+
 export function createSchedulerSnapshotStore(input: {
-  store: BorrowedModuleFileStore;
+  database: ConnectionProvider;
   ownerPublicKeyHex: string;
   network: string;
   taskId: string;
@@ -83,17 +134,20 @@ export function createSchedulerSnapshotStore(input: {
   const owner = input.ownerPublicKeyHex.toLowerCase();
   const network = input.network;
   const taskId = input.taskId;
-  const path = `scheduler/tasks/${taskId}.json`;
   const lockKey = `${owner}:${network}:${taskId}`;
 
+  const loadAt = async (tx: IDBTransaction): Promise<SchedulerLoadedSnapshot | undefined> => {
+    const row = await idbRequest(tx.objectStore(BITFS_SCHEDULER_TASKS_STORE).get(taskId) as IDBRequest<SchedulerTaskRow | undefined>);
+    if (!row) return undefined;
+    const outboxRows = await idbRequest(tx.objectStore(BITFS_SCHEDULER_OUTBOX_STORE).getAll(IDBKeyRange.bound([taskId, ""], [taskId, "\uffff"])) as IDBRequest<SchedulerOutboxRow[]>);
+    const snapshot = validate(row.snapshot, owner, network, taskId);
+    snapshot.outbox = outboxRows.sort((a, b) => a.ord - b.ord).map((entry) => entry.command);
+    return { snapshot, storageRevision: String(row.revision) };
+  };
+
   const read = async (): Promise<SchedulerLoadedSnapshot | undefined> => {
-    const object = await input.store.get(path);
-    if (!object) return undefined;
-    let raw: unknown;
-    try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(object.bytes)); }
-    catch { throw new Error("调度器快照损坏"); }
-    if (typeof object.revision !== "string" || object.revision.length === 0) throw new Error("调度器快照缺少存储修订号");
-    return { snapshot: validate(raw, owner, network, taskId), storageRevision: object.revision };
+    const connection = await resolveConnection(input.database);
+    return connection.run([BITFS_SCHEDULER_TASKS_STORE, BITFS_SCHEDULER_OUTBOX_STORE], "readonly", (tx) => loadAt(tx));
   };
 
   return {
@@ -106,18 +160,42 @@ export function createSchedulerSnapshotStore(input: {
       await previous;
       try {
         for (let attempt = 0; attempt < 8; attempt += 1) {
-          const stored = await read();
-          const next: SchedulerStoredSnapshot = {
-            format: FORMAT, version: VERSION, ownerPublicKeyHex: owner, network, taskId,
-            seedHashHex: state.seedHash, state, outbox: outbox.map((entry) => ({ ...entry })),
-            revision: (stored?.snapshot.revision ?? 0) + 1,
-          };
-          const encoded = new TextEncoder().encode(`${JSON.stringify(next)}\n`);
           try {
-            await input.store.put(path, encoded, stored ? { ifRevision: stored.storageRevision } : { ifNoneMatch: true });
-          } catch { continue; }
-          const after = await read();
-          if (after?.snapshot.revision === next.revision) return after;
+            const connection = await resolveConnection(input.database);
+            return await connection.run([BITFS_SCHEDULER_TASKS_STORE, BITFS_SCHEDULER_OUTBOX_STORE], "readwrite", async (tx) => {
+              const stored = await loadAt(tx);
+              const next: SchedulerStoredSnapshot = {
+                format: FORMAT, version: VERSION, ownerPublicKeyHex: owner, network, taskId,
+                seedHashHex: state.seedHash, state, outbox: outbox.map((entry) => ({ ...entry })),
+                revision: (stored?.snapshot.revision ?? 0) + 1,
+              };
+              const taskRow: SchedulerTaskRow = {
+                taskId, seedHashHex: state.seedHash, state: stateViewState(state),
+                ownerPublicKeyHex: owner, network, revision: next.revision,
+                snapshot: { ...next, outbox: [] },
+              };
+              const tasks = tx.objectStore(BITFS_SCHEDULER_TASKS_STORE);
+              const existing = await idbRequest(tasks.get(taskId) as IDBRequest<SchedulerTaskRow | undefined>);
+              if ((existing?.revision ?? 0) !== (stored?.snapshot.revision ?? 0)) throw dbConflict("调度器快照并发修改冲突");
+              await idbRequest(tasks.put(taskRow) as IDBRequest<IDBValidKey>);
+              const outboxStore = tx.objectStore(BITFS_SCHEDULER_OUTBOX_STORE);
+              const before = new Map((stored?.snapshot.outbox ?? []).map((entry) => [entry.commandId, entry]));
+              const afterIds = new Set<string>();
+              for (let ord = 0; ord < next.outbox.length; ord += 1) {
+                const entry = next.outbox[ord]!;
+                afterIds.add(entry.commandId);
+                if (!sameJson(before.get(entry.commandId), entry)) {
+                  await idbRequest(outboxStore.put({ taskId, commandId: entry.commandId, ord, command: entry } satisfies SchedulerOutboxRow) as IDBRequest<IDBValidKey>);
+                }
+              }
+              for (const commandId of before.keys()) {
+                if (!afterIds.has(commandId)) await idbRequest(outboxStore.delete([taskId, commandId]) as IDBRequest<undefined>);
+              }
+              return { snapshot: next, storageRevision: String(next.revision) };
+            });
+          } catch (error) {
+            if (!isDbConflict(error)) throw error;
+          }
         }
         throw new Error("调度器快照并发修改冲突；已停止推进以避免资金决策分叉");
       } finally {
@@ -126,4 +204,8 @@ export function createSchedulerSnapshotStore(input: {
       }
     },
   };
+}
+
+function stateViewState(state: State): string {
+  return String(state.intent ?? "");
 }

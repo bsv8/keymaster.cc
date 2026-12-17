@@ -1,6 +1,58 @@
 // BitFS 同 Seed 下载计划：跨卖家共用唯一 Block 归属与每池付款预算。
 
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import { idbRequest } from "@keymaster/runtime/storage";
+import { BITFS_DOWNLOAD_PLANS_STORE, BITFS_PLAN_BLOCKS_STORE, BITFS_PLAN_POOLS_STORE } from "./database.js";
+import { dbConflict, isDbConflict, resolveConnection, sameJson, type ConnectionProvider } from "../storage/rowStore.js";
+
+export interface BitfsBuyerDownloadPlanMeta {
+  ownerPublicKeyHex: string;
+  seedHashHex: string;
+  fileSizeBytes: string;
+  recommendedFilename: string;
+  seedOwnerSessionId?: string;
+  seedCompleted: boolean;
+  blockHashesHex?: string[];
+  blockedHashes?: string[];
+  fileComplete: boolean;
+  stopRequested: boolean;
+  priority: "price" | "recent-speed";
+}
+
+interface DownloadPlanRow {
+  taskKey: string;
+  revision: number;
+  meta: BitfsBuyerDownloadPlanMeta;
+}
+interface PlanPoolRow { taskKey: string; sessionId: string; ord: number; pool: BitfsBuyerDownloadPool }
+interface PlanBlockRow { taskKey: string; blockHashHex: string; ord: number; block: StoredPlan["blocks"][string] }
+
+function planTaskKey(seed: string, taskId: string | undefined): string {
+  return taskId === undefined ? seed : `${seed}/${taskId}`;
+}
+
+/** 删除一份下载计划的全部行（元数据、池与块归属）。 */
+export async function deleteBitfsBuyerDownloadPlan(connectionProvider: ConnectionProvider, seedHashHex: string, taskId?: string): Promise<void> {
+  const taskKey = planTaskKey(assertHash(seedHashHex), taskId === undefined ? undefined : assertSession(taskId));
+  const connection = await resolveConnection(connectionProvider);
+  await connection.run([BITFS_DOWNLOAD_PLANS_STORE, BITFS_PLAN_POOLS_STORE, BITFS_PLAN_BLOCKS_STORE], "readwrite", async (tx) => {
+    await idbRequest(tx.objectStore(BITFS_DOWNLOAD_PLANS_STORE).delete(taskKey) as IDBRequest<undefined>);
+    const range = IDBKeyRange.bound([taskKey, ""], [taskKey, "\uffff"]);
+    for (const storeName of [BITFS_PLAN_POOLS_STORE, BITFS_PLAN_BLOCKS_STORE] as const) {
+      const store = tx.objectStore(storeName);
+      const keys = await idbRequest(store.getAllKeys(range) as IDBRequest<IDBValidKey[]>);
+      for (const key of keys) await idbRequest(store.delete(key) as IDBRequest<undefined>);
+    }
+  });
+}
+
+/** 点读计划元数据（不装配池/块）。 */
+export async function readBitfsBuyerDownloadPlanMeta(connectionProvider: ConnectionProvider, seedHashHex: string, taskId?: string): Promise<BitfsBuyerDownloadPlanMeta | undefined> {
+  const taskKey = planTaskKey(assertHash(seedHashHex), taskId === undefined ? undefined : assertSession(taskId));
+  const connection = await resolveConnection(connectionProvider);
+  const row = await connection.run([BITFS_DOWNLOAD_PLANS_STORE], "readonly", (tx) =>
+    idbRequest(tx.objectStore(BITFS_DOWNLOAD_PLANS_STORE).get(taskKey) as IDBRequest<DownloadPlanRow | undefined>));
+  return row?.meta;
+}
 
 const FORMAT = "keymaster.bitfs-buyer-download-plan";
 const VERSION = 2;
@@ -155,23 +207,42 @@ export function createBitfsBuyerDownloadPlan(input: {
   recommendedFilename: string;
   /** 文件采购任务编号；新任务独立保存计划，旧资金恢复不触碰新计划。 */
   taskId?: string;
-  /** 买方 BitFS journal 专用文件存储。 */
-  store: BorrowedModuleFileStore;
+  /** bitfs 插件数据库连接。 */
+  store: ConnectionProvider;
 }): BitfsBuyerDownloadPlan {
   const owner = assertKey(input.ownerPublicKeyHex);
   const seed = assertHash(input.seedHashHex);
   // 展示用的声明大小（未知为 "0"），不参与身份与决策；允许零。
   const size = assertAmount(input.fileSizeBytes, false);
-  const path = input.taskId ? `download-plans/${seed}/${assertSession(input.taskId)}.json` : `download-plans/${seed}.json`;
+  const taskKey = planTaskKey(seed, input.taskId === undefined ? undefined : assertSession(input.taskId));
   const lockKey = `${owner}:${seed}:${input.taskId ?? "legacy"}`;
 
-  const read = async (): Promise<{ plan: StoredPlan; revision?: string } | undefined> => {
-    const object = await input.store.get(path);
-    if (!object) return undefined;
-    let raw: unknown;
-    try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(object.bytes)); }
-    catch { throw new Error("BitFS 同 Seed 下载计划损坏"); }
-    return { plan: validate(raw, owner, seed, size, input.recommendedFilename), ...(object.revision ? { revision: object.revision } : {}) };
+  const loadAggregateAt = async (tx: IDBTransaction): Promise<{ plan: StoredPlan; poolOrds: Map<string, number>; blockOrds: Map<string, number> } | undefined> => {
+    const metaRow = await idbRequest(tx.objectStore(BITFS_DOWNLOAD_PLANS_STORE).get(taskKey) as IDBRequest<DownloadPlanRow | undefined>);
+    if (!metaRow) return undefined;
+    const range = IDBKeyRange.bound([taskKey, ""], [taskKey, "\uffff"]);
+    const [poolRows, blockRows] = await Promise.all([
+      idbRequest(tx.objectStore(BITFS_PLAN_POOLS_STORE).getAll(range) as IDBRequest<PlanPoolRow[]>),
+      idbRequest(tx.objectStore(BITFS_PLAN_BLOCKS_STORE).getAll(range) as IDBRequest<PlanBlockRow[]>),
+    ]);
+    poolRows.sort((a, b) => a.ord - b.ord);
+    blockRows.sort((a, b) => a.ord - b.ord);
+    const pools: StoredPlan["pools"] = {};
+    for (const row of poolRows) pools[row.sessionId] = row.pool;
+    const blocks: StoredPlan["blocks"] = {};
+    for (const row of blockRows) blocks[row.blockHashHex] = row.block;
+    const meta = metaRow.meta;
+    return {
+      plan: validate({
+        format: FORMAT, version: VERSION, ownerPublicKeyHex: meta.ownerPublicKeyHex, seedHashHex: seed,
+        seedOwnerSessionId: meta.seedOwnerSessionId, seedCompleted: meta.seedCompleted,
+        blockHashesHex: meta.blockHashesHex, blockedHashes: meta.blockedHashes,
+        blocks, fileComplete: meta.fileComplete, stopRequested: meta.stopRequested,
+        revision: metaRow.revision, priority: meta.priority, pools,
+      }, owner, seed, size, input.recommendedFilename),
+      poolOrds: new Map(poolRows.map((row) => [row.sessionId, row.ord])),
+      blockOrds: new Map(blockRows.map((row) => [row.blockHashHex, row.ord])),
+    };
   };
   const fresh = (): StoredPlan => ({
     format: FORMAT, version: VERSION, ownerPublicKeyHex: owner, seedHashHex: seed,
@@ -187,19 +258,19 @@ export function createBitfsBuyerDownloadPlan(input: {
     await previous;
     try {
       for (let attempt = 0; attempt < 8; attempt += 1) {
-        const stored = await read();
-        const base = stored?.plan ?? fresh();
-        const changed = fn(structuredClone(base));
-        changed.plan.revision = base.revision + 1;
-        const encoded = new TextEncoder().encode(`${JSON.stringify(changed.plan)}\n`);
         try {
-          await input.store.put(path, encoded, stored
-            ? stored.revision ? { ifRevision: stored.revision } : {}
-            : { ifNoneMatch: true });
-        } catch { continue; }
-        const after = await read();
-        const afterObject = await input.store.get(path);
-        if (after?.plan.revision === changed.plan.revision && afterObject && sameBytes(afterObject.bytes, encoded)) return changed.result;
+          const connection = await resolveConnection(input.store);
+          return await connection.run([BITFS_DOWNLOAD_PLANS_STORE, BITFS_PLAN_POOLS_STORE, BITFS_PLAN_BLOCKS_STORE], "readwrite", async (tx) => {
+            const stored = await loadAggregateAt(tx);
+            const base = stored?.plan ?? fresh();
+            const changed = fn(structuredClone(base));
+            changed.plan.revision = base.revision + 1;
+            await persistAggregateAt(tx, base, changed.plan, stored !== undefined, stored?.poolOrds ?? new Map(), stored?.blockOrds ?? new Map());
+            return changed.result;
+          });
+        } catch (error) {
+          if (!isDbConflict(error)) throw error;
+        }
       }
       throw new Error("BitFS 下载计划并发修改冲突；已停止内容分配以避免重复付款");
     } finally {
@@ -207,7 +278,50 @@ export function createBitfsBuyerDownloadPlan(input: {
       if (locks.get(lockKey) === current) locks.delete(lockKey);
     }
   };
-  const load = async (): Promise<StoredPlan> => (await read())?.plan ?? fresh();
+  const persistAggregateAt = async (tx: IDBTransaction, base: StoredPlan, next: StoredPlan, existed: boolean, priorPoolOrds: Map<string, number>, priorBlockOrds: Map<string, number>): Promise<void> => {
+    const plans = tx.objectStore(BITFS_DOWNLOAD_PLANS_STORE);
+    // 读改写在同一写事务内串行化；行存在性/版本与装配时一致即 CAS 成立。
+    const storedRow = await idbRequest(plans.get(taskKey) as IDBRequest<DownloadPlanRow | undefined>);
+    if ((storedRow !== undefined) !== existed || (storedRow !== undefined && storedRow.revision !== base.revision)) {
+      throw dbConflict("BitFS 下载计划已被另一个操作更新");
+    }
+    const meta: BitfsBuyerDownloadPlanMeta = {
+      ownerPublicKeyHex: next.ownerPublicKeyHex, seedHashHex: next.seedHashHex,
+      fileSizeBytes: next.fileSizeBytes, recommendedFilename: next.recommendedFilename,
+      ...(next.seedOwnerSessionId === undefined ? {} : { seedOwnerSessionId: next.seedOwnerSessionId }),
+      seedCompleted: next.seedCompleted,
+      ...(next.blockHashesHex === undefined ? {} : { blockHashesHex: next.blockHashesHex }),
+      ...(next.blockedHashes === undefined ? {} : { blockedHashes: next.blockedHashes }),
+      fileComplete: next.fileComplete, stopRequested: next.stopRequested, priority: next.priority,
+    };
+    await idbRequest(plans.put({ taskKey, revision: next.revision, meta } satisfies DownloadPlanRow) as IDBRequest<IDBValidKey>);
+    const poolsStore = tx.objectStore(BITFS_PLAN_POOLS_STORE);
+    let maxPoolOrd = priorPoolOrds.size ? Math.max(...priorPoolOrds.values()) : -1;
+    for (const [sessionId, pool] of Object.entries(next.pools)) {
+      if (!sameJson(base.pools[sessionId], pool)) {
+        const ord = priorPoolOrds.get(sessionId) ?? ++maxPoolOrd;
+        await idbRequest(poolsStore.put({ taskKey, sessionId, ord, pool } satisfies PlanPoolRow) as IDBRequest<IDBValidKey>);
+      }
+    }
+    for (const sessionId of Object.keys(base.pools)) {
+      if (!(sessionId in next.pools)) await idbRequest(poolsStore.delete([taskKey, sessionId]) as IDBRequest<undefined>);
+    }
+    const blocksStore = tx.objectStore(BITFS_PLAN_BLOCKS_STORE);
+    let maxBlockOrd = priorBlockOrds.size ? Math.max(...priorBlockOrds.values()) : -1;
+    for (const [blockHashHex, block] of Object.entries(next.blocks)) {
+      if (!sameJson(base.blocks[blockHashHex], block)) {
+        const ord = priorBlockOrds.get(blockHashHex) ?? ++maxBlockOrd;
+        await idbRequest(blocksStore.put({ taskKey, blockHashHex, ord, block } satisfies PlanBlockRow) as IDBRequest<IDBValidKey>);
+      }
+    }
+    for (const blockHashHex of Object.keys(base.blocks)) {
+      if (!(blockHashHex in next.blocks)) await idbRequest(blocksStore.delete([taskKey, blockHashHex]) as IDBRequest<undefined>);
+    }
+  };
+  const load = async (): Promise<StoredPlan> => {
+    const connection = await resolveConnection(input.store);
+    return connection.run([BITFS_DOWNLOAD_PLANS_STORE, BITFS_PLAN_POOLS_STORE, BITFS_PLAN_BLOCKS_STORE], "readonly", async (tx) => (await loadAggregateAt(tx))?.plan ?? fresh());
+  };
 
   return {
     async reserveUnsettledContent(hashes) { await mutate(plan => { plan.blockedHashes = [...new Set(hashes.map(assertHash))]; return { plan, result: undefined }; }); },
@@ -657,5 +771,4 @@ function objectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function same(left: readonly string[], right: readonly string[]): boolean { return left.length === right.length && left.every((value, index) => value === right[index]); }
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean { return left.length === right.length && left.every((value, index) => value === right[index]); }
 function invalid(message: string): never { throw new Error(message); }

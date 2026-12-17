@@ -1,11 +1,7 @@
 import { defineCapability, type PluginConsumer, type LifecycleScope } from "webloom-framework";
-import type { BorrowedModuleFileStore } from "./storage/files.js";
-import type { StorageCoordinatorControl, VaultCoordinatorControl, BackgroundCoordinatorControl, P2pkhCoordinatorControl, WocCoordinatorControl, MsFileCoordinatorControl, SatCoordinatorControl } from "./sessionCoordinator.js";
+import type { VaultCoordinatorControl, BackgroundCoordinatorControl, P2pkhCoordinatorControl, WocCoordinatorControl, MsFileCoordinatorControl, SatCoordinatorControl } from "./sessionCoordinator.js";
 /** Transport binding is assembly plumbing, not authority to impersonate another plugin. */
 export interface CoordinatorClientBinding<T> { bind(consumer: PluginConsumer, scope: LifecycleScope): T }
-export interface PluginFileClients { bind(consumer: PluginConsumer, scope: LifecycleScope, purposeId: string): BorrowedModuleFileStore }
-export const STORAGE_FILE_CLIENTS_CAPABILITY = defineCapability<PluginFileClients>({ kind: "local", id: "storage.file-clients", version: "1" });
-export const STORAGE_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<StorageCoordinatorControl>>({ kind: "local", id: "storage.coordinator-client-binding", version: "1" });
 export const VAULT_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<VaultCoordinatorControl>>({ kind: "local", id: "vault.coordinator-client-binding", version: "1" });
 export const BACKGROUND_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<BackgroundCoordinatorControl>>({ kind: "local", id: "background.coordinator-client-binding", version: "1" });
 export const P2PKH_COORDINATOR_CLIENT_BINDING_CAPABILITY = defineCapability<CoordinatorClientBinding<P2pkhCoordinatorControl>>({ kind: "local", id: "p2pkh.coordinator-client-binding", version: "1" });

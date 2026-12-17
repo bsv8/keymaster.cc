@@ -1,205 +1,60 @@
 // 一次性退役清理：彻底硬删旧论坛资金与协议责任（决定 B）。
 //
 // 只删除可明确归属旧论坛的记录，不触碰 BitFS、普通转账与公共协议账本。
-// 幂等：缺失视为已清理，不计入删除；读取失败、删除失败明确抛错，不计成功。
-// 顺序：收集完整关联 → 硬删对应内存 → 删协议文件 → 删 funding 文件。
+// 幂等：缺失视为已清理；无法确定完整关联的行在删除前抛错，不计成功。
+// 数据库版扫描 protocol_submissions / local_claims / raw_txs：论坛归属以
+// 记录内 protectedClaimIds 的 `:forum` 后缀为准（与旧文件版同一标记），
+// 命中的 submission、其 local_claims、责任输入与无其他引用的原文一并硬删。
 
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
-import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex } from "@noble/hashes/utils";
-import { openP2pkhStateRepository, createP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
+import type { PluginDatabaseConnection } from "@keymaster/contracts";
+import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
+import type { P2pkhProtocolSubmission } from "./p2pkhContracts.js";
 
 export interface RetiredForumPurgeResult {
+  /** 数据库版无 funding 文件表（资金账本归 MSFile 库），恒为空。 */
   deletedFundingFiles: string[];
+  /** 被删除的 protocol_submissions 行 id（旧字段名沿用以兼容调用方）。 */
   deletedProtocolFiles: string[];
   deletedSubmissionIds: string[];
   deletedClaimIds: string[];
   keptProtocolFiles: number;
-  /** 成功时恒为空；无法确定关联的损坏文件会在删除前抛错。 */
+  /** 成功时恒为空；无法确定关联的损坏行会在删除前抛错。 */
   unreadableProtocolFiles: string[];
 }
 
-function isForumFundingId(fundingId: string): boolean {
-  return fundingId.startsWith("forum:");
+function isForumSubmission(row: P2pkhProtocolSubmission): boolean {
+  return (Array.isArray(row.protectedClaimIds) && row.protectedClaimIds.some((id) => typeof id === "string" && id.endsWith(":forum")))
+    || (Array.isArray(row.localInputClaimIds) && row.localInputClaimIds.some((id) => typeof id === "string" && id.endsWith(":forum")));
 }
 
-function tryParseJson(bytes: Uint8Array): unknown | undefined {
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-  } catch {
-    return undefined;
+function assertValidSubmission(row: P2pkhProtocolSubmission): void {
+  const valid = row && typeof row.id === "string" && row.id.length > 0
+    && typeof row.canonicalTxid === "string" && /^[a-fA-F0-9]{64}$/u.test(row.canonicalTxid)
+    && Array.isArray(row.inputs)
+    && row.inputs.every((input) => input && typeof input.txid === "string" && /^[a-fA-F0-9]{64}$/u.test(input.txid)
+      && Number.isSafeInteger(input.vout) && input.vout >= 0)
+    && Array.isArray(row.protectedClaimIds) && row.protectedClaimIds.every((id) => typeof id === "string")
+    && Array.isArray(row.localInputClaimIds) && row.localInputClaimIds.every((id) => typeof id === "string");
+  if (!valid) {
+    throw new Error(`Forum retirement cannot determine complete association: ${String((row as { id?: unknown } | undefined)?.id ?? "unknown")}`);
   }
-}
-
-function outpointKey(txid: string, vout: number): string {
-  return `${txid.toLowerCase()}:${vout}`;
-}
-
-async function fileExists(files: BorrowedModuleFileStore, path: string): Promise<boolean> {
-  const object = await files.get(path);
-  return object !== undefined;
 }
 
 export async function purgeRetiredForumProtocolData(
-  files: BorrowedModuleFileStore,
+  connection: PluginDatabaseConnection,
 ): Promise<RetiredForumPurgeResult> {
-  const deletedFundingFiles: string[] = [];
-  const deletedProtocolFiles: string[] = [];
-  const deletedSubmissionIds: string[] = [];
-  const deletedClaimIds: string[] = [];
-  const unreadableProtocolFiles: string[] = [];
-
-  // ---- 阶段 1：收集论坛专款归属（不删除，先确定完整关联集合）。 ----
-  // 缺失（get 返回 undefined）视为已清理；读取抛错则直接失败，不当作缺失。
-  const forumFundingOutpoints = new Set<string>();
-  const forumFundingSubmissionIds = new Set<string>();
-  const forumFundingPaths: string[] = [];
-  type Scope = { submissionId: string; ownerPublicKeyHex: string; network: "main" | "test" };
-  const fundingScopes = new Map<string, Scope>();
-  const journalPath = (id: string) => `protocol/${bytesToHex(sha256(new TextEncoder().encode(id)))}.json`;
-  function invalid(path: string): never { throw new Error(`Forum retirement cannot determine complete association: ${path}`); }
-  {
-    let cursor: string | undefined;
-    do {
-      const page = await files.list({ prefix: "funding/", ...(cursor ? { cursor } : {}) });
-      for (const file of page.files) {
-        const match = /^funding\/(.+)\.json$/u.exec(file.path);
-        const fundingIdFromName = match?.[1];
-        const object = await files.get(file.path);
-        if (!object) continue;
-        const parsed = tryParseJson(object.bytes) as { record?: { fundingId?: unknown; txid?: unknown; vout?: unknown; ownerPluginId?: unknown; submissionId?: unknown; ownerPublicKeyHex?: unknown; network?: unknown } } | undefined;
-        const record = parsed?.record;
-        if (!record || typeof record !== "object" || Array.isArray(record)) invalid(file.path);
-        const fundingId = typeof record.fundingId === "string" ? record.fundingId : fundingIdFromName;
-        if (!fundingId && typeof record.ownerPluginId !== "string") invalid(file.path);
-        const isForum = (typeof fundingIdFromName === "string" && isForumFundingId(fundingIdFromName)) || (typeof fundingId === "string" && isForumFundingId(fundingId)) || record.ownerPluginId === "forum";
-        if (!isForum) continue;
-        if (typeof record.txid !== "string" || !/^[a-fA-F0-9]{64}$/u.test(record.txid)
-          || !Number.isSafeInteger(record.vout) || (record.vout as number) < 0
-          || typeof record.submissionId !== "string" || !record.submissionId
-          || typeof record.ownerPublicKeyHex !== "string" || !/^(02|03)[a-fA-F0-9]{64}$/u.test(record.ownerPublicKeyHex)
-          || (record.network !== "main" && record.network !== "test")) invalid(file.path);
-        const scope: Scope = { submissionId: record.submissionId as string, ownerPublicKeyHex: (record.ownerPublicKeyHex as string).toLowerCase(), network: record.network as "main" | "test" };
-        const key = journalPath(scope.submissionId);
-        const prior = fundingScopes.get(key);
-        if (prior && (prior.ownerPublicKeyHex !== scope.ownerPublicKeyHex || prior.network !== scope.network)) invalid(file.path);
-        fundingScopes.set(key, scope);
-        forumFundingPaths.push(file.path);
-        if (typeof record.txid === "string" && typeof record.vout === "number") {
-          forumFundingOutpoints.add(outpointKey(record.txid, record.vout));
-        }
-        if (typeof record.submissionId === "string" && record.submissionId.length > 0) {
-          forumFundingSubmissionIds.add(record.submissionId);
-        }
-      }
-      cursor = page.nextCursor;
-    } while (cursor);
-  }
-
-  // ---- 阶段 2：收集论坛协议提交（拆款 + 消费专款），同样先不删除。 ----
-  interface ForumSubmissionHit { path: string; submissionId: string; ownerPublicKeyHex: string; network: "main" | "test"; }
-  const forumHits: ForumSubmissionHit[] = [];
-  const protocolPaths: string[] = [];
-  {
-    let cursor: string | undefined;
-    do {
-      const page = await files.list({ prefix: "protocol/", ...(cursor ? { cursor } : {}) });
-      for (const file of page.files) protocolPaths.push(file.path);
-      cursor = page.nextCursor;
-    } while (cursor);
-  }
-  for (const path of protocolPaths) {
-    const object = await files.get(path);
-    if (!object) continue;
-    const parsed = tryParseJson(object.bytes) as
-      | { submission?: { id?: unknown; submissionId?: unknown; publicKeyHex?: unknown; network?: unknown; inputs?: unknown; protectedClaimIds?: unknown } }
-      | undefined;
-    const fallback = fundingScopes.get(path);
-    const submission = parsed?.submission;
-    if (!submission || typeof submission !== "object" || Array.isArray(submission)) {
-      if (fallback) { forumHits.push({ path, ...fallback }); continue; }
-      invalid(path);
-    }
-    if (fallback && ((submission.publicKeyHex !== undefined && submission.publicKeyHex !== fallback.ownerPublicKeyHex)
-      || (submission.network !== undefined && submission.network !== fallback.network))) invalid(path);
-    const submissionId = typeof submission.submissionId === "string" && submission.submissionId.length > 0
-      ? submission.submissionId
-      : typeof (submission as { id?: unknown }).id === "string" ? (submission as { id: string }).id : undefined;
-    if (!submissionId) {
-      if (fallback) { forumHits.push({ path, ...fallback }); continue; }
-      invalid(path);
-    }
-    if (journalPath(submissionId) !== path) invalid(path);
-    if (!Array.isArray(submission.inputs) || !Array.isArray(submission.protectedClaimIds)) {
-      if (fallback) { forumHits.push({ path, ...fallback }); continue; }
-      invalid(path);
-    }
-    if (!submission.protectedClaimIds.every(id => typeof id === "string")
-      || !submission.inputs.every((row: unknown) => {
-        const input = row as { txid?: unknown; vout?: unknown } | null;
-        return input && typeof input.txid === "string" && /^[a-fA-F0-9]{64}$/u.test(input.txid)
-          && Number.isSafeInteger(input.vout) && (input.vout as number) >= 0;
-      })) invalid(path);
-    const protectedClaimIds = submission.protectedClaimIds;
-    const hasForumClaim = protectedClaimIds.some((id) => typeof id === "string" && id.endsWith(":forum"));
-    const isFundingSplit = forumFundingSubmissionIds.has(submissionId);
-    let hasForumInput = false;
-    if (Array.isArray(submission.inputs)) {
-      for (const input of submission.inputs as Array<{ txid?: unknown; vout?: unknown }>) {
-        if (typeof input?.txid === "string" && typeof input?.vout === "number" && forumFundingOutpoints.has(outpointKey(input.txid, input.vout))) {
-          hasForumInput = true;
-          break;
-        }
-      }
-    }
-    if (!(hasForumClaim || isFundingSplit || hasForumInput)) continue;
-    const ownerPublicKeyHex = typeof submission.publicKeyHex === "string" ? submission.publicKeyHex.toLowerCase() : fallback?.ownerPublicKeyHex;
-    const network = submission.network === undefined ? fallback?.network : submission.network === "main" || submission.network === "test" ? submission.network : undefined;
-    if (!ownerPublicKeyHex || !/^(02|03)[a-f0-9]{64}$/u.test(ownerPublicKeyHex) || !network) invalid(path);
-    if (fallback && (fallback.submissionId !== submissionId || fallback.ownerPublicKeyHex !== ownerPublicKeyHex || fallback.network !== network)) invalid(path);
-    forumHits.push({ path, submissionId, ownerPublicKeyHex, network });
-  }
-  const forumSubmissionIds = new Set([...fundingScopes.values(), ...forumHits].map(hit => hit.submissionId));
-
-  // ---- 阶段 4：在最后一份 journal 归属证据消失前硬删对应内存责任。 ----
-  // 文件删除部分成功后，重试未必能重新发现发布 submission，不能把内存清理
-  // 留到 funding 删除后。这里只删已确认集合，不调用普通释放或清空公共仓储。
-  if (forumSubmissionIds.size > 0) {
-    const bundle = await openP2pkhStateRepository(files);
-    const repository = createP2pkhStateRepository(bundle);
-    for (const submissionId of forumSubmissionIds) {
-      await repository.removeProtocolSubmission(submissionId);
-      for (const claim of bundle.memory.localClaims.values()) {
-        if (claim.submissionId === submissionId) {
-          bundle.memory.localClaims.delete(claim.id);
-          deletedClaimIds.push(claim.id);
-        }
-      }
-    }
-  }
-
-  // ---- 阶段 5：删协议后删资金；失败仍抛错，残留文件可幂等重试。 ----
-  for (const hit of forumHits) {
-    await files.delete(hit.path);
-    if (await fileExists(files, hit.path)) throw new Error(`Forum protocol file was not deleted: ${hit.path}`);
-    deletedProtocolFiles.push(hit.path);
-    deletedSubmissionIds.push(hit.submissionId);
-  }
-  for (const path of forumFundingPaths) {
-    await files.delete(path);
-    if (await fileExists(files, path)) throw new Error(`Forum funding file was not deleted: ${path}`);
-    deletedFundingFiles.push(path);
-  }
-
-  let keptProtocolFiles = 0;
-  {
-    let cursor: string | undefined;
-    do {
-      const page = await files.list({ prefix: "protocol/", ...(cursor ? { cursor } : {}) });
-      keptProtocolFiles += page.files.length;
-      cursor = page.nextCursor;
-    } while (cursor);
-  }
-
-  return { deletedFundingFiles, deletedProtocolFiles, deletedSubmissionIds, deletedClaimIds, keptProtocolFiles, unreadableProtocolFiles };
+  const repository = createP2pkhDatabaseRepository(connection);
+  // 先完整收集再删除：任一行损坏即抛错，论坛行与非论坛行都不被部分删除。
+  const submissions = await repository.listProtocolSubmissions();
+  for (const row of submissions) assertValidSubmission(row);
+  const forumIds = submissions.filter(isForumSubmission).map((row) => row.id);
+  const purged = await repository.purgeProtocolSubmissions(forumIds);
+  return {
+    deletedFundingFiles: [],
+    deletedProtocolFiles: [...forumIds],
+    deletedSubmissionIds: [...forumIds],
+    deletedClaimIds: purged.deletedClaimIds,
+    keptProtocolFiles: purged.kept,
+    unreadableProtocolFiles: [],
+  };
 }

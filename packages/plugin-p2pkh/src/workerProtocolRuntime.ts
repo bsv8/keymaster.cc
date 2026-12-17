@@ -1,4 +1,5 @@
-import type { ActiveKeyCrypto, BorrowedModuleFileStore, CentralBroadcastService, ProtectedOutpoint, ProtocolSubmissionObservation } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, PluginDatabaseConnection, CentralBroadcastService, ProtectedOutpoint, ProtocolSubmissionObservation } from "@keymaster/contracts";
+import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
 import { createP2pkhProtocolSpendService } from "./p2pkhProtocolSpend.js";
 import { createProtectedOutpointRegistry } from "./registries/protectedOutpointRegistry.js";
 import { createWalletProtectedOutpoints } from "./registries/walletProtectedOutpoints.js";
@@ -13,7 +14,7 @@ export interface WorkerProtocolDependencies {
   assertActive(): void;
   owner: string;
   network: "main" | "test";
-  storage: BorrowedModuleFileStore;
+  database: PluginDatabaseConnection;
   crypto(owner: string): Promise<ActiveKeyCrypto>;
   central: CentralBroadcastService;
   manager: P2pkhUtxoManager;
@@ -22,14 +23,15 @@ export interface WorkerProtocolDependencies {
 }
 
 /** Claims protection for UTXO manager; retired forum responsibility excluded (decision B). */
-export async function readWorkerProtocolProtection(storage: BorrowedModuleFileStore, owner: string, network: "main" | "test"): Promise<ProtectedOutpoint[]> {
-  const state = createWorkerProtocolEvidence(storage);
-  const submissions = await state.listProtocolSubmissions();
+export async function readWorkerProtocolProtection(connection: PluginDatabaseConnection, owner: string, network: "main" | "test"): Promise<ProtectedOutpoint[]> {
+  const repository = createP2pkhDatabaseRepository(connection);
+  const submissions = await repository.listProtocolSubmissions();
   // 已退役论坛提交不再形成占用：protectedClaimIds 含 `:forum` 后缀的直接排除。
-  // 文件级删除由 purgeRetiredForumProtocolData 落实；此处过滤保证删除前/残留同样不恢复占用。
+  // 行级删除由 purgeRetiredForumProtocolData 落实；此处过滤保证删除前/残留同样不恢复占用。
   const live = submissions.filter((row) => !(Array.isArray(row.protectedClaimIds) && row.protectedClaimIds.some((id) => typeof id === "string" && id.endsWith(":forum"))));
   const ids = new Set(live.filter(row => row.publicKeyHex.toLowerCase() === owner.toLowerCase() && row.network === network).map(row => row.id));
-  const claims = await state.listLocalInputClaims();
+  // 只按 byState 索引取 active/isolated claim，不全表扫描后过滤。
+  const claims = await repository.listClaimsByState(["active", "isolated"]);
   const claimed = claims.filter(row => ids.has(row.submissionId) && row.publicKeyHex.toLowerCase() === owner.toLowerCase() && row.network === network && (row.state === "active" || row.state === "isolated"))
     .map(row => ({
       txid: row.txid, vout: row.vout, network: row.network, publicKeyHex: row.publicKeyHex,
@@ -44,7 +46,7 @@ export async function createWorkerProtocolRuntime(deps: WorkerProtocolDependenci
   const registry = createProtectedOutpointRegistry();
   const check = () => { deps.assertActive(); };
   const protectionView = createWalletProtectedOutpoints(registry, { identity: { publicKeyHex: deps.owner, bsvNetwork: deps.network }, assertActive: () => check() });
-  const state = async () => { check(); const store = createWorkerProtocolEvidence(deps.storage); check(); return store; };
+  const state = async () => { check(); const store = createWorkerProtocolEvidence(deps.database); check(); return store; };
   const observeProtocolSubmission = async (input: { ownerPublicKeyHex: string; network: "main" | "test"; txid: string; submissionId: string }): Promise<ProtocolSubmissionObservation> => {
     check();
     const row = await (await state()).getProtocolSubmission(input.submissionId);
@@ -69,7 +71,7 @@ export async function createWorkerProtocolRuntime(deps: WorkerProtocolDependenci
     },
     submissionStore: {
       async getProtocolSubmission(input) { check(); return (await state()).getProtocolSubmission(input.id); },
-      async putProtocolSubmission(record) { check(); await (await state()).putProtocolSubmission(record); check(); },
+      async putProtocolSubmission(record, rawHex) { check(); await (await state()).putProtocolSubmission(record, rawHex); check(); },
     },
     protectedOutpoints: registry,
     protocolManager: deps.manager,

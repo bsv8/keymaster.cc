@@ -191,7 +191,7 @@ export type CoordinatorWorkerUnitPublicSnapshot =
 // 2. Client -> Coordinator RPC
 // ============================================================
 
-export type CoordinatorStorageControl =
+export type WalletCoordinatorControl =
   | { type: "status" }
   | { type: "summary" }
   /** 冷启动只读 meta 与固定 KeyHold；不列举 Key 目录、不连接远程。 */
@@ -202,20 +202,12 @@ export type CoordinatorStorageControl =
   | { type: "rename-key"; label: string }
   /** 原样导出加密 KeyHold；不是完整钱包备份。 */
   | { type: "export-key-hold"; recovery?: true }
-  /** 重置钱包：先撤销授权，再原子清空新格式全部数据。 */
+  /** 重置钱包：先撤销授权，再按清理意图逐库删除全部插件数据。 */
   | { type: "reset-wallet"; confirmationLabel: string; recovery?: "keep-wallet" | "all" };
 
 export type CoordinatorClientRequestWithStorage =
-  | { kind: "storage.control"; clientId: string; requestId: string; control: CoordinatorStorageControl; expectedSessionEpoch: SessionEpoch }
-  | { kind: "storage.cancel"; clientId: string; requestId: string; targetRequestId: string }
-  | { kind: "disconnect"; clientId: string; requestId: string }
-  | { kind: "storage.session.abort"; clientId: string; requestId: string; walletPublicKeyHex: string; expectedSessionEpoch: SessionEpoch };
-
-/** Host/Coordinator 内部存储请求，不属于插件可见的 SessionCoordinatorClient。 */
-export type CoordinatorClientRequestWithInternalStorage =
-  | { kind: "storage.owner.data"; clientId: string; requestId: string; data: import("./storage/internal.js").CoordinatorOwnerStorageData; expectedSessionEpoch: SessionEpoch }
-  /** 清空一个已绑定根下的全部对象；只由重置与单 App 清理流程调用。 */
-  | { kind: "storage.clear.root"; clientId: string; requestId: string; input: { declaration: import("./storage/access.js").PluginStorageDeclaration; appStorageName?: string }; expectedSessionEpoch: SessionEpoch };
+  | { kind: "wallet.control"; clientId: string; requestId: string; control: WalletCoordinatorControl; expectedSessionEpoch: SessionEpoch }
+  | { kind: "disconnect"; clientId: string; requestId: string };
 
 /** MSFile 设置/App 策略真值在 Coordinator；页面只通过 control RPC 读写。 */
 /** Wallet operations needed by the page-owned BitFS protocol. Content frames stay in the page. */
@@ -367,7 +359,6 @@ export type CoordinatorClientRequestWithWindowP2pExecutor =
 
 export type CoordinatorClientRequest =
   | CoordinatorClientRequestWithStorage
-  | CoordinatorClientRequestWithInternalStorage
   | CoordinatorClientRequestWithMsfile
   | CoordinatorClientRequestWithWindowP2pExecutor
   | { kind: "sat.operation"; clientId: string; requestId: string; operation: CoordinatorSatOperation; expectedSessionEpoch: SessionEpoch }
@@ -809,9 +800,7 @@ export interface SessionCoordinatorClient {
   autolockSettingsUpdate(settings: AutoLockSettings): Promise<CoordinatorCommandResult>;
   /** 删除自动锁定用户设置，恢复为当前缺省值。 */
   autolockSettingsReset(): Promise<CoordinatorCommandResult>;
-  storageControl(control: CoordinatorStorageControl): Promise<CoordinatorValueResult<unknown>>;
-  storageCancel(targetRequestId: string): Promise<CoordinatorCommandResult>;
-  storageSessionAbort(walletPublicKeyHex: string): Promise<CoordinatorCommandResult>;
+  walletControl(control: WalletCoordinatorControl): Promise<CoordinatorValueResult<unknown>>;
   msfileControl(control: CoordinatorMsFileControl, signal?: AbortSignal): Promise<CoordinatorValueResult<unknown>>;
   msfileGrant(context: MsFileConnectAppContext): Promise<CoordinatorValueResult<string>>;
   msfileData(data: CoordinatorMsFileData, transfer?: ArrayBuffer[], signal?: AbortSignal): Promise<CoordinatorValueResult<unknown>>;
@@ -865,21 +854,16 @@ export type CoordinatorSessionControl = Pick<SessionCoordinatorClient,
   "getActivePublicKeyHex" | "getChainFeeSnapshots" | "getChainHeightSnapshot" | "subscribeTopic" | "sendActivity"
 >;
 
-/** Storage 插件 Coordinator 面。 */
-export type StorageCoordinatorControl = CoordinatorSessionControl & Pick<SessionCoordinatorClient,
-  "storageControl" | "storageCancel" | "storageSessionAbort"
->;
-
 /**
  * Vault 插件 Coordinator 面。
  *
- * 除了窄的 vault operation 面，它还持有 `storageControl`：钱包生命周期
+ * 除了窄的 vault operation 面，它还持有 `walletControl`：钱包生命周期
  * （创建/导入/重置/冷启动）走这条事务级通道，成功与否以 IndexedDB 事务完
  * 成为准，而不是靠页面分步拼装。`backgroundCancelByKey` 属于多 Key 清理
  * 语义，单 Key 下不再需要。
  */
 export type VaultCoordinatorControl = CoordinatorSessionControl & Pick<SessionCoordinatorClient,
-  "unlock" | "lock" | "vaultOperation" | "crypto" | "storageControl" | "autolockSettingsUpdate" | "autolockSettingsReset" | "settingsResetAll"
+  "unlock" | "lock" | "vaultOperation" | "crypto" | "walletControl" | "autolockSettingsUpdate" | "autolockSettingsReset" | "settingsResetAll"
 >;
 
 /** 自动锁设置 Coordinator 面；vault 插件的窄面。 */
@@ -947,7 +931,6 @@ export type ConnectCoordinatorControl = CoordinatorSessionControl & Pick<Session
 /** Shell 只读活动心跳面；不包含任何业务或存储控制 RPC。 */
 export const COORDINATOR_ACTIVITY_CAPABILITY = defineCapability<Pick<SessionCoordinatorClient, "getIsConnected" | "sendActivity">>({ kind: "local", id: "session-coordinator.activity", version: "1" });
 export const SESSION_COORDINATOR_SNAPSHOT_CAPABILITY = defineCapability<{ snapshot(): CoordinatorBootstrapSnapshot }>({ kind: "local", id: "session-coordinator.snapshot", version: "1" });
-export const STORAGE_COORDINATOR_CONTROL_CAPABILITY = defineCapability<StorageCoordinatorControl>({ kind: "local", id: "storage.coordinator-control", version: "1" });
 /**
  * 存储浏览专用的窄 Coordinator 面。
  *

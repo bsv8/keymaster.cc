@@ -4,7 +4,14 @@ import type { ActiveKeyCrypto, KeyIdentity, SessionEpoch } from "@keymaster/cont
 
 import type { createWorkerKeySession } from "./workerKeySession.js";
 
+/** 签名记录端口（可选）：只记录元数据，失败不得回滚签名本身。 */
+export interface SignatureRecorderPort {
+  begin(input: { purpose: string; source: string }): Promise<string | undefined>;
+  finish(requestId: string, outcome: "completed" | "failed", error?: unknown): Promise<void>;
+}
+
 export interface WorkerActiveKeyCryptoDependencies {
+  signatureRecorder?: SignatureRecorderPort;
   summary(): KeyIdentity | undefined;
   sessionEpoch(): SessionEpoch;
   keySession: Pick<ReturnType<typeof createWorkerKeySession>, "assert" | "signDigest" | "deriveCipherSiteKey" | "signApplicationDigests">;
@@ -31,6 +38,20 @@ export function createWorkerActiveKeyCryptoFactory(deps: WorkerActiveKeyCryptoDe
     };
     let offRevoke = () => {};
     const dispose = () => { disposed = true; lifetime.abort(); offRevoke(); };
+    // 签名记录只附属于签名操作：记录失败只告警，不回滚已完成业务。
+    const recorded = async <T>(purpose: string, source: string, run: () => Promise<T>): Promise<T> => {
+      const recorder = deps.signatureRecorder;
+      if (!recorder) return run();
+      const requestId = await recorder.begin({ purpose, source }).catch(() => undefined);
+      try {
+        const result = await run();
+        if (requestId) await recorder.finish(requestId, "completed").catch(() => undefined);
+        return result;
+      } catch (error) {
+        if (requestId) await recorder.finish(requestId, "failed", error).catch(() => undefined);
+        throw error;
+      }
+    };
     assert();
     if (providerScope) offRevoke = providerScope.onRevoke(dispose);
     return Object.freeze({
@@ -39,13 +60,13 @@ export function createWorkerActiveKeyCryptoFactory(deps: WorkerActiveKeyCryptoDe
         assert();if(Object.keys(input).some(key => !["kind", "document"].includes(key)))throw Error("Wallet selectors and unknown fields are not accepted");const frozen={...structuredClone(input),publicKeyHex},cancel=new AbortController();
         const abort=()=>cancel.abort();signal?.addEventListener("abort",abort,{once:true});lifetime.signal.addEventListener("abort",abort,{once:true});
         if(signal?.aborted||lifetime.signal.aborted)cancel.abort();
-        try{const result=await deps.withIoLease("sign",async()=>{assert();const value=await deps.signBitfsWire!(frozen,cancel.signal);assert();return value;});assert();return result;}
+        try{const result=await recorded(`bitfsWire:${input.kind}`, publicKeyHex, () => deps.withIoLease("sign",async()=>{assert();const value=await deps.signBitfsWire!(frozen,cancel.signal);assert();return value;}));assert();return result;}
         finally{signal?.removeEventListener("abort",abort);lifetime.signal.removeEventListener("abort",abort);}
       }} : {}),
       ...(deps.signConnectEnvelope ? {async signConnectEnvelope(input: Parameters<NonNullable<ActiveKeyCrypto["signConnectEnvelope"]>>[0]) {
         assert(); if(Object.keys(input).some(key => !["kind", "envelope", "content", "appSessionId"].includes(key)))throw new Error("Wallet selectors and unknown fields are not accepted");
         const frozen={...structuredClone(input),publicKeyHex};
-        const result=await deps.withIoLease("sign",async()=>{assert();const value=await deps.signConnectEnvelope!(frozen);assert();return value;});
+        const result=await recorded(`connectEnvelope:${input.kind}`, input.appSessionId || publicKeyHex, () => deps.withIoLease("sign",async()=>{assert();const value=await deps.signConnectEnvelope!(frozen);assert();return value;}));
         assert();return result;
       }} : {}),
       async signApplicationDigests(purpose: string, digests: ArrayBuffer[], format: "der" | "compact") {
@@ -54,12 +75,12 @@ export function createWorkerActiveKeyCryptoFactory(deps: WorkerActiveKeyCryptoDe
           throw new Error("Invalid application signing request");
         }
         const frozen = digests.map(digest => digest.slice(0));
-        return deps.withIoLease("sign", async () => {
+        return recorded(purpose, publicKeyHex, () => deps.withIoLease("sign", async () => {
           assert();
           const result = await deps.keySession.signApplicationDigests(purpose, frozen, format, publicKeyHex);
           assert();
           return result;
-        });
+        }));
       },
       async signDigest(input) {
         assert();
@@ -69,12 +90,12 @@ export function createWorkerActiveKeyCryptoFactory(deps: WorkerActiveKeyCryptoDe
         const digest = new Uint8Array(input.digest).slice();
         if (digest.length !== 32) throw new Error("Digest must be 32 bytes");
         const format = input.format;
-        const signature = await deps.withIoLease("sign", async () => {
+        const signature = await recorded("digest", publicKeyHex, () => deps.withIoLease("sign", async () => {
           assert();
           const signature = await deps.keySession.signDigest(digest, format, publicKeyHex);
           assert();
           return signature;
-        });
+        }));
         assert();
         return { publicKeyHex, format, signature: signature.slice().buffer as ArrayBuffer };
       },

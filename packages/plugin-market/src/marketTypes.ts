@@ -61,6 +61,20 @@ export interface MarketStateDocument {
 }
 
 export interface MarketRepository {
+  /** 仅首次装配时整份读取；运行期修改走下列定位方法。 */
   read(): Promise<{ document: MarketStateDocument; revision: number } | null>;
-  write(document: MarketStateDocument, options: { ifRevision?: number }): Promise<number>;
+  putPending(item: MarketPendingItem, ifRevision?: number): Promise<number>;
+  deletePending(pendingId: string, ifRevision?: number): Promise<number>;
+  putSync(marketId: string, record: MarketSyncRecord, ifRevision?: number): Promise<number>;
+  addMarket(market: MarketConfig, ifRevision?: number): Promise<number>;
+  deleteMarket(marketId: string, ifRevision?: number): Promise<number>;
+  setJournal(journal: MarketJournal | null, ifRevision?: number): Promise<number>;
+  applySyncOutcome(input: {
+    marketId: string;
+    changes: readonly import("@keymaster/contracts").AppSourceChange[];
+    results: readonly import("@keymaster/contracts").AppSourceChangeResult[];
+    successAt?: number | null;
+    error?: string | null;
+  }, ifRevision?: number): Promise<number>;
+  settleManual(input: { pendingId: string; result: import("@keymaster/contracts").AppSourceChangeResult }, ifRevision?: number): Promise<number>;
 }

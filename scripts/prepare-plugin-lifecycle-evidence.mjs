@@ -46,8 +46,8 @@ const generatedAt = new Date().toISOString();
 const evidenceExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
 const scenarios = [
-  "owner-storage",
-  "platform-storage",
+  "plugin-database-initialize",
+  "plugin-database-cleanup",
   "msfile-upload",
   "remote-subscription",
   "p2pkh-broadcast",

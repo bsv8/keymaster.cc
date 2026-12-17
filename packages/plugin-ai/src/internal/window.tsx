@@ -1,9 +1,10 @@
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
 import windowContract from "../public/window.js";
 import { createElement, type ComponentType } from "react";
 import { ScopedPluginConsumerProvider, useInstanceActive } from "@keymaster/runtime";
-import { APPLICATION_AI_TOOLS_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, CENTRAL_STORAGE_DECLARATIONS, BITFS_WINDOW_CAPABILITY, MSFILE_SERVICE_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, PAGE_UI_RENDERER_CAPABILITY, STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_LOCAL_SECRET_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, bindWalletIdentity, type PluginContext, type PluginManifest, type PluginSetup, type WorkspaceResultView } from "@keymaster/contracts";
+import { APPLICATION_AI_TOOLS_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, BITFS_WINDOW_CAPABILITY, MSFILE_SERVICE_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, PAGE_UI_RENDERER_CAPABILITY, VAULT_LOCAL_SECRET_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, bindWalletIdentity, type PluginContext, type PluginManifest, type PluginSetup, type WorkspaceResultView } from "@keymaster/contracts";
 import { P2PKH_CAPABILITY } from "@keymaster/plugin-p2pkh/public/api";
 import { createAiRepository } from "../repository.js";
 import { AiRuntime } from "../runtime.js";
@@ -94,6 +95,8 @@ const aiPlugin = {
       "ai.chat.saving": "Encrypting and saving…",
       "ai.chat.moreSettings": "More AI settings",
       "ai.chat.searchSessions": "Search conversations",
+      "ai.chat.loadMoreSessions": "Load more conversations",
+      "ai.chat.loadingConversation": "Loading conversation…",
       "ai.chat.deleteNamed": "Delete conversation {{value1}}",
       "ai.chat.deleteConfirm": "Delete this conversation and its saved HTML results?",
       "ai.chat.start": "Start an AI conversation",
@@ -237,6 +240,8 @@ const aiPlugin = {
       "ai.chat.saving": "正在加密保存…",
       "ai.chat.moreSettings": "更多 AI 设置",
       "ai.chat.searchSessions": "查询会话",
+      "ai.chat.loadMoreSessions": "加载更多会话",
+      "ai.chat.loadingConversation": "正在载入会话…",
       "ai.chat.deleteNamed": "删除会话 {{value1}}",
       "ai.chat.deleteConfirm": "删除该会话及保存的结果 HTML？",
       "ai.chat.start": "开始一个 AI 会话",
@@ -316,12 +321,12 @@ const aiSetup: PluginSetup = async ctx => {
   const identity = bindWalletIdentity(state);
   const assertActive = () => { ctx.scope.assertActive(); identity.assertActive(); };
   const network = () => { assertActive(); return identity.identity.bsvNetwork; };
-  const repo = createAiRepository(ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, CENTRAL_STORAGE_DECLARATIONS.aiState.purposeId), ctx.capability(VAULT_LOCAL_SECRET_CAPABILITY), assertActive, network);
+  const repo = createAiRepository(await ownDatabase(ctx.consumer, ctx.scope), ctx.capability(VAULT_LOCAL_SECRET_CAPABILITY), assertActive, network);
   const page = ctx.capability(PAGE_UI_RENDERER_CAPABILITY);
   let result: { conversationId: string; view: WorkspaceResultView } | undefined;
   const runtime = new AiRuntime(repo, assertActive, (conversationId, artifact) => {
     assertActive(); runtime.assertEnabled();
-    const Result = owned(ctx, Sandbox, { artifact, runtime, conversationId, onSubmit: payload => runtime.feedback(conversationId, artifact.id, payload), onBack: () => { runtime.select(conversationId); } });
+    const Result = owned(ctx, Sandbox, { artifact, runtime, conversationId, onSubmit: payload => runtime.feedback(conversationId, artifact.id, payload), onBack: () => { void runtime.select(conversationId).catch(error => runtime.report(error)); } });
     const view = page.openResult({ id: "ai-result", title: artifact.title, render: () => createElement(Result), onClose: () => { result = undefined; } });
     result = { conversationId, view };
   }, conversationId => {

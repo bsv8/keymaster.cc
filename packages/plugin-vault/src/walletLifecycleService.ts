@@ -141,16 +141,21 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
     deps.publish(event);
   };
 
-  function walletGenerationForKey(key: { bsvNetwork: string; publicKeyHex: string; walletGeneration?: string }): string {
-    return key.walletGeneration ?? key.bsvNetwork + "/" + key.publicKeyHex;
+  function requireWalletGeneration(key: { walletGeneration?: string }): string {
+    // 代次必须来自 network.json 的有效 UUID；缺失或无效判损坏，
+    // 绝不从网络/公钥派生一个看似可信的代次（细则 §二恢复设计）。
+    const generation = key.walletGeneration;
+    if (!generation || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(generation)) {
+      throw new StorageRuntimeError("storage_wallet_corrupt", "Wallet generation is missing or invalid");
+    }
+    return generation;
   }
 
   async function coldStart(): Promise<WalletColdStartSnapshot> {
     try {
       const file = await deps.keys.read();
-      await deps.store.cleanupLegacyMarkers?.();
       if (!file) { walletGeneration = ""; return { state: "uninitialized" }; }
-      walletGeneration = walletGenerationForKey(file.document);
+      walletGeneration = requireWalletGeneration(file.document);
       return { state: "ready", walletGeneration, key: {
         bsvNetwork: file.document.bsvNetwork, publicKeyHex: file.document.publicKeyHex,
         label: file.document.label, backend: file.backend,
@@ -436,7 +441,7 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
 
   async function rename(label: string): Promise<void> {
     const updated = await deps.keys.rename(label);
-    walletGeneration = walletGenerationForKey(updated.document);
+    walletGeneration = requireWalletGeneration(updated.document);
     emit({ type: "renamed", label: updated.document.label });
   }
 
@@ -451,10 +456,12 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
   }
 
   /**
-   * 重置钱包：撤销授权后原子清空新格式数据。
+   * 重置钱包：撤销授权后按启动库中持久化的清理意图逐库删除（细则 §二）。
    *
-   * 顺序很重要：先撤销，之后迟到的写入在任何数据层检查之前就已经被拒。数据
-   * Storage 永久封闭旧引擎后原子清空；成功或失败都由新的物理运行接管。
+   * 顺序：先撤销（迟到的写入在任何数据层检查之前就已经被拒）→ 持久化清理
+   * 意图（失败不得开始删库）→ 关闭连接并逐库删除确认 → 启动库最后删除
+   * （delete-all）或保留双文件并全量重建插件库（keep-wallet）。中断后冷
+   * 启动先恢复未完成的清理意图，完成前不开放旧钱包。
    */
   async function resetWallet(input: { confirmationLabel: string; recovery?: "keep-wallet" | "all" }): Promise<{ walletGeneration: string; clearedAt: string }> {
     const snapshot = await coldStart();

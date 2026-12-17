@@ -1,13 +1,14 @@
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { BITFS_FUNDING } from "./public/funding.js";
 import { createBitfsFunding } from "./internal/funding.js";
 import { assemblePlugin, bindApi } from "webloom-framework";
 import contract from "./public/worker.js";
 import {
-  STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY,
+  VAULT_WALLET_STATE_CAPABILITY,
   VAULT_WORKER_CRYPTO_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY,
   P2PKH_WORKER_TRANSFER_CAPABILITY,
   requireUnlockedWalletIdentity,
-  type BorrowedModuleFileStore, type VaultWalletState, type VaultWorkerCrypto, type WocService,
+  type PluginDatabaseConnection, type VaultWalletState, type VaultWorkerCrypto, type WocService,
   type WocWorkerBroadcastService, type P2pkhProviderRegistry, type WorkerTaskRegistrar,
 } from "@keymaster/contracts";
 import { createP2pkhProviderRegistry, createP2pkhUtxoSnapshotStore, type P2pkhUtxoSnapshotStore } from "./coordinator.js";
@@ -18,7 +19,7 @@ import { createP2pkhSubmissionRuntime } from "./p2pkhSubmissionRuntime.js";
 import { purgeRetiredForumProtocolData } from "./retiredForumCleanup.js";
 
 interface InstanceBinding {
-  storage: BorrowedModuleFileStore;
+  database: PluginDatabaseConnection;
   walletState: VaultWalletState;
   crypto: VaultWorkerCrypto;
   assertActive(): void;
@@ -30,7 +31,7 @@ export interface P2pkhWorkerPorts {
   registerProviders(registry: P2pkhProviderRegistry, broadcast: WocWorkerBroadcastService): void;
   snapshotSource(query: WocService): WocService;
   resetSettings(): void;
-  refresh(signal: AbortSignal, storage: BorrowedModuleFileStore, assertActive: () => void): Promise<{ main?: number; test?: number }>;
+  refresh(signal: AbortSignal, database: PluginDatabaseConnection, assertActive: () => void): Promise<{ main?: number; test?: number }>;
   emit(kinds: import("@keymaster/contracts").AssetDataChangedEvent["kinds"], utxoSeqs?: { main?: number; test?: number }): void;
 }
 
@@ -69,14 +70,15 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
     const own = binding;
     if (!own) throw new Error("Manager projection requires an active P2PKH binding");
     const assertActive = () => { own.assertActive(); if (binding !== own) throw new Error("P2PKH manager projection revoked"); };
-    const manager = createP2pkhUtxoManager({ files: own.storage });
-    // 退役论坛统一清理：文件+内存+manager 同一次受控清理，普通转账/协议业务激活前完成；失败抛错阻断，不静默。
-    await purgeRetiredForumProtocolData(own.storage);
+    const manager = createP2pkhUtxoManager({ connection: own.database });
+    // 退役论坛统一清理：数据库行+manager 同一次受控清理，普通转账/协议业务激活前完成；失败抛错阻断，不静默。
+    await purgeRetiredForumProtocolData(own.database);
     snapshots = createP2pkhUtxoSnapshotStore({ woc: ports.snapshotSource(source), manager, assertActive });
   }
   const plugin = assemblePlugin(contract, "shared-worker", async context => {
     const own: InstanceBinding = {
-      storage: context.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(context.consumer, context.scope, ""),
+      // 连接归装配调度：本单元只持有绑定结果，dispose 时不关闭连接。
+      database: await ownDatabase(context.consumer, context.scope),
       walletState: context.capability(VAULT_WALLET_STATE_CAPABILITY).bind(context.consumer, context.scope),
       crypto: context.capability(VAULT_WORKER_CRYPTO_CAPABILITY), assertActive: () => context.scope.assertActive(),
     };
@@ -85,7 +87,7 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
     await initialize(query, context.capability(WOC_WORKER_BROADCAST_CAPABILITY));
     const ownedRegistry = registry;
     const ownedSnapshots = snapshots;
-    const ownedSubmissions = createP2pkhSubmissionRuntime(own.storage);
+    const ownedSubmissions = createP2pkhSubmissionRuntime(own.database);
     let released: ReturnType<typeof transfer.release> | undefined;
     context.scope.onRevoke(() => {
       if (binding !== own) return;
@@ -128,9 +130,9 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
       return identity.bsvNetwork;
     };
     const definitions = createP2pkhWorkerTaskDefinitions({
-      walletState: own.walletState, woc: query, storage: own.storage,
+      walletState: own.walletState, woc: query, database: own.database,
       isNetworkEnabled: candidate => candidate === network(), loadSettings: ports.transfer.loadSettings,
-      refreshUtxos: signal => ports.refresh(signal, own.storage, own.assertActive), emitDataChanged: ports.emit,
+      refreshUtxos: signal => ports.refresh(signal, own.database, own.assertActive), emitDataChanged: ports.emit,
     });
     for (const task of definitions) {
       const registration = await ports.tasks.register(task, own.assertActive);
@@ -141,7 +143,7 @@ export function createP2pkhWorkerRuntime(ports: P2pkhWorkerPorts) {
   });
   return {
     subscribeUtxoSeq: subscribeWorkerUtxoSeq, publishUtxoSeq: publishWorkerUtxoSeq, plugin, transfer, initialize, registry: () => registry, snapshots: () => snapshots, binding: () => binding, query: () => query,
-    reset() { if (binding) createP2pkhSubmissionRuntime(binding.storage).dispose(); transfer.release(); registry = undefined; snapshots?.clearAll(); snapshots = undefined; binding = undefined; query = undefined; },
+    reset() { if (binding) createP2pkhSubmissionRuntime(binding.database).dispose(); transfer.release(); registry = undefined; snapshots?.clearAll(); snapshots = undefined; binding = undefined; query = undefined; },
   };
 }
 

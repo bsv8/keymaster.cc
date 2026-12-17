@@ -5,13 +5,12 @@
 // 运行单元，taskId 和最终 I/O 审计入口则把实际执行边界连接起来。
 
 import type { FinalIoAuditOperation } from "./finalIoAudit.js";
-import type { KeymasterScopeKind, PluginManifest, PluginStorageDeclaration, RuntimeUnitDependency } from "@keymaster/contracts";
+import type { KeymasterScopeKind, PluginManifest, RuntimeUnitDependency } from "@keymaster/contracts";
 import {
   BUILTIN_PLUGIN_DEFINITIONS,
   BUILTIN_PLUGIN_PRODUCT_IDS,
   BUILTIN_PLUGIN_PRODUCT_ID_SET,
   getBuiltinPluginRuntimeUnits,
-  SYSTEM_STORAGE_DECLARATIONS,
 } from "@keymaster/contracts";
 
 export interface CoordinatorWorkerUnitDescriptor {
@@ -32,10 +31,6 @@ export interface CoordinatorWorkerUnitDescriptor {
   dependsOn: readonly string[];
   /** 由该运行单元拥有的 Worker 服务；服务单元可以没有周期任务。 */
   serviceIds?: readonly string[];
-  /** 该真实 Worker 执行单元实际打开的中央命名存储声明。 */
-  storageDeclarations: readonly PluginStorageDeclaration[];
-  /** 与实际打开顺序对应的命名 purpose；禁止以“第一个声明”代替。 */
-  storagePurposeIds: readonly string[];
   /** 任务进入最终 I/O lease 的审计入口；显式绑定 taskId，避免靠数组顺序猜测。 */
   finalIoAuditEntries: readonly {
     taskId: string;
@@ -54,8 +49,6 @@ interface CoordinatorWorkerUnitRuntimeDetails {
   taskIds: readonly string[];
   /** 由该运行单元拥有的 Worker 服务。 */
   serviceIds?: readonly string[];
-  /** 由实际 Worker 实现打开的中央 purpose；声明对象由 contracts 目录解析。 */
-  storagePurposes: readonly string[];
   /** 任务进入最终 I/O lease 的审计入口。 */
   finalIoAuditEntries: readonly {
     taskId: string;
@@ -70,52 +63,38 @@ interface CoordinatorWorkerUnitRuntimeDetails {
  * 服务所有者标识；只有实际装配并激活的服务才会出现在运行快照中。
  */
 const COORDINATOR_WORKER_UNIT_RUNTIME_DETAILS = [
-  { unitId: "apps.coordinator-worker", taskIds: [], serviceIds: ["market.state"], storagePurposes: [""], finalIoAuditEntries: [] },
-  { unitId: "protocol.coordinator-worker", taskIds: [], serviceIds: ["connect.authority"], storagePurposes: [""], finalIoAuditEntries: [] },
-  {
-    unitId: "storage.coordinator-worker",
-    taskIds: [],
-    serviceIds: ["storage.runtime-controller"],
-    storagePurposes: [],
-    finalIoAuditEntries: [],
-  },
+  { unitId: "apps.coordinator-worker", taskIds: [], serviceIds: ["market.state"], finalIoAuditEntries: [] },
+  { unitId: "protocol.coordinator-worker", taskIds: [], serviceIds: ["connect.authority"], finalIoAuditEntries: [] },
   {
     unitId: "vault.coordinator-worker",
     taskIds: [],
     serviceIds: ["vault.walletState", "vault.crypto"],
-    storagePurposes: ["payments"],
     finalIoAuditEntries: [],
   },
   {
     unitId: "settings.coordinator-worker",
     taskIds: [],
     serviceIds: ["settings.service"],
-    // `<owner>/settings/` 集中覆盖：普通设置唯一写入口，与旧覆盖隔离。
-    storagePurposes: [""],
+    // 标量覆盖集中存于 settings 插件库：普通设置唯一写入口。
     finalIoAuditEntries: [],
   },
   {
     unitId: "msfile.coordinator-worker",
     taskIds: [],
     serviceIds: ["msfile.service"],
-    // `<owner>/msfiles/` 文件根；`bitfs-journal` 保存不可逆协议证据；
-    // App 管理设置使用平台 app-settings purpose。
-    storagePurposes: ["", "app-settings"],
     finalIoAuditEntries: [],
   },
-  { unitId: "bitfs.coordinator-worker", taskIds: [], serviceIds: ["bitfs.connect-service"], storagePurposes: ["", "journal"], finalIoAuditEntries: [] },
+  { unitId: "bitfs.coordinator-worker", taskIds: [], serviceIds: ["bitfs.connect-service"], finalIoAuditEntries: [] },
   {
     unitId: "sat-subscription.coordinator-worker",
     taskIds: [],
     serviceIds: ["sat-subscription.service", "channel.subscription-mux"],
-    storagePurposes: [],
     finalIoAuditEntries: [],
   },
   {
     unitId: "p2pkh.coordinator-worker",
     taskIds: ["p2pkh.transactions-sync", "p2pkh.utxo-snapshot"],
     serviceIds: ["p2pkh.provider-registry", "p2pkh.asset-service"],
-    storagePurposes: [""],
     finalIoAuditEntries: [
       { taskId: "p2pkh.transactions-sync", operation: "p2pkh.sync" },
       { taskId: "p2pkh.utxo-snapshot", operation: "p2pkh.utxo-snapshot" },
@@ -127,7 +106,6 @@ const COORDINATOR_WORKER_UNIT_RUNTIME_DETAILS = [
     // 仍登记最终 I/O 审计入口，因为它和其它链上任务共用同一出口与配额。
     taskIds: ["chain.chain-height-sync", "chain.fee-sync"],
     serviceIds: ["woc.service", "woc.stas"],
-    storagePurposes: [],
     finalIoAuditEntries: [{ taskId: "chain.chain-height-sync", operation: "chain.height-sync" }, { taskId: "chain.fee-sync", operation: "chain.fee-sync" }],
   },
 ] as const satisfies readonly CoordinatorWorkerUnitRuntimeDetails[];
@@ -167,34 +145,11 @@ export const COORDINATOR_WORKER_UNIT_CATALOG: readonly CoordinatorWorkerUnitDesc
       runtime: resolved.runtime,
       scopeKind: resolved.scopeKind,
       taskIds: [...details.taskIds],
-      storagePurposeIds: [...details.storagePurposes],
-      storageDeclarations: details.storagePurposes.map((purposeId) => {
-        const declaration = SYSTEM_STORAGE_DECLARATIONS[resolved.productId]?.find((candidate) => candidate.purposeId === purposeId);
-        if (!declaration) {
-          throw new Error(`Worker 领域补充目录引用了未声明的存储 purpose: ${resolved.productId}/${purposeId}`);
-        }
-        return { ...declaration };
-      }),
       dependsOn: [...new Set(declaredWorkerDependencies(resolved.unitId))],
       ...(details.serviceIds ? { serviceIds: [...details.serviceIds] } : {}),
       finalIoAuditEntries: [...details.finalIoAuditEntries],
     };
   });
-
-function sameStorageDeclaration(left: PluginStorageDeclaration, right: PluginStorageDeclaration): boolean {
-  return left.moduleId === right.moduleId
-    && left.purposeId === right.purposeId
-    && left.authority === right.authority
-    && left.model === right.model
-    && left.schemaVersion === right.schemaVersion;
-}
-
-function storageDeclarationsOfUnit(unit: {
-  storage?: PluginStorageDeclaration;
-  storages?: readonly PluginStorageDeclaration[];
-}): PluginStorageDeclaration[] {
-  return unit.storages ? [...unit.storages] : unit.storage ? [unit.storage] : [];
-}
 
 /** 返回任务对应的工作单元目录项；未知任务由测试注册入口或未来迁移使用。 */
 export function getCoordinatorWorkerUnitForTask(taskId: string): CoordinatorWorkerUnitDescriptor | undefined {
@@ -289,15 +244,6 @@ export function validateCoordinatorWorkerUnitCatalog(
         errors.push(`Worker 单元未在 manifest 中声明: ${unit.unitId}`);
       } else if (manifestUnit.runtime !== unit.runtime || manifestUnit.scopeKind !== unit.scopeKind) {
         errors.push(`Worker 单元与 manifest 描述不一致: ${unit.unitId}`);
-      } else {
-        const manifestDeclarations = storageDeclarationsOfUnit(manifestUnit);
-        if (manifestDeclarations.length !== unit.storageDeclarations.length
-          || manifestDeclarations.some((declaration, index) => {
-            const expected = unit.storageDeclarations[index];
-            return !expected || !sameStorageDeclaration(declaration, expected);
-          })) {
-          errors.push(`Worker 存储声明与 manifest 不一致: ${unit.unitId}`);
-        }
       }
     }
     if (products.has(unit.productId)) errors.push(`重复 productId: ${unit.productId}`);
@@ -306,19 +252,6 @@ export function validateCoordinatorWorkerUnitCatalog(
     units.add(unit.unitId);
     if (unit.runtime !== "shared-worker") errors.push(`Worker 单元 runtime 无效: ${unit.unitId}`);
     if (!["root", "storage", "owner-session"].includes(unit.scopeKind)) errors.push(`Worker 单元 scopeKind 无效: ${unit.unitId}`);
-    if (new Set(unit.storagePurposeIds).size !== unit.storagePurposeIds.length) {
-      errors.push(`重复 Worker 存储 purpose: ${unit.unitId}`);
-    }
-    if (unit.storagePurposeIds.length !== unit.storageDeclarations.length
-      || unit.storagePurposeIds.some((purposeId, index) => unit.storageDeclarations[index]?.purposeId !== purposeId)) {
-      errors.push(`Worker 存储 purpose 与声明不一致: ${unit.unitId}`);
-    }
-    const centralDeclarations = SYSTEM_STORAGE_DECLARATIONS[unit.productId] ?? [];
-    for (const declaration of unit.storageDeclarations) {
-      if (!centralDeclarations.some((candidate) => sameStorageDeclaration(candidate, declaration))) {
-        errors.push(`Worker 单元引用未授权存储声明: ${unit.unitId}/${declaration.purposeId}`);
-      }
-    }
     const serviceIds = unit.serviceIds ?? [];
     if (unit.taskIds.length === 0 && serviceIds.length === 0) errors.push(`Worker 单元没有 taskId 或 serviceId: ${unit.unitId}`);
     if (unit.taskIds.length !== unit.finalIoAuditEntries.length) {

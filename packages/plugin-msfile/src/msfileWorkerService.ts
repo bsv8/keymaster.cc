@@ -3,14 +3,14 @@ import { createMsFileService, type MsFileServiceImplDeps } from "./msfileService
 import { createMsFileLocalContentSource } from "./bitfs/localContentSource.js";
 
 export interface MsFileWorkerServiceDependencies extends Omit<MsFileServiceImplDeps, "repository" | "localSource" | "network"> {
-  volumes: ReturnType<typeof import("@keymaster/runtime/msfile-volumes").createMsFileVolumes>;
+  volumes: ReturnType<typeof import("./storage/msFileVolumes.js").createMsFileVolumes>;
   stores: MsFileRepositoryStores;
   assertFresh(): void;
 }
 
 /** Owns service initialization and disposes candidates that cannot become ready. */
 export async function createMsFileWorkerService(deps: MsFileWorkerServiceDependencies) {
-  const repository = await openMsFileRepository(deps.stores);
+  const repository = await openMsFileRepository(deps.stores.database, deps.stores);
   deps.assertFresh();
   const service = createMsFileService({ network: repository.getNetwork(), repository, arbitrationServices: deps.arbitrationServices, localSource: createMsFileLocalContentSource(deps.volumes.volume), settingsService: deps.stores.settingsService, onSellerSettingsChanged: deps.onSellerSettingsChanged, notifyStateChange: deps.notifyStateChange });
   try {

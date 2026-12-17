@@ -1,14 +1,15 @@
 import type { BitfsFunding } from "@keymaster/plugin-p2pkh/public/funding";
-import type { BorrowedModuleFileStore, ProtocolSpendService, ProtocolSpendInput, WocService } from "@keymaster/contracts";
+import type { ProtocolSpendService, ProtocolSpendInput, WocService } from "@keymaster/contracts";
 import { createBitfsFundingLedger, recoverBitfsFundingSplits, type BitfsFundingLedger, type BitfsFundingTransactionView } from "./funding.js";
 import { createBitfsTransactionJournal, type BitfsTransactionJournal, type BitfsChainPort } from "./broadcast.js";
 import { createBitfsWocChainPort } from "./wocChain.js";
+import type { ConnectionProvider } from "../storage/rowStore.js";
 
 type FundingResource = { resourceId: string; publicKeyHex: string; network: "main" | "test"; address: string; generation: number };
 type FundingPlan = import("@keymaster/contracts").ProtocolFundingPlanRequest & { ownerPublicKeyHex: string; network: "main" | "test" };
 export interface WorkerFundingDependencies {
   session(): { vaultStatus: string; activePublicKeyHex?: string; sessionEpoch: string };
-  journalStore(): BorrowedModuleFileStore;
+  database(): ConnectionProvider;
   funding(): BitfsFunding;
   ensureResources(owner: string, bsvNetwork: "main" | "test"): Promise<FundingResource[]>;
   walletIdentity(): Readonly<import("@keymaster/contracts").NetworkIdentity>;
@@ -28,7 +29,7 @@ export function createWorkerFundingRuntime(deps: WorkerFundingDependencies) {
     const session = deps.session(), owner = session.activePublicKeyHex?.toLowerCase();
     if (session.vaultStatus !== "unlocked" || !owner) throw new Error("Vault 已锁定，BitFS 资金视图不可用");
     if (!ledger || ledgerOwner !== owner || ledgerEpoch !== session.sessionEpoch) {
-      ledger = createBitfsFundingLedger(deps.journalStore()); ledgerOwner = owner; ledgerEpoch = session.sessionEpoch;
+      ledger = createBitfsFundingLedger(deps.database()); ledgerOwner = owner; ledgerEpoch = session.sessionEpoch;
     }
     return ledger;
   }
@@ -99,7 +100,7 @@ export function createWorkerFundingRuntime(deps: WorkerFundingDependencies) {
     const session = deps.session();
     if (session.vaultStatus !== "unlocked" || session.activePublicKeyHex?.toLowerCase() !== input.ownerPublicKeyHex.toLowerCase()) throw new Error("BitFS 专款恢复只允许当前已解锁 Key");
     await recoverBitfsFundingSplits(input, {
-      ledger: currentLedger(), transactions: createBitfsTransactionJournal(deps.journalStore()), releasePreparedSubmission,
+      ledger: currentLedger(), transactions: createBitfsTransactionJournal(deps.database()), releasePreparedSubmission,
       parseTransaction(raw, txid): BitfsFundingTransactionView { const parsed = deps.parseTransaction(raw, txid); return { canonicalTxid: parsed.canonicalTxid, inputs: parsed.inputs.map(row => row.outpointKey), outputs: parsed.outputs.map(row => ({ vout: row.vout, valueSatoshis: row.value, scriptHex: row.scriptHex })) }; },
       nowMs: () => Date.now(),
     });

@@ -1,3 +1,4 @@
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
@@ -5,7 +6,7 @@ import windowContract from "../public/window.js";
 import workerContract from "../public/worker.js";
 import { createElement } from "react";
 import { installWindowP2pExecutor } from "@keymaster/window-network/window";
-import { BITFS_COORDINATOR_CLIENT_BINDING_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, MSFILE_SERVICE_CAPABILITY, OWNED_RESOURCE_ACCESS_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, P2PKH_PROTOCOL_SPEND_CAPABILITY, STORAGE_FILE_CLIENTS_CAPABILITY, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
+import { BITFS_COORDINATOR_CLIENT_BINDING_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, MSFILE_SERVICE_CAPABILITY, OWNED_RESOURCE_ACCESS_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, P2PKH_PROTOCOL_SPEND_CAPABILITY, type PluginDatabaseConnection, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
 import { MSFILE_CONTENT_CAPABILITY } from "../../msfileContent.js";
 import { MsFileResourceProvider } from "../../MsFileResourceContext.js";
 import { BitfsBuyPage } from "../../MsFileHomeFileWidget.js";
@@ -40,9 +41,8 @@ const bitfs = {
     configureBitfsDebug(diagnosticsEnabled);
     ctx.onDispose(() => configureBitfsDebug(false));
     const coordinator = ctx.capability(BITFS_COORDINATOR_CLIENT_BINDING_CAPABILITY).bind(ctx.consumer, ctx.scope);
-    const files = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY);
-    const staging = files.bind(ctx.consumer, ctx.scope, "");
-    const journal = files.bind(ctx.consumer, ctx.scope, "journal");
+    let boundDatabase: Promise<PluginDatabaseConnection> | undefined;
+    const database = () => boundDatabase ??= ownDatabase(ctx.consumer, ctx.scope);
     const content = ctx.capability(MSFILE_CONTENT_CAPABILITY);
     const fileService = ctx.capability(MSFILE_SERVICE_CAPABILITY);
     const service = createBitfsWindowSettings(coordinator, ctx.scope.signal);
@@ -52,12 +52,12 @@ const bitfs = {
     });
     const lane = new BitfsP2pLane(() => ctx.optionalCapability(P2PKH_PROTOCOL_SPEND_CAPABILITY));
     const buyer = createBitfsBuyerWindowRuntime({
-      coordinator, service, content, staging, journal, lifecycle: ctx.scope.signal,
+      coordinator, service, content, database, lifecycle: ctx.scope.signal,
       lane: (operation, signal) => lane.handle(operation, signal),
     });
     lane.buyer = buyer;
     const streamSeedBuyer = createStreamSeedBuyerWindowRuntime({
-      coordinator, service, content, staging, journal, lifecycle: ctx.scope.signal,
+      coordinator, service, content, database, lifecycle: ctx.scope.signal,
       lane: (operation, signal) => lane.handle(operation, signal),
       programStreamId: seed => streamSeedBuyer.programStreamId(seed),
     });

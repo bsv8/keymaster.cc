@@ -1,4 +1,4 @@
-import type { BorrowedModuleFileStore, VaultWalletState, WocService } from "@keymaster/contracts";
+import type { PluginDatabaseConnection, VaultWalletState, WocService } from "@keymaster/contracts";
 import type { MessageBus } from "webloom-framework";
 import { createP2pkhTransactionSync } from "./p2pkhTransactionSync.js";
 import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
@@ -11,12 +11,12 @@ import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/
  */
 export function createP2pkhCoordinatorTasks(input: {
   walletState: VaultWalletState;
-  storage: BorrowedModuleFileStore;
+  database: PluginDatabaseConnection;
   woc: WocService;
   isNetworkEnabled?: (network: "main" | "test") => boolean;
   messageBus?: MessageBus;
 }) {
-  const getStore = async () => createP2pkhStateRepository(await openP2pkhStateRepository(input.storage));
+  const getStore = async () => createP2pkhStateRepository(await openP2pkhStateRepository(input.database));
   const sync = createP2pkhTransactionSync({
     getStore,
     getResources: async () => (await getStore()).listAddresses().then((resources) => resources.filter((resource) => input.isNetworkEnabled?.(resource.network) ?? true)),

@@ -35,8 +35,6 @@ import type {
 } from "./webloom.js";
 import type { I18nPluginResources } from "./i18n.js";
 import type { PluginBusinessContribution } from "./business.js";
-import type { PluginStorageDeclaration } from "./storage/access.js";
-import type { BorrowedModuleFileStore } from "./storage/files.js";
 import type { PluginPermission } from "./keymasterLifecycle.js";
 
 /**
@@ -65,12 +63,12 @@ export type RuntimeUnitDependency = WebLoomRuntimeUnitDependency;
 /** 公开契约保留真实能力和方法策略，钱包目录只保存可序列化的身份与来源。 */
 export function runtimeUnit(
   contract: import("webloom-framework").PluginContract & Pick<RuntimeUnitDescriptor,
-    "scopeKind" | "storage" | "storages" | "connect"> & { unitId: string; runtime: RuntimeKind },
+    "scopeKind" | "connect"> & { unitId: string; runtime: RuntimeKind },
   privateProvides?: readonly CapabilityDescriptor[],
 ): RuntimeUnitDescriptor {
-  const { unitId, runtime, scopeKind, storage, storages, connect } = contract;
+  const { unitId, runtime, scopeKind, connect } = contract;
   return {
-    id: unitId, runtime, scopeKind, storage, storages, connect,
+    id: unitId, runtime, scopeKind, connect,
     views: contract.views as RuntimeUnitDescriptor["views"], events: contract.events, resources: contract.resources,
     provides: [...contract.provides, ...(contract.events ?? []).map(eventApi), ...(contract.views ?? []).map(viewApi)],
     ...(privateProvides ? { privateProvides } : {}),
@@ -154,10 +152,6 @@ export interface RuntimeUnitDescriptor extends Omit<
   readonly business?: PluginBusinessContribution;
   /** 本单元申请的权限。 */
   readonly permissions?: readonly PluginPermission[];
-  /** 本单元的存储声明。 */
-  readonly storage?: PluginStorageDeclaration;
-  /** 同一单元需要多个 purpose/scope 时使用的命名声明。 */
-  readonly storages?: readonly PluginStorageDeclaration[];
   /** Explicit external Connect V1 methods; internal capabilities are never published implicitly. */
   readonly connect?: { readonly providerMethods: readonly (ProtocolMethod | import("keymaster-connect/protocol").ProtocolMethod)[] };
   /** 单元专属配置契约 / 部署默认值。 */
@@ -173,14 +167,6 @@ export interface PluginManifest extends Omit<
   "contribution" | "units"
 > {
 
-  /**
-   * 中央存储 V1 声明。内置模块可按 purpose 使用 owner 或 bucket 作用域；
-   * bucket 作用域只能由平台或已发布的内置模块绑定；
-   * 显式运行单元必须将完整 module/purpose/scope/authority/model 声明放入 unit.storage。
-   */
-  storage?: PluginStorageDeclaration;
-  /** 无显式 units 的插件可声明多个命名存储。 */
-  storages?: readonly PluginStorageDeclaration[];
   /**
    * 显式配置面（施工单 2026-07-08 001 硬切换；仅无 units 的兼容插件）。
    *

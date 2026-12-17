@@ -1,14 +1,14 @@
-import type { BorrowedModuleFileStore, CoordinatorResponse, P2pkhUtxoSnapshotResult, AssetDataChangedEvent } from "@keymaster/contracts";
+import type { PluginDatabaseConnection, CoordinatorResponse, P2pkhUtxoSnapshotResult, AssetDataChangedEvent } from "@keymaster/contracts";
 import { createP2pkhStateRepository, openP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
 import type { P2pkhUtxoSnapshotStore } from "./p2pkhUtxoSnapshot.js";
 
 type SnapshotInput = { ownerPublicKeyHex: string; network: "main" | "test" };
-export async function readWorkerP2pkhResource(storage: BorrowedModuleFileStore, input: SnapshotInput) {
-  const repository = createP2pkhStateRepository(await openP2pkhStateRepository(storage));
+export async function readWorkerP2pkhResource(connection: PluginDatabaseConnection, input: SnapshotInput) {
+  const repository = createP2pkhStateRepository(await openP2pkhStateRepository(connection));
   return repository.getResource(`p2pkh:${input.network}`);
 }
 interface SnapshotPorts {
-  storage: BorrowedModuleFileStore;
+  database: PluginDatabaseConnection;
   snapshots?: P2pkhUtxoSnapshotStore;
   assertFresh(): void;
   epoch(): string;
@@ -17,7 +17,7 @@ interface SnapshotPorts {
 /** P2PKH owns snapshot lookup and refresh; each await remains tied to one store/session. */
 export async function executeWorkerP2pkhSnapshot(requestId: string, input: SnapshotInput, refresh: boolean, ports: SnapshotPorts): Promise<CoordinatorResponse> {
   ports.assertFresh();
-  const resource = await readWorkerP2pkhResource(ports.storage, input);
+  const resource = await readWorkerP2pkhResource(ports.database, input);
   ports.assertFresh();
   const snapshots = ports.snapshots;
   if (!resource || !snapshots) return { requestId, sessionEpoch: ports.epoch(), ack: { status: "ok" }, operationResult: { hasResult: false, funds: null, seq: null, syncedAt: null } satisfies P2pkhUtxoSnapshotResult };

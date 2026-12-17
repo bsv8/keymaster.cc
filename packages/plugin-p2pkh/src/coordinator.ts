@@ -1,7 +1,8 @@
 export { createP2pkhCoordinatorTasks } from "./p2pkhCoordinatorTasks.js";
 export { openP2pkhStateRepository, createP2pkhStateRepository, disposeP2pkhStateRepository } from "./storage/p2pkhStateRepository.js";
-export { createP2pkhFileRepository } from "./storage/p2pkhFileRepository.js";
-export type { P2pkhFileRepositoryHandle } from "./storage/p2pkhFileRepository.js";
+export { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
+export type { P2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
+export { p2pkhDatabaseDefinition } from "./database.js";
 export { createP2pkhProviderRegistry } from "./p2pkhProviderRegistry.js";
 export { createP2pkhTransactionSync, P2PKH_TRANSACTIONS_SYNC_TASK } from "./p2pkhTransactionSync.js";
 export { createP2pkhUtxoSnapshotStore, mergeP2pkhUnspentFacts } from "./p2pkhUtxoSnapshot.js";

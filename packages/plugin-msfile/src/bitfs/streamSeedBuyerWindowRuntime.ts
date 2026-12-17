@@ -15,6 +15,9 @@ import { createBitfsBuyerWindowSupport, type BitfsBuyerWindowRuntimeOptions } fr
 import { createBitfsPurchaseTasks } from "./purchaseTasks.js";
 import { createStreamSeedPurchase, StreamSeedPurchaseError, type StreamSeedVerifiedQuote } from "./streamSeedPurchase.js";
 import { createStreamSeedStore, type StreamSeedStore } from "./streamSeedStore.js";
+import { idbRequest } from "@keymaster/runtime/storage";
+import { STREAM_PROGRAM_QUOTES_STORE } from "./database.js";
+import { dbConflict, resolveConnection } from "../storage/rowStore.js";
 
 type ControlOffer = Extract<MsFileP2pLaneOperation, { type: "streamseed-control-buyer-offer" }>;
 type WireEvent = { type?: string; sessionId?: unknown; frame?: unknown; bytesIn?: unknown; reason?: unknown; remotePublicKeyHex?: unknown };
@@ -72,9 +75,9 @@ const RETRY_DELAY_MS = 5_000;
 
 /** StreamSeed 节目级买方编排；每个节点仍由现有 BitFS buyer 负责资金和入库。 */
 export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOptions) {
-  const { coordinator, journal, lifecycle, lane } = options;
+  const { coordinator, database, lifecycle, lane } = options;
   const support = createBitfsBuyerWindowSupport(options);
-  const store = createStreamSeedStore({ content: options.content, journal });
+  const store = createStreamSeedStore({ content: options.content, database });
   const programs = new Map<string, ProgramState>();
   const pendingFollows = new Map<string, Promise<MsFileStreamSeedProgramSnapshot>>();
   const controlDemands = new Map<string, string>();
@@ -102,11 +105,6 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
     });
     program.tail = run.catch(() => undefined);
     return run;
-  }
-
-  function quotePaths(streamIdHex: string, sellerPublicKeyHex: string, quoteDigestHex: string) {
-    const base = `streamseed/buyer/programs/${streamIdHex}/${sellerPublicKeyHex}/${quoteDigestHex}`;
-    return { bytes: `${base}.cbor`, meta: `${base}.json` };
   }
 
   function decodeMessageIdHex(messageId: string): string {
@@ -164,66 +162,62 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
       endNodeSeedHashHex: bytesToHex(quote.body.endNodeSeedHash),
       quoteDigestHex: quote.quoteDigestHex,
     };
-    const paths = quotePaths(program.streamIdHex, seller, quote.quoteDigestHex);
-    const priorMeta = await journal.get(paths.meta);
-    const priorBytes = await journal.get(paths.bytes);
-    if (priorBytes && !sameBytes(priorBytes.bytes, quote.bytes)) throw new Error("同一 StreamSeed 卖方报价路径已绑定不同 exact bytes");
-    if (!priorBytes) {
-      try { await journal.put(paths.bytes, quote.bytes.slice(), { ifNoneMatch: true }); }
-      catch (error) { if (!isCas(error)) throw error; }
+    const quoteKey: [string, string, string] = [program.streamIdHex, seller, quote.quoteDigestHex];
+    const connection = await resolveConnection(database);
+    const prior = await connection.run([STREAM_PROGRAM_QUOTES_STORE], "readonly", (tx) =>
+      idbRequest(tx.objectStore(STREAM_PROGRAM_QUOTES_STORE).get(quoteKey) as IDBRequest<{ meta: PersistedQuoteMeta; bytes: Uint8Array } | undefined>));
+    if (prior && !sameBytes(prior.bytes, quote.bytes)) throw new Error("同一 StreamSeed 卖方报价路径已绑定不同 exact bytes");
+    if (prior && JSON.stringify(prior.meta) !== JSON.stringify(meta)) throw new Error("StreamSeed ProgramQuote 元数据与 exact bytes 不一致");
+    if (!prior) {
+      try {
+        await connection.run([STREAM_PROGRAM_QUOTES_STORE], "readwrite", async (tx) => {
+          const store = tx.objectStore(STREAM_PROGRAM_QUOTES_STORE);
+          const raced = await idbRequest(store.get(quoteKey) as IDBRequest<unknown>);
+          if (raced !== undefined) throw dbConflict("StreamSeed ProgramQuote already exists");
+          await idbRequest(store.put({ streamId: quoteKey[0], sellerPublicKeyHex: quoteKey[1], quoteDigestHex: quoteKey[2], meta, bytes: quote.bytes.slice() }) as IDBRequest<IDBValidKey>);
+        });
+      } catch (error) { if (!isCas(error)) throw error; }
     }
-    const committedBytes = await journal.get(paths.bytes);
-    if (!committedBytes || !sameBytes(committedBytes.bytes, quote.bytes)) throw new Error("StreamSeed ProgramQuote exact bytes 持久化校验失败");
-    const encoded = new TextEncoder().encode(`${JSON.stringify(meta, null, 2)}\n`);
-    if (priorMeta && !sameBytes(priorMeta.bytes, encoded)) throw new Error("StreamSeed ProgramQuote 元数据与 exact bytes 不一致");
-    if (!priorMeta) {
-      try { await journal.put(paths.meta, encoded, { ifNoneMatch: true }); }
-      catch (error) { if (!isCas(error)) throw error; }
-    }
+    const committed = await connection.run([STREAM_PROGRAM_QUOTES_STORE], "readonly", (tx) =>
+      idbRequest(tx.objectStore(STREAM_PROGRAM_QUOTES_STORE).get(quoteKey) as IDBRequest<{ bytes: Uint8Array } | undefined>));
+    if (!committed || !sameBytes(committed.bytes, quote.bytes)) throw new Error("StreamSeed ProgramQuote exact bytes 持久化校验失败");
   }
 
   async function restoreQuotes(program: ProgramState): Promise<void> {
     const settings = await options.service.getBitfsBuyerSettings();
-    let cursor: string | undefined;
-    do {
-      const page = await journal.list({ prefix: `streamseed/buyer/programs/${program.streamIdHex}/`, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
-      for (const file of page.files) {
-        if (!file.path.endsWith(".json")) continue;
-        const metaObject = await journal.get(file.path);
-        if (!metaObject) continue;
-        const meta = parseQuoteMeta(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(metaObject.bytes)));
-        if (meta.streamIdHex !== program.streamIdHex || meta.demandIdHex !== program.snapshot.demandIdHex
-          || meta.demandDigestHex !== program.snapshot.demandDigestHex) continue;
-        const bytesObject = await journal.get(file.path.slice(0, -5) + ".cbor");
-        if (!bytesObject) throw new Error("StreamSeed ProgramQuote 元数据缺少 exact bytes");
-        let quote: StreamSeedVerifiedQuote;
-        try {
-          quote = await program.purchase.acceptProgramQuote({
-            frame: bytesObject.bytes,
-            remotePublicKeyHex: meta.sellerPublicKeyHex,
-            programSeedHashHex: program.streamIdHex,
-            demandIdHex: meta.demandIdHex,
-            demandDigestHex: meta.demandDigestHex,
-            maxFullBlockPriceSatoshis: BigInt(settings.maxFullBlockPriceSatoshis),
-          });
-        } catch (error) {
-          if (error instanceof StreamSeedPurchaseError && error.code === CONTROL_ERROR_CODES.QUOTE_EXPIRED) {
-            program.expiredSellers.add(meta.sellerPublicKeyHex);
-            continue;
-          }
-          if (error instanceof StreamSeedPurchaseError && error.code === CONTROL_ERROR_CODES.PRICE_MISMATCH) continue;
-          throw error;
+    const connection = await resolveConnection(database);
+    const rows = await connection.run([STREAM_PROGRAM_QUOTES_STORE], "readonly", (tx) =>
+      idbRequest(tx.objectStore(STREAM_PROGRAM_QUOTES_STORE).getAll(IDBKeyRange.bound([program.streamIdHex, "", ""], [program.streamIdHex, "\uffff", "\uffff"])) as IDBRequest<Array<{ meta: unknown; bytes: Uint8Array }>>));
+    for (const row of rows) {
+      const meta = parseQuoteMeta(row.meta);
+      if (meta.streamIdHex !== program.streamIdHex || meta.demandIdHex !== program.snapshot.demandIdHex
+        || meta.demandDigestHex !== program.snapshot.demandDigestHex) continue;
+      let quote: StreamSeedVerifiedQuote;
+      try {
+        quote = await program.purchase.acceptProgramQuote({
+          frame: row.bytes,
+          remotePublicKeyHex: meta.sellerPublicKeyHex,
+          programSeedHashHex: program.streamIdHex,
+          demandIdHex: meta.demandIdHex,
+          demandDigestHex: meta.demandDigestHex,
+          maxFullBlockPriceSatoshis: BigInt(settings.maxFullBlockPriceSatoshis),
+        });
+      } catch (error) {
+        if (error instanceof StreamSeedPurchaseError && error.code === CONTROL_ERROR_CODES.QUOTE_EXPIRED) {
+          program.expiredSellers.add(meta.sellerPublicKeyHex);
+          continue;
         }
-        if (quote.quoteDigestHex !== meta.quoteDigestHex || quote.body.expiresAtMs.toString(10) !== meta.expiresAtMs
-          || quote.body.fullBlockPriceSatoshis.toString(10) !== meta.blockPriceSatoshis || quote.body.hasEnd !== meta.hasEnd
-          || quote.body.endNodeId.toString(10) !== meta.endNodeId || bytesToHex(quote.body.endNodeSeedHash) !== meta.endNodeSeedHashHex) {
-          throw new Error("StreamSeed ProgramQuote 恢复元数据与验签正文不一致");
-        }
-        program.quotes.set(meta.sellerPublicKeyHex, quote);
-      program.expiredSellers.delete(meta.sellerPublicKeyHex);
+        if (error instanceof StreamSeedPurchaseError && error.code === CONTROL_ERROR_CODES.PRICE_MISMATCH) continue;
+        throw error;
       }
-      cursor = page.nextCursor;
-    } while (cursor !== undefined);
+      if (quote.quoteDigestHex !== meta.quoteDigestHex || quote.body.expiresAtMs.toString(10) !== meta.expiresAtMs
+        || quote.body.fullBlockPriceSatoshis.toString(10) !== meta.blockPriceSatoshis || quote.body.hasEnd !== meta.hasEnd
+        || quote.body.endNodeId.toString(10) !== meta.endNodeId || bytesToHex(quote.body.endNodeSeedHash) !== meta.endNodeSeedHashHex) {
+        throw new Error("StreamSeed ProgramQuote 恢复元数据与验签正文不一致");
+      }
+      program.quotes.set(meta.sellerPublicKeyHex, quote);
+      program.expiredSellers.delete(meta.sellerPublicKeyHex);
+    }
   }
 
   async function restoreNodeRequests(program: ProgramState): Promise<void> {
@@ -438,7 +432,7 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
       }
       const buyer = task.buyer ?? createNodeBuyer(program, task, quote);
       task.buyer = buyer;
-      const purchaseTasks = await createBitfsPurchaseTasks(journal, support.identity().owner, task.nodeSeedHashHex).list();
+      const purchaseTasks = await createBitfsPurchaseTasks(database, support.identity().owner, task.nodeSeedHashHex).list();
       const activeTask = purchaseTasks.some(row => row.state === "active");
       await (activeTask || (task.restored && purchaseTasks.length > 0) ? buyer.resume(task.nodeSeedHashHex, true) : buyer.download(task.nodeSeedHashHex, true));
       const accepted = buyer.registerOffer({
@@ -497,7 +491,7 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
       async publishDemand(seedHashHex, signal, onPrepared) {
         signal.throwIfAborted();
         if (!program.snapshot.requestMessageId || program.snapshot.expiresAtMs === null) throw new Error("StreamSeed 节目级请求缺失");
-        await purchaseDestinations(journal).bind(seedHashHex, program.snapshot.requestMessageId);
+        await purchaseDestinations(database).bind(seedHashHex, program.snapshot.requestMessageId);
         onPrepared(program.snapshot.requestMessageId);
         return { requestMessageId: program.snapshot.requestMessageId, expiresAtMs: program.snapshot.expiresAtMs };
       },
@@ -537,7 +531,7 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
     const { seedHashHex, blockHashes, manifest } = verified;
     // 购买方从节目级原请求恢复（绑定在 publishDemand 时写入）；无应用绑定即钱包发起。
     const initiator = program.snapshot.requestMessageId
-      ? await purchaseDestinations(journal).read(seedHashHex, program.snapshot.requestMessageId)
+      ? await purchaseDestinations(database).read(seedHashHex, program.snapshot.requestMessageId)
       : undefined;
     await options.content.commit({
       seedHashHex,

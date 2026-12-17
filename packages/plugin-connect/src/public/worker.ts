@@ -7,13 +7,12 @@ import {
   MSFILE_CONNECT_FILES_CAPABILITY,
   MSFILE_SERVICE_CAPABILITY,
   P2PKH_WORKER_TRANSFER_CAPABILITY,
-  SETTINGS_SERVICE_CAPABILITY, STORAGE_FILE_CLIENTS_CAPABILITY,
+  SETTINGS_SERVICE_CAPABILITY,
   VAULT_WALLET_STATE_CAPABILITY,
   VAULT_WORKER_CRYPTO_CAPABILITY,
   WOC_CAPABILITY,
   WOC_WORKER_BROADCAST_CAPABILITY,
 } from "@keymaster/contracts";
-import { CONNECT_STORAGE_DECLARATIONS } from "./protocolStorageDeclarations.js";
 
 export default definePluginContract({
   id: "protocol",
@@ -34,10 +33,8 @@ export default definePluginContract({
     "application.sign_payment",
   ] },
   provides: [CONNECT_APP_SOURCE_BATCH_CAPABILITY],
-  storages: [CONNECT_STORAGE_DECLARATIONS.files],
   dependencies: [
-    { capability: SETTINGS_SERVICE_CAPABILITY, sourceRuntime: "shared-worker", reason: "钱包用户偏好" },
-    { capability: STORAGE_FILE_CLIENTS_CAPABILITY, sourceRuntime: "shared-worker", reason: "Connect 唯一业务仓储" },
+    { capability: SETTINGS_SERVICE_CAPABILITY, sourceRuntime: "shared-worker", reason: "应用打开方式等标量设置" },
     { capability: VAULT_WALLET_STATE_CAPABILITY, sourceRuntime: "shared-worker", reason: "Worker 钱包身份与运行世代" },
     { capability: P2PKH_WORKER_TRANSFER_CAPABILITY, sourceRuntime: "shared-worker", optional: true, reason: "通过已绑定的 Worker 转账能力执行付款" },
     { capability: VAULT_WORKER_CRYPTO_CAPABILITY, sourceRuntime: "shared-worker", reason: "Vault 独占的受控密码学句柄" },

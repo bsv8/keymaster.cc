@@ -7,7 +7,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowRight, Check, ChevronRight, Copy, Cpu, Lightbulb, LoaderCircle, Plus, Search, Square, Wrench, X } from "lucide-react";
 import { router } from "@keymaster/runtime";
-import type { AiRuntime } from "./runtime.js";
+import type { AiRuntime, ConversationSummary } from "./runtime.js";
 import { listModels } from "./providers.js";
 import type { Conversation, Message, Model } from "./types.js";
 
@@ -193,14 +193,30 @@ export function SessionList({ runtime }: { runtime: AiRuntime }) {
   const { t: translate, language } = usePluginI18n();
   useAi(runtime);
   const [query, setQuery] = useState("");
-  const title = (item: Conversation) => item.messages.length === 0 && item.title === "新会话"
+  const [searchResults, setSearchResults] = useState<ConversationSummary[] | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  useEffect(() => {
+    const term = query.trim();
+    if (!term) { setSearchResults(null); return; }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void runtime.searchSummaries(term, 50).then(items => { if (!cancelled) setSearchResults(items); }).catch(error => { if (!cancelled) runtime.report(error); });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [query, runtime]);
+  const title = (item: ConversationSummary) => item.messageCount === 0 && item.title === "新会话"
     ? translate("ai.chat.newSession") : item.title;
-  return <div className="ai-session-list"><label className="ai-session-search"><Search size={13}/><input aria-label={translate("ai.chat.searchSessions")} placeholder={translate("ai.chat.searchSessions")} value={query} onChange={event => setQuery(event.target.value)}/></label>{runtime.conversations.filter(item => title(item).toLowerCase().includes(query.toLowerCase())).map(item => <div className={`ai-session-row${runtime.selectedId === item.id ? " is-active" : ""}`} key={item.id}><button className="ai-session-select" onClick={() => runtime.select(item.id)} title={title(item)}><span>{runtime.isRunning(item.id) && <LoaderCircle size={11} className="ai-spin"/>}{title(item)}</span><small>{time(language(), item.messages[item.messages.length - 1]?.createdAt ?? item.createdAt)}<span>{translate("ai.chat.messageCount", { count: item.messages.filter(message => message.role !== "tool").length })}</span></small></button><button className="ai-session-delete" disabled={runtime.busy(item.id)} aria-label={translate("ai.chat.deleteNamed", { value1: title(item) })} onClick={() => { if (window.confirm(translate("ai.chat.deleteConfirm"))) run(runtime, runtime.remove(item.id)); }}><X size={13}/></button></div>)}</div>;
+  const items = searchResults ?? runtime.summaries;
+  return <div className="ai-session-list"><label className="ai-session-search"><Search size={13}/><input aria-label={translate("ai.chat.searchSessions")} placeholder={translate("ai.chat.searchSessions")} value={query} onChange={event => setQuery(event.target.value)}/></label>{items.map(item => <div className={`ai-session-row${runtime.selectedId === item.id ? " is-active" : ""}`} key={item.id}><button className="ai-session-select" onClick={() => run(runtime, runtime.select(item.id))} title={title(item)}><span>{runtime.isRunning(item.id) && <LoaderCircle size={11} className="ai-spin"/>}{title(item)}</span><small>{time(language(), item.updatedAt)}<span>{translate("ai.chat.messageCount", { count: item.messageCount })}</span></small></button><button className="ai-session-delete" disabled={runtime.busy(item.id)} aria-label={translate("ai.chat.deleteNamed", { value1: title(item) })} onClick={() => { if (window.confirm(translate("ai.chat.deleteConfirm"))) run(runtime, runtime.remove(item.id)); }}><X size={13}/></button></div>)}{searchResults === null && runtime.hasMoreSummaries && <button type="button" className="ai-session-load-more" disabled={loadingMore} onClick={() => { setLoadingMore(true); void runtime.listSummariesPage().catch(error => runtime.report(error)).finally(() => setLoadingMore(false)); }}>{translate("ai.chat.loadMoreSessions")}</button>}</div>;
 }
 export function Conversations({ runtime }: { runtime: AiRuntime }) {
   const { t: translate, text } = usePluginI18n();
   useAi(runtime); const conversation = runtime.selected();
-  return <div className="ai-chat">{runtime.error && <p className="ai-chat-error" role="alert">{text(runtime.error)}</p>}{conversation ? <ConversationBody key={conversation.id} runtime={runtime} conversation={conversation}/> : <div className="ai-empty"><Cpu size={24}/><p>{translate("ai.chat.start")}</p><button type="button" onClick={() => run(runtime, runtime.create())}><Plus size={14}/>{translate("ai.chat.newSession")}</button></div>}</div>;
+  const selectedId = runtime.selectedId;
+  useEffect(() => {
+    if (selectedId && !runtime.selected()) run(runtime, runtime.loadConversation(selectedId));
+  }, [runtime, selectedId]);
+  return <div className="ai-chat">{runtime.error && <p className="ai-chat-error" role="alert">{text(runtime.error)}</p>}{conversation ? <ConversationBody key={conversation.id} runtime={runtime} conversation={conversation}/> : selectedId ? <div className="ai-empty"><p>{translate("ai.chat.loadingConversation")}</p></div> : <div className="ai-empty"><Cpu size={24}/><p>{translate("ai.chat.start")}</p><button type="button" onClick={() => run(runtime, runtime.create())}><Plus size={14}/>{translate("ai.chat.newSession")}</button></div>}</div>;
 }
 function ConversationBody({ runtime, conversation }: { runtime: AiRuntime; conversation: Conversation }) {
   const { t: translate } = usePluginI18n();

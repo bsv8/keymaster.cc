@@ -6,12 +6,12 @@
 //   - 重试只重放已持久化的 exact bytes，保证幂等；
 //   - 本模块不持有私钥、不解析池业务状态、不决定业务是否完成。
 
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import { idbRequest } from "@keymaster/runtime/storage";
+import { BITFS_TX_OUTBOX_STORE, BITFS_TX_RAW_STORE } from "./database.js";
+import { resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
 import { traceDev, isDefinitelyNotDispatchedBroadcastError } from "@keymaster/contracts";
 import { bitfsTxidHex } from "./txid.js";
 
-const TX_FORMAT = "keymaster.bitfs-tx";
-const TX_VERSION = 1;
 const ID_PATTERN = /^[0-9a-f]{64}$/u;
 
 /** 一笔 BitFS 交易在本地 outbox 中的状态。 */
@@ -68,64 +68,95 @@ export interface BitfsTransactionJournal {
   listTransactions(): Promise<BitfsTransactionRecord[]>;
 }
 
-export function createBitfsTransactionJournal(store: BorrowedModuleFileStore): BitfsTransactionJournal {
-  const rawPath = (txid: string) => `transactions/${assertId(txid)}.bin`;
-  const recordPath = (txid: string) => `transactions/${assertId(txid)}.json`;
-  const readRecord = async (txid: string): Promise<BitfsTransactionRecord | undefined> => {
-    const object = await store.get(recordPath(txid));
-    if (!object) return undefined;
-    let value: unknown;
-    try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(object.bytes)); } catch { throw new Error("BitFS 交易 outbox 索引损坏"); }
-    return parseRecord(value, txid);
+interface TxOutboxRow {
+  txid: string;
+  state: BitfsTransactionState;
+  submissionPath?: BitfsSubmissionPath;
+  attempts: number;
+  lastError?: string;
+  updatedAtMs: number;
+}
+
+interface TxRawRow {
+  txid: string;
+  bytes: Uint8Array;
+}
+
+function outboxToRecord(row: TxOutboxRow): BitfsTransactionRecord {
+  assertId(row.txid);
+  if (row.submissionPath !== undefined && row.submissionPath !== "wallet" && row.submissionPath !== "pool") throw new Error("BitFS submission path invalid");
+  if (!["prepared", "result-unknown", "confirmed", "failed"].includes(row.state)) throw new Error("BitFS 交易 outbox 状态错误");
+  if (!Number.isSafeInteger(row.attempts) || row.attempts < 0) throw new Error("BitFS 交易 outbox 尝试次数错误");
+  if (row.lastError !== undefined && row.lastError.length > 256) throw new Error("BitFS 交易 outbox 诊断文本过长");
+  return {
+    txid: row.txid,
+    ...(row.submissionPath ? { submissionPath: row.submissionPath } : {}),
+    state: row.state,
+    attempts: row.attempts,
+    updatedAt: iso(row.updatedAtMs),
+    ...(row.lastError === undefined ? {} : { lastError: row.lastError }),
+  };
+}
+
+export function createBitfsTransactionJournal(connectionProvider: ConnectionProvider): BitfsTransactionJournal {
+  const readRecordAt = async (tx: IDBTransaction, txid: string): Promise<BitfsTransactionRecord | undefined> => {
+    const row = await idbRequest(tx.objectStore(BITFS_TX_OUTBOX_STORE).get(txid) as IDBRequest<TxOutboxRow | undefined>);
+    return row === undefined ? undefined : outboxToRecord(row);
   };
   return {
     async putTransaction(txid, rawTx, nowMs, submissionPath) {
       assertId(txid);
       if (!(rawTx instanceof Uint8Array) || rawTx.byteLength === 0) throw new TypeError("BitFS 交易原文不能为空");
-      const prior = await store.get(rawPath(txid));
-      if (prior && !equal(prior.bytes, rawTx)) throw new Error("BitFS txid 已绑定不同交易字节");
-      if (!prior) await store.put(rawPath(txid), rawTx.slice(), { ifNoneMatch: true });
-      const committed = await store.get(rawPath(txid));
-      if (!committed || !equal(committed.bytes, rawTx)) throw new Error("BitFS 交易 outbox 持久化校验失败");
-      const existing = await readRecord(txid);
-      if (existing?.submissionPath && submissionPath && existing.submissionPath !== submissionPath) throw new Error("BitFS submission path conflicts with retained business context");
-      if (!existing) {
-        await store.put(recordPath(txid), encodeRecord({ txid, state: "prepared", attempts: 0, updatedAt: iso(nowMs), ...(submissionPath ? {submissionPath} : {}) }), { ifNoneMatch: true });
-      } else if (submissionPath && !existing.submissionPath) {
-        await store.put(recordPath(txid), encodeRecord({...existing, submissionPath}));
-      }
+      const connection = await resolveConnection(connectionProvider);
+      await connection.run([BITFS_TX_OUTBOX_STORE, BITFS_TX_RAW_STORE], "readwrite", async (tx) => {
+        const rawStore = tx.objectStore(BITFS_TX_RAW_STORE);
+        const outboxStore = tx.objectStore(BITFS_TX_OUTBOX_STORE);
+        const prior = await idbRequest(rawStore.get(txid) as IDBRequest<TxRawRow | undefined>);
+        if (prior && !equal(prior.bytes, rawTx)) throw new Error("BitFS txid 已绑定不同交易字节");
+        const existingRow = await idbRequest(outboxStore.get(txid) as IDBRequest<TxOutboxRow | undefined>);
+        const existing = existingRow === undefined ? undefined : outboxToRecord(existingRow);
+        if (existing?.submissionPath && submissionPath && existing.submissionPath !== submissionPath) throw new Error("BitFS submission path conflicts with retained business context");
+        if (!prior) await idbRequest(rawStore.put({ txid, bytes: rawTx.slice() } satisfies TxRawRow) as IDBRequest<IDBValidKey>);
+        if (!existing) {
+          await idbRequest(outboxStore.put({
+            txid, state: "prepared", attempts: 0, updatedAtMs: nowMs,
+            ...(submissionPath ? { submissionPath } : {}),
+          } satisfies TxOutboxRow) as IDBRequest<IDBValidKey>);
+        } else if (submissionPath && !existing.submissionPath) {
+          await idbRequest(outboxStore.put({ ...existingRow!, submissionPath } satisfies TxOutboxRow) as IDBRequest<IDBValidKey>);
+        }
+      });
     },
     async getTransaction(txid) {
-      const object = await store.get(rawPath(txid));
-      return object?.bytes.slice();
+      const connection = await resolveConnection(connectionProvider);
+      const row = await connection.run([BITFS_TX_RAW_STORE], "readonly", (tx) =>
+        idbRequest(tx.objectStore(BITFS_TX_RAW_STORE).get(txid) as IDBRequest<TxRawRow | undefined>));
+      return row?.bytes.slice();
     },
-    getTransactionRecord: readRecord,
+    async getTransactionRecord(txid) {
+      const connection = await resolveConnection(connectionProvider);
+      return connection.run([BITFS_TX_OUTBOX_STORE], "readonly", (tx) => readRecordAt(tx, txid));
+    },
     async markTransaction(input) {
-      const existing = await readRecord(input.txid);
-      if (!existing) throw new Error("BitFS 交易尚未进入 outbox");
-      await store.put(recordPath(input.txid), encodeRecord({
-        txid: input.txid,
-        ...(existing.submissionPath ? {submissionPath: existing.submissionPath} : {}),
-        state: input.state,
-        attempts: input.attempts,
-        updatedAt: iso(input.nowMs),
-        ...(input.lastError === undefined ? {} : { lastError: input.lastError.slice(0, 256) }),
-      }));
+      const connection = await resolveConnection(connectionProvider);
+      await connection.run([BITFS_TX_OUTBOX_STORE], "readwrite", async (tx) => {
+        const existing = await readRecordAt(tx, input.txid);
+        if (!existing) throw new Error("BitFS 交易尚未进入 outbox");
+        await idbRequest(tx.objectStore(BITFS_TX_OUTBOX_STORE).put({
+          txid: input.txid,
+          ...(existing.submissionPath ? { submissionPath: existing.submissionPath } : {}),
+          state: input.state,
+          attempts: input.attempts,
+          updatedAtMs: input.nowMs,
+          ...(input.lastError === undefined ? {} : { lastError: input.lastError.slice(0, 256) }),
+        } satisfies TxOutboxRow) as IDBRequest<IDBValidKey>);
+      });
     },
     async listTransactions() {
-      const records: BitfsTransactionRecord[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await store.list({ prefix: "transactions/", limit: 200, ...(cursor === undefined ? {} : { cursor }) });
-        for (const file of page.files) {
-          const match = /^transactions\/([0-9a-f]{64})\.json$/u.exec(file.path);
-          if (!match) continue;
-          const record = await readRecord(match[1]!);
-          if (record) records.push(record);
-        }
-        cursor = page.nextCursor;
-      } while (cursor !== undefined);
-      return records;
+      const connection = await resolveConnection(connectionProvider);
+      const rows = await connection.run([BITFS_TX_OUTBOX_STORE], "readonly", (tx) =>
+        idbRequest(tx.objectStore(BITFS_TX_OUTBOX_STORE).getAll() as IDBRequest<TxOutboxRow[]>));
+      return rows.map(outboxToRecord);
     },
   };
 }
@@ -268,36 +299,6 @@ export class BitfsTransactionBroadcaster {
       nowMs: this.deps.nowMs(),
     });
   }
-}
-
-function parseRecord(value: unknown, expectedTxid: string): BitfsTransactionRecord {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("BitFS 交易 outbox 索引格式错误");
-  const row = value as Record<string, unknown>;
-  const keys = ["format", "version", "txid", "state", "attempts", "updatedAt", "lastError", "submissionPath"];
-  if (Object.keys(row).some((key) => !keys.includes(key))
-    || row.format !== TX_FORMAT
-    || row.version !== TX_VERSION
-    || row.txid !== assertId(expectedTxid)) throw new Error("BitFS 交易 outbox 索引格式错误");
-  if (row.submissionPath !== undefined && row.submissionPath !== "wallet" && row.submissionPath !== "pool") throw new Error("BitFS submission path invalid");
-  const states: BitfsTransactionState[] = ["prepared", "result-unknown", "confirmed", "failed"];
-  if (!states.includes(row.state as BitfsTransactionState)) throw new Error("BitFS 交易 outbox 状态错误");
-  if (!Number.isSafeInteger(row.attempts) || (row.attempts as number) < 0) throw new Error("BitFS 交易 outbox 尝试次数错误");
-  const updatedAt = String(row.updatedAt);
-  if (!Number.isFinite(Date.parse(updatedAt)) || new Date(Date.parse(updatedAt)).toISOString() !== updatedAt) throw new Error("BitFS 交易 outbox 时间错误");
-  const lastError = row.lastError === undefined ? undefined : String(row.lastError);
-  if (lastError !== undefined && lastError.length > 256) throw new Error("BitFS 交易 outbox 诊断文本过长");
-  return {
-    txid: expectedTxid,
-    ...(row.submissionPath ? {submissionPath: row.submissionPath as BitfsSubmissionPath} : {}),
-    state: row.state as BitfsTransactionState,
-    attempts: row.attempts as number,
-    updatedAt,
-    ...(lastError === undefined ? {} : { lastError }),
-  };
-}
-
-function encodeRecord(record: Omit<BitfsTransactionRecord, "lastError"> & { lastError?: string }): Uint8Array {
-  return new TextEncoder().encode(`${JSON.stringify({ format: TX_FORMAT, version: TX_VERSION, ...record }, null, 2)}\n`);
 }
 
 function canonicalTxid(rawTx: Uint8Array): string {

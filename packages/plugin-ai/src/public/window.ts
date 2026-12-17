@@ -5,12 +5,10 @@ import {
   BITFS_WINDOW_CAPABILITY,
   BREADCRUMB_REGISTRY_CAPABILITY,
   BUSINESS_REGISTRY_CAPABILITY,
-  CENTRAL_STORAGE_DECLARATIONS,
   I18N_SERVICE_CAPABILITY,
   MSFILE_SERVICE_CAPABILITY,
   PAGE_UI_REGISTRY_CAPABILITY,
   PAGE_UI_RENDERER_CAPABILITY,
-  STORAGE_FILE_CLIENTS_CAPABILITY,
   VAULT_LOCAL_SECRET_CAPABILITY,
   VAULT_WALLET_STATE_CAPABILITY,
 } from "@keymaster/contracts";
@@ -23,9 +21,7 @@ export default definePluginContract({
   scopeKind: "owner-session",
   views: Object.values(views),
   provides: [],
-  storages: [CENTRAL_STORAGE_DECLARATIONS.aiState],
   dependencies: [
-    { capability: STORAGE_FILE_CLIENTS_CAPABILITY, reason: "AI 本地加密数据" },
     { capability: VAULT_LOCAL_SECRET_CAPABILITY, reason: "按钱包身份封装密钥与会话" },
     { capability: VAULT_WALLET_STATE_CAPABILITY, reason: "绑定当前身份及运行世代" },
     { capability: PAGE_UI_REGISTRY_CAPABILITY, reason: "设置、会话和首启配置" },

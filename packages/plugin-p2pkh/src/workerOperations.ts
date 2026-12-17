@@ -1,5 +1,5 @@
 import { createLogger, defineWorkerRequestRoute, traceDev, type LogContext } from "@keymaster/contracts";
-import type { BorrowedModuleFileStore, CoordinatorClientRequest, CoordinatorResponse, P2pkhProtocolCommandResult,
+import type { PluginDatabaseConnection, CoordinatorClientRequest, CoordinatorResponse, P2pkhProtocolCommandResult,
  P2pkhTransactionBroadcastProvider, VaultWalletState } from "@keymaster/contracts";
 import type { createP2pkhWorkerRuntime } from "./worker.js";
 import { executeWorkerP2pkhSnapshot, readWorkerP2pkhResource } from "./workerSnapshotExecutor.js";
@@ -15,7 +15,7 @@ type Input = {ownerPublicKeyHex: string; network: "main" | "test"};
 type Request<K extends CoordinatorClientRequest["kind"]> = Extract<CoordinatorClientRequest, {kind: K}>;
 export interface P2pkhWorkerOperationPorts {
  domain: ReturnType<typeof createP2pkhWorkerRuntime>; walletState: VaultWalletState; network(): "main" | "test";
- storage(): BorrowedModuleFileStore; available(): boolean; blocked(requestId: string): CoordinatorResponse;
+ database(): PluginDatabaseConnection; available(): boolean; blocked(requestId: string): CoordinatorResponse;
  broadcastLease<T>(execute: () => Promise<T>): Promise<T>; provider(): P2pkhTransactionBroadcastProvider | undefined;
  changed(event: {type: "asset.data-changed"; providerId: string; publicKeyHex: string; kinds: string[]; utxoSeqs?: {main?: number; test?: number}}): void;
 }
@@ -59,22 +59,22 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
    if (now.status !== "unlocked" || now.sessionEpoch !== session.sessionEpoch || now.activePublicKeyHex?.toLowerCase() !== owner.toLowerCase()
     || ports.domain.snapshots() !== snapshots) throw new Error("P2PKH operation session revoked"); ports.domain.binding()?.assertActive();}};
  }
- const ensureResources = (owner: string, network: "main" | "test") => ensureWorkerP2pkhResources(ports.storage(), owner, network);
+ const ensureResources = (owner: string, network: "main" | "test") => ensureWorkerP2pkhResources(ports.database(), owner, network);
  async function resource(owner: string, network: "main" | "test") {const captured = capture(owner); captured.assertFresh();
-  const result = await readWorkerP2pkhResource(ports.storage(), {ownerPublicKeyHex: owner, network}); captured.assertFresh(); return result;}
- async function refresh(signal?: AbortSignal, storage = ports.storage(), assertActive: () => void = () => undefined) {
+  const result = await readWorkerP2pkhResource(ports.database(), {ownerPublicKeyHex: owner, network}); captured.assertFresh(); return result;}
+ async function refresh(signal?: AbortSignal, database = ports.database(), assertActive: () => void = () => undefined) {
   const owner = ports.walletState.snapshot().activePublicKeyHex; if (!owner || !ports.domain.snapshots()) return {};
-  const captured = capture(owner); return refreshWorkerP2pkhResources({storage, ownerPublicKeyHex: owner, bsvNetwork: ports.network(), snapshots: captured.snapshots!,
+  const captured = capture(owner); return refreshWorkerP2pkhResources({database, ownerPublicKeyHex: owner, bsvNetwork: ports.network(), snapshots: captured.snapshots!,
    assertFresh() {assertActive(); captured.assertFresh();}}, signal);
  }
- async function protocolProtection(input: Input) {return readWorkerProtocolProtection(ports.storage(), input.ownerPublicKeyHex, input.network);}
+ async function protocolProtection(input: Input) {return readWorkerProtocolProtection(ports.database(), input.ownerPublicKeyHex, input.network);}
  async function snapshot(requestId: string, input: Input, refreshing: boolean): Promise<CoordinatorResponse> {
   if (!ports.available()) return ports.blocked(requestId); const captured = capture(input.ownerPublicKeyHex); captured.assertFresh();
-  const storage = ports.storage(); if (refreshing) await ensureWorkerP2pkhResources(storage, input.ownerPublicKeyHex, ports.network());
-  return executeWorkerP2pkhSnapshot(requestId, input, refreshing, {storage, snapshots: captured.snapshots, epoch, assertFresh: captured.assertFresh, publish: ports.changed});
+  const database = ports.database(); if (refreshing) await ensureWorkerP2pkhResources(database, input.ownerPublicKeyHex, ports.network());
+  return executeWorkerP2pkhSnapshot(requestId, input, refreshing, {database, snapshots: captured.snapshots, epoch, assertFresh: captured.assertFresh, publish: ports.changed});
  }
  async function abortNotDispatched(request: Request<"p2pkh.broadcast">, reason: string) {
-  const repository = createP2pkhStateRepository(await openP2pkhStateRepository(ports.storage()));
+  const repository = createP2pkhStateRepository(await openP2pkhStateRepository(ports.database()));
   await repository.abortUnattemptedLocalSubmission?.({submissionId: request.submissionId, reason});
  }
  // This caller owns submission outcomes. The allocation component never calls
@@ -87,8 +87,8 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
    try {
     const captured = capture(request.ownerPublicKeyHex); captured.assertFresh();
     const submission = request.submission; if (!submission?.managerAllocationId) throw new Error("Wallet allocation required");
-    const manager = createP2pkhUtxoManager({files: ports.storage()});
-    const transactions = createP2pkhSubmissionRuntime(ports.storage());
+    const manager = createP2pkhUtxoManager({connection: ports.database()});
+    const transactions = createP2pkhSubmissionRuntime(ports.database());
     const scope = {ownerPublicKeyHex: request.ownerPublicKeyHex, network: request.network, submissionId: request.submissionId};
     const exact = {...scope, allocationId: submission.managerAllocationId, rawTxHex: submission.rawTxHex};
     const retained = transactions.assertExact(exact);
@@ -100,7 +100,7 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
     transactions.beginDispatch(exact);
     const response = await executeWorkerP2pkhBroadcast(requestId, {...request, submission: {...submission, managerAllocationId: submission.managerAllocationId}}, {
      assertFresh: captured.assertFresh, provider: ports.provider() ?? ports.domain.registry()?.getBroadcastProvider("woc", request.network),
-     storage: ports.storage, sessionEpoch: epoch, abortNotDispatched, publishChanged: ports.changed,
+     database: ports.database, sessionEpoch: epoch, abortNotDispatched, publishChanged: ports.changed,
     });
     captured.assertFresh();
     const outcome = response.operationResult as {status?: string; providerCode?: string} | undefined;
@@ -109,13 +109,13 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
      const utxos = p2pkhUtxosFromTransaction(submission.rawTxHex, scope);
      if (utxos.length) await manager.injectP2pkhUtxos({...scope, utxos, diagnostic: requestDiagnostic(request)});
      try {
-      const evidence = createWorkerProtocolEvidence(ports.storage()), protocol = await evidence.getProtocolSubmission(scope.submissionId);
-      if (protocol) await evidence.putProtocolSubmission({...protocol, status: "broadcast-pending-woc", updatedAt: new Date().toISOString()});
+      const evidence = createWorkerProtocolEvidence(ports.database()), protocol = await evidence.getProtocolSubmission(scope.submissionId);
+      if (protocol) await evidence.putProtocolSubmission({...protocol, status: "broadcast-pending-woc", updatedAt: new Date().toISOString()}, submission.rawTxHex);
      } catch (error) {console.warn("Successful protocol submission audit failed", error);}
     } else if (retained.state !== "unknown" && (outcome?.status === "not-dispatched" || outcome?.providerCode === "woc-tx-rejected")) {
      transactions.outcome({...scope, state: "rejected"});
-     const evidence = createWorkerProtocolEvidence(ports.storage()), protocol = await evidence.getProtocolSubmission(scope.submissionId);
-     if (protocol) await evidence.putProtocolSubmission({...protocol, status: "rejected", droppedReason: outcome.providerCode === "woc-tx-rejected" ? "transaction-rejected" : "not-dispatched", updatedAt: new Date().toISOString()});
+     const evidence = createWorkerProtocolEvidence(ports.database()), protocol = await evidence.getProtocolSubmission(scope.submissionId);
+     if (protocol) await evidence.putProtocolSubmission({...protocol, status: "rejected", droppedReason: outcome.providerCode === "woc-tx-rejected" ? "transaction-rejected" : "not-dispatched", updatedAt: new Date().toISOString()}, submission.rawTxHex);
      await manager.release({...request, allocationId: submission.managerAllocationId, diagnostic: requestDiagnostic(request)});
     } else {
      transactions.outcome({...scope, state: "unknown"});
@@ -128,7 +128,7 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
     return response;
    } catch (error) {
     try {
-     const transactions = createP2pkhSubmissionRuntime(ports.storage());
+     const transactions = createP2pkhSubmissionRuntime(ports.database());
      const scope = {ownerPublicKeyHex: request.ownerPublicKeyHex, network: request.network, submissionId: request.submissionId};
      if (transactions.read(scope).state === "dispatching") transactions.outcome({...scope, state: "unknown"});
     } catch { /* Revoked runtime or failure before a dispatch attempt. */ }
@@ -139,7 +139,7 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
  }
  async function paymentStatus(requestId: string, request: Request<"p2pkh.payment.status">): Promise<CoordinatorResponse> {
   try {const captured = capture(request.input.ownerPublicKeyHex); captured.assertFresh();
-   const result = createP2pkhSubmissionRuntime(ports.storage()).paymentStatus(request.input); captured.assertFresh();
+   const result = createP2pkhSubmissionRuntime(ports.database()).paymentStatus(request.input); captured.assertFresh();
    return {requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: result};
   } catch (error) {return {requestId, sessionEpoch: epoch(), ack: {status: "error", message: String(error)}};}
  }

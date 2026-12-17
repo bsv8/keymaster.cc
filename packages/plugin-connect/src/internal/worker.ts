@@ -1,10 +1,11 @@
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { SETTINGS_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { assemblePlugin, bindApi } from "webloom-framework";
 import contract from "../public/worker.js";
 import { bindConnectChannel, bindChainHeight } from "./channel.js";
 import { openDomainDirectory } from "../storage/protocolStorageRepository.js";
 import { discoverDomainService, DomainQueryError, DomainSettingsError } from "../domain.js";
-import { BITFS_CONNECT_SERVICE_CAPABILITY, MSFILE_CONNECT_FILES_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY, STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, VAULT_WORKER_CRYPTO_CAPABILITY, P2PKH_WORKER_TRANSFER_CAPABILITY, MSFILE_SERVICE_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, traceDev, requireUnlockedWalletIdentity, type P2pkhProtocolAdapter, type PluginContext, type ApplicationView, type LaunchAppViewInput, type VaultWalletState } from "@keymaster/contracts";
+import { BITFS_CONNECT_SERVICE_CAPABILITY, MSFILE_CONNECT_FILES_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, VAULT_WORKER_CRYPTO_CAPABILITY, P2PKH_WORKER_TRANSFER_CAPABILITY, MSFILE_SERVICE_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, traceDev, requireUnlockedWalletIdentity, type P2pkhProtocolAdapter, type PluginContext, type ApplicationView, type LaunchAppViewInput, type VaultWalletState } from "@keymaster/contracts";
 import type { HandlerCallContext } from "webloom-framework";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, type ConnectWorkerSnapshot, type ConnectWorkerEvent, type ConnectWorkerCommand } from "../connectWorkerContract.js";
 import { ApplicationConnectionHost } from "../applicationConnectionHost.js";
@@ -26,17 +27,9 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
  return assemblePlugin(contract, "shared-worker", async ctx => {
   const wallet = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
   const cryptoProvider = ctx.capability(VAULT_WORKER_CRYPTO_CAPABILITY);
-  const files = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
-  const { repository, appDirectory } = configureConnectStorageRepository({
-    settings: ctx.capability(SETTINGS_SERVICE_CAPABILITY), durablePolicy: files, sessions: files, commandHistory: files,
-    // 缺省值按钱包网络查询；setup 可能早于钱包就绪，首次需要缺省时才解析网络。
-    network: () => {
-      const network = wallet.snapshot().activeKeyIdentity?.bsvNetwork;
-      if (network !== "main" && network !== "test") throw new Error("Connect settings network is unavailable");
-      return network;
-    },
-  });
-  const domains = openDomainDirectory(ctx.capability(SETTINGS_SERVICE_CAPABILITY));
+  const database = await ownDatabase(ctx.consumer, ctx.scope);
+  const { repository, appDirectory } = configureConnectStorageRepository(database, ctx.capability(SETTINGS_SERVICE_CAPABILITY));
+  const domains = openDomainDirectory(database);
   const sources = new Map<string, Source>(), peers = new Map<string, Sink>(), decisions = new Map<string, Promise<void>>();
   const appCrypto = new Map<string, Awaited<ReturnType<typeof cryptoProvider.createActiveKeyCrypto>>>();
   const vault: ConnectServiceDeps["vault"] = {

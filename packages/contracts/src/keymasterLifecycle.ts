@@ -37,7 +37,6 @@ export type PluginPermission =
   | "vault.manage";
 
 /** Coordinator 内置服务的稳定契约标识和版本。 */
-export const COORDINATOR_OWNER_STORAGE_SERVICE = "coordinator.owner-storage";
 export const COORDINATOR_CRYPTO_SERVICE = "coordinator.crypto";
 export const COORDINATOR_SERVICE_CONTRACT_VERSION = "1.0.0";
 /** MessagePort call protocol; directory snapshots use WebLoom RuntimeSnapshot. */

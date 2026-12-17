@@ -244,6 +244,24 @@ export async function recoverVolumeImports(volume: MsFileVolume): Promise<void> 
   }
 }
 
+/** 先登记全部块引用（存在性检查前），关闭「检查后被回收」竞态窗口。 */
+async function declareAllBlockRefs(
+  volume: MsFileVolume,
+  importId: string,
+  seedHashHex: string,
+  uniqueHashes: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  for (let start = 0; start < uniqueHashes.length; start += 64) {
+    await volume.putImportBlocks(
+      importId,
+      seedHashHex,
+      uniqueHashes.slice(start, start + 64).map((blockHashHex) => ({ blockHashHex })),
+      signal,
+    );
+  }
+}
+
 async function alreadyPresentBlocks(volume: MsFileVolume, seedHashHex: string, hashes: readonly string[]): Promise<Set<string>> {
   const present = new Set<string>();
   for (let offset = 0; offset < hashes.length; offset += 64) {
@@ -319,6 +337,7 @@ export async function uploadToVolume(input: {
     await volume.declareImportCandidate(registration.importId, candidateHash);
     const positionHashes = seedBlockHashes(seed.seedBytes);
     const uniqueHashes = [...new Set(positionHashes)];
+    await declareAllBlockRefs(volume, registration.importId, candidateHash, uniqueHashes, signal);
     const present = await alreadyPresentBlocks(volume, candidateHash, uniqueHashes);
     const missingPositions: number[] = [];
     const seenMissing = new Set<string>();
@@ -402,6 +421,7 @@ export async function commitVerifiedToVolume(input: CommitContent & { volume: Ms
     await volume.declareImportCandidate(registration.importId, seedHashHex);
     const positionHashes = seedBlockHashes(input.seedBytes);
     const uniqueHashes = [...new Set(positionHashes)];
+    await declareAllBlockRefs(volume, registration.importId, seedHashHex, uniqueHashes, signal);
     const present = await alreadyPresentBlocks(volume, seedHashHex, uniqueHashes);
     const committedStat = await volume.statSeed(seedHashHex);
     // 每唯一块只取一次字节：缺失块取自验货来源并写入，已存块只量尺寸备求和。

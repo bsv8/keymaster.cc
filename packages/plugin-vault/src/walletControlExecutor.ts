@@ -1,5 +1,5 @@
-import type { CoordinatorStorageControl, WalletLifecycleService } from "@keymaster/contracts";
-export type WalletMutationControl = Exclude<CoordinatorStorageControl, { type: "status" | "summary" | "cold-start" | "initialize" }>;
+import type { WalletCoordinatorControl, WalletLifecycleService } from "@keymaster/contracts";
+export type WalletMutationControl = Exclude<WalletCoordinatorControl, { type: "status" | "summary" | "cold-start" | "initialize" }>;
 export interface WalletControlDependencies {
   lifecycle: WalletLifecycleService;
   reset(): void;
@@ -14,8 +14,10 @@ export async function executeWalletControl(control: WalletMutationControl, deps:
     case "export-key-hold":
       return { bytes: await deps.lifecycle.exportKeyHold(control.recovery), keyHoldFormat: "keyhold" as const };
     case "reset-wallet": {
+      // 两种清理都在生命周期内完成意图持久化与逐库删除/重建；成功后都丢弃
+      // 本地绑定并由物理 Worker 退出接管，差别只在清理意图的 action。
       const result = await deps.lifecycle.resetWallet(control);
-      if (control.recovery !== "keep-wallet") deps.reset();
+      deps.reset();
       return result;
     }
   }

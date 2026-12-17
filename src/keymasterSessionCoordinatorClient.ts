@@ -28,7 +28,7 @@ import type {
   CoordinatorVaultOperationResultFor,
   CoordinatorSubscribeTopicsResult,
   SessionCoordinatorClient,
-  CoordinatorStorageControl,
+  WalletCoordinatorControl,
   CoordinatorSatOperation,
   CoordinatorChannelOperation,
   ChainHeightSnapshot,
@@ -52,8 +52,7 @@ import type {
   P2pkhProviderConfig,
 } from "@keymaster/contracts";
 import type {
-  CoordinatorOwnerStorageData,
-  StorageBindingCoordinatorClient,
+  
 } from "@keymaster/contracts/storage-internal";
 import { toCoordinatorRpcRequest } from "@keymaster/contracts";
 import { createLogContext, devLoggingEnabled, traceDev } from "@keymaster/dev-logging";
@@ -150,7 +149,7 @@ function randomIdentifierSuffix(): string {
 // 2. Coordinator Client
 // ============================================================
 
-export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClient, StorageBindingCoordinatorClient {
+export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClient {
   /** WebLoom RuntimeHandle；Coordinator 所有方向均复用其 typed transport。 */
   private runtimeHandle: RuntimeHandle | null = null;
   private removeRuntimeSubscription: (() => void) | undefined;
@@ -764,9 +763,9 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
     return this.requestCommand({ kind: "background.cancel-by-key", clientId: this.clientId, requestId: this.generateRequestId(), networkIdentity: identity, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
   }
 
-  async storageControl(control: CoordinatorStorageControl): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const request = { kind: "storage.control" as const, clientId: this.clientId, requestId: this.generateRequestId(), control, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
-    // 首次 initialize 与 unlock 包含 PBKDF2 派生和一次 IndexedDB 事务提交，
+  async walletControl(control: WalletCoordinatorControl): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
+    const request = { kind: "wallet.control" as const, clientId: this.clientId, requestId: this.generateRequestId(), control, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    // 首次 initialize 与 unlock 包含 PBKDF2 派生和一次启动库事务提交，
     // 时长由 Worker 的失败结果与事务原子性保证，不被通用 RPC 超时中断。
     const longRunning = control.type === "initialize" || control.type === "reset-wallet";
     try {
@@ -774,43 +773,6 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       if (response.ack.status !== "ok") return response.ack;
       return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
-  }
-
-  async storageCancel(targetRequestId: string): Promise<CoordinatorCommandResult> {
-    return this.requestCommand({ kind: "storage.cancel", clientId: this.clientId, requestId: this.generateRequestId(), targetRequestId });
-  }
-
-  async storageSessionAbort(walletPublicKeyHex: string): Promise<CoordinatorCommandResult> {
-    return this.requestCommand({ kind: "storage.session.abort", clientId: this.clientId, requestId: this.generateRequestId(), walletPublicKeyHex, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
-  }
-
-  async storageOwnerData(data: CoordinatorOwnerStorageData, transfer: ArrayBuffer[] = [], signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    return this.sendInternalStorageData("storage.owner.data", data, transfer, signal);
-  }
-
-  async storageClearRoot(input: { declaration: import("@keymaster/contracts").PluginStorageDeclaration; appStorageName?: string }): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const request = { kind: "storage.clear.root" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
-    try {
-      const response = await this.sendRequest(request);
-      if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
-    } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
-  }
-
-  private async sendInternalStorageData<K extends "storage.owner.data">(kind: K, data: CoordinatorOwnerStorageData, transfer: ArrayBuffer[] = [], signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const requestId = this.generateRequestId();
-    const request = { kind, clientId: this.clientId, requestId, data, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch } as Extract<CoordinatorClientCommandRequest, { kind: K }>;
-    let onAbort: (() => void) | undefined;
-    try {
-      if (signal?.aborted) return { status: "transport-error", message: "Storage request cancelled", retryable: false };
-      onAbort = () => { void this.storageCancel(requestId); };
-      signal?.addEventListener("abort", onAbort, { once: true });
-      const response = await this.sendRequest(request);
-      if (signal?.aborted) return { status: "transport-error", message: "Storage request cancelled", retryable: false };
-      if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
-    } catch (cause) { return this.normalizeTransportFailure(kind, cause); }
-    finally { if (onAbort) signal?.removeEventListener("abort", onAbort); }
   }
 
   async msfileControl(control: import("@keymaster/contracts").CoordinatorMsFileControl, signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {

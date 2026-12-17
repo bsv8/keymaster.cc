@@ -21,7 +21,6 @@ const devLogRunId = configuredDevLogRunId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
   ? configuredDevLogRunId
   : `dev-${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
 process.env.VITE_KEYMASTER_DEV_LOG_RUN_ID = devLogRunId;
-const storagePrivateGrant = randomBytes(32).toString("hex");
 const connectPrivateGrant = randomBytes(32).toString("hex");
 /** Vite preview 不读取 Pages 的 `_headers` 文件；仅给真实媒体 SW 补部署响应头。 */
 function msFilePreviewHeaders(): Plugin {
@@ -58,7 +57,6 @@ function injectAppVersionMeta(): { name: string; transformIndexHtml: (html: stri
 export default defineConfig({
   define: {
     __KEYMASTER_PRODUCT_SERVICES__: "true",
-    __KEYMASTER_STORAGE_PRIVATE_GRANT__: JSON.stringify(storagePrivateGrant),
     __KEYMASTER_CONNECT_PRIVATE_GRANT__: JSON.stringify(connectPrivateGrant),
     __KEYMASTER_MARKET_PRIVATE_GRANT__: JSON.stringify(randomBytes(32).toString("hex")),
     __KEYMASTER_SETTINGS_PRIVATE_GRANT__: JSON.stringify(randomBytes(32).toString("hex")),

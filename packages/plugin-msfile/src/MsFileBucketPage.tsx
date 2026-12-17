@@ -149,6 +149,14 @@ async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<Array<{ 
   return files;
 }
 
+/** 搜索行自带的独立售价（仓引擎按行附加）；契约字段合入前保持可选读取。 */
+function sellerPriceOf(entry: MsFileFileEntry): { seedPriceSatoshis: string; fullBlockPriceSatoshis: string } | undefined {
+  const priced = entry as MsFileFileEntry & { sellerSeedPriceSatoshis?: string; sellerFullBlockPriceSatoshis?: string };
+  return priced.sellerSeedPriceSatoshis !== undefined && priced.sellerFullBlockPriceSatoshis !== undefined
+    ? { seedPriceSatoshis: priced.sellerSeedPriceSatoshis, fullBlockPriceSatoshis: priced.sellerFullBlockPriceSatoshis }
+    : undefined;
+}
+
 function shortHex(value: string): string {
   return value.length <= 20 ? value : `${value.slice(0, 10)}…${value.slice(-6)}`;
 }
@@ -1100,7 +1108,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
     setFilePriceError("");
     setFilePriceSeedError("");
     setFilePriceBlockError("");
-    const defaults = filePrices[entry.seedHashHex] ?? systemPrices ?? globalPrices;
+    const defaults = sellerPriceOf(entry) ?? filePrices[entry.seedHashHex] ?? systemPrices ?? globalPrices;
     setFilePriceSeedDraft(defaults?.seedPriceSatoshis ?? "");
     setFilePriceBlockDraft(defaults?.fullBlockPriceSatoshis ?? "");
   }, [filePrices, globalPrices, systemPrices]);
@@ -1164,7 +1172,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
   const listEmpty = listLoaded && files.length === 0 && nextCursor === undefined;
 
   const renderFileRow = (entry: MsFileFileEntry) => {
-    const priced = entry.seedHashHex in filePrices;
+    const priced = sellerPriceOf(entry) !== undefined || entry.seedHashHex in filePrices;
     return (
       <div
         className="msfile-bucket__tree-row"
@@ -1655,7 +1663,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
             <dt>{t("msfile.bucket.info.pricing", { defaultValue: "定价" })}</dt>
             <dd>{(() => {
               if (!filePricesReady) return "—";
-              const override = filePrices[infoTarget.seedHashHex];
+              const override = sellerPriceOf(infoTarget) ?? filePrices[infoTarget.seedHashHex];
               if (override) return t("msfile.bucket.info.pricingPriced", { defaultValue: "单独定价（种子 {{seed}} 聪 / 完整块 {{block}} 聪）", seed: override.seedPriceSatoshis, block: override.fullBlockPriceSatoshis });
               if (systemPrices) return t("msfile.bucket.info.pricingBucketValues", { defaultValue: "系统仓价（种子 {{seed}} 聪 / 完整块 {{block}} 聪）", seed: systemPrices.seedPriceSatoshis, block: systemPrices.fullBlockPriceSatoshis });
               if (globalPrices) return t("msfile.bucket.info.pricingGlobalValues", { defaultValue: "全局价（种子 {{seed}} 聪 / 完整块 {{block}} 聪）", seed: globalPrices.seedPriceSatoshis, block: globalPrices.fullBlockPriceSatoshis });
@@ -1677,11 +1685,11 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
         footer={(
           <div className="msfile-bucket__modal-actions">
             <span className="msfile-bucket__pricing-footer-note">
-              {pricingTarget && filePrices[pricingTarget.seedHashHex]
+              {pricingTarget && (sellerPriceOf(pricingTarget) ?? filePrices[pricingTarget.seedHashHex])
                 ? t("msfile.bucket.filePrice.notePriced", { defaultValue: "恢复统一价后使用系统统一价。" })
                 : t("msfile.bucket.filePrice.noteUniform", { defaultValue: "保存后成为单独定价。" })}
             </span>
-            {pricingTarget && filePrices[pricingTarget.seedHashHex] ? (
+            {pricingTarget && (sellerPriceOf(pricingTarget) ?? filePrices[pricingTarget.seedHashHex]) ? (
               <Button variant="secondary" size="sm" disabled={filePriceBusy} onClick={() => { void restoreUnifiedFilePrice(); }}>
                 {t("msfile.bucket.filePrice.restoreUniform", { defaultValue: "恢复统一价" })}
               </Button>

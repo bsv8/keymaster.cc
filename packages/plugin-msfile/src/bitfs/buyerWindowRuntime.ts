@@ -1,7 +1,10 @@
 import { purchaseDestinations } from "./purchaseDestination.js";
 import type {
-  BorrowedModuleFileStore, CoordinatorBitfsBuyerWalletOperation, CoordinatorMsFileStateEvent, MsFileBitfsDemandSnapshot, MsFileCoordinatorControl,
+  CoordinatorBitfsBuyerWalletOperation, CoordinatorMsFileStateEvent, MsFileBitfsDemandSnapshot, MsFileCoordinatorControl,
 } from "@keymaster/contracts";
+import { createBitfsStorePort } from "./bitfsStorePort.js";
+import { createBitfsStagingContent } from "./windowContent.js";
+import type { ConnectionProvider } from "../storage/rowStore.js";
 import { createLogger, isValidMsFileHashHex, traceDev } from "@keymaster/contracts";
 import { hexToBytes } from "bitcoin-libp2p/identity";
 import {
@@ -24,8 +27,7 @@ export interface BitfsBuyerWindowRuntimeOptions {
   coordinator: MsFileCoordinatorControl;
   service: Pick<ReturnType<typeof createBitfsWindowSettings>, "getSettingsSnapshot" | "getBitfsBuyerSettings">;
   content: MsFileContent;
-  staging: BorrowedModuleFileStore;
-  journal: BorrowedModuleFileStore;
+  database: ConnectionProvider;
   lifecycle: AbortSignal;
   lane(operation: MsFileP2pLaneOperation, signal: AbortSignal): Promise<unknown>;
   /** StreamSeed 节点 Seed 到节目级请求的绑定；普通 BitFS 不提供。 */
@@ -34,7 +36,8 @@ export interface BitfsBuyerWindowRuntimeOptions {
 
 /** 普通 BitFS 与 StreamSeed 节点购买共用的身份、钱包、资金和入库端口。 */
 export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOptions) {
-  const { coordinator, service, content, staging, journal, lifecycle, lane } = options;
+  const { coordinator, service, content, database, lifecycle, lane } = options;
+  const storePort = createBitfsStorePort(database);
   let identityKey: string | undefined;
   let generation = Date.now();
   const failures = new Map<string, NonNullable<MsFileBitfsDemandSnapshot["failure"]>>();
@@ -85,7 +88,7 @@ export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOp
 
   const bytes = (value: Uint8Array): ArrayBuffer => Uint8Array.from(value).buffer;
   const buyerOptions: Omit<BitfsBuyerOptions, "publishDemand" | "withdrawDemand" | "commit" | "onStopped" | "onError"> = {
-    identity, content: staging, journal, lifecycle,
+    identity, content: storePort, journal: storePort, lifecycle,
     settings: async () => ({ ...(await service.getBitfsBuyerSettings()) }),
     signer(seed, taskSignal) {
       const publicKey = hexToBytes(identity().owner);
@@ -140,8 +143,9 @@ export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOp
 }
 
 export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOptions) {
-  const { coordinator, service, content, staging, journal, lifecycle, lane } = options;
-  const journalSessions = createBitfsSessionJournal(journal);
+  const { coordinator, service, content, database, lifecycle, lane } = options;
+  const storePort = createBitfsStorePort(database);
+  const journalSessions = createBitfsSessionJournal(storePort);
   const { identity, buyerOptions, failures } = createBitfsBuyerWindowSupport(options);
   // Buyer 为每个需求保留 settings，收到报价时才读取继承的价格。
   // 只让普通下载跟随同一会话的后续推送，StreamSeed 仍使用节目报价。
@@ -150,7 +154,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
     latestPrice = { sessionEpoch: event.sessionEpoch, buyerMaxFullBlockPriceSatoshis: event.buyerMaxFullBlockPriceSatoshis };
   });
   lifecycle.addEventListener("abort", unsubscribe, { once: true });
-  const destinations = purchaseDestinations(journal);
+  const destinations = purchaseDestinations(database);
   const starting = new Map<string, string | undefined>();
   const live = new Map<string, { signal: AbortSignal; app?: string }>();
   const mismatch = () => new Error("BitFS 任务属于其他发起方");
@@ -165,7 +169,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
   async function localHitSnapshot(seed: string): Promise<MsFileBitfsDemandSnapshot | undefined> {
     const local = await content.stat(seed, lifecycle);
     if (!local) return undefined;
-    const tasks = await createBitfsPurchaseTasks(journal, identity().owner, seed).list();
+    const tasks = await createBitfsPurchaseTasks(database, identity().owner, seed).list();
     if (tasks.some(task => task.state === "active")) return undefined;
     return { seedHashHex: seed, requestMessageId: null, expiresAtMs: null, quotes: [], completedPurchase: { localFile: local } };
   }
@@ -204,7 +208,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       // 此回调已经持有钱包的同 Seed 下载锁。补充询价沿用同一下载的归属。
       const previous = live.get(seedHashHex);
       let app = previous?.signal === signal ? previous.app : starting.get(seedHashHex);
-      const active = (await createBitfsPurchaseTasks(journal, identity().owner, seedHashHex).list()).find(t => t.state === "active");
+      const active = (await createBitfsPurchaseTasks(database, identity().owner, seedHashHex).list()).find(t => t.state === "active");
       if (active) {
         const original = await destinations.read(seedHashHex, active.demandId);
         if (app !== undefined && app !== original) throw mismatch();
@@ -254,7 +258,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
     if (!isValidMsFileHashHex(seed)) throw new Error("BitFS Seed Hash 无效");
     const current = identity();
     const locks = await navigator.locks?.query();
-    const tasks = createBitfsPurchaseTasks(journal, current.owner, seed);
+    const tasks = createBitfsPurchaseTasks(database, current.owner, seed);
     const rows = await tasks.list();
     const active = rows.find(task => task.state === "active" && (!taskId || task.taskId === taskId));
     let latest = taskId ? rows.find(task => task.taskId === taskId) : rows.at(-1);
@@ -275,11 +279,11 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       }
     }
     const partial = Boolean(!held && rows.some(task => task.state === "ended" && task.endReason !== "completed")
-      && (await staging.list({ prefix: `bitfs-staging/by-seed/${seed}/`, limit: 1 })).files.length);
+      && (await createBitfsStagingContent(database).hasStaged(seed)));
     const purchase = active ? await journalSessions.get(active.sessionIds.at(-1) ?? active.taskId) : undefined;
     const progress = purchase && await journalSessions.getEvidence(purchase.sessionId, "purchase-manifest")
       ? await createBitfsBuyerDownloadPlan({ ownerPublicKeyHex: current.owner, seedHashHex: seed,
-        taskId: active?.legacyPlan ? undefined : active?.taskId, fileSizeBytes: "0", recommendedFilename: seed, store: journal }).snapshot()
+        taskId: active?.legacyPlan ? undefined : active?.taskId, fileSizeBytes: "0", recommendedFilename: seed, store: createBitfsStorePort(database) }).snapshot()
       : undefined;
     return {
       seedHashHex: seed, requestMessageId: null, expiresAtMs: null, quotes: [], currentMaxFullBlockPriceSatoshis: null,
@@ -303,7 +307,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       ? snapshot : await readOther(snapshot.seedHashHex, snapshot, requestedTaskId, app);
     const current = identity();
     if (!requestedTaskId && result.requestMessageId && !result.existingPurchaseSessionId) {
-      const previous = (await createBitfsPurchaseTasks(journal, current.owner, snapshot.seedHashHex).list())
+      const previous = (await createBitfsPurchaseTasks(database, current.owner, snapshot.seedHashHex).list())
         .find(task => task.state === "active");
       if (previous) return { ...result, taskId: previous.taskId };
     }
@@ -312,7 +316,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
     traceDev("keymaster.bitfs.buyer-window", "scheduler.read.start", () => ({
       seedHashHex: result.seedHashHex, taskId, network: current.network,
     }));
-    const saved = await readSchedulerTaskState({ store: journal, ownerPublicKeyHex: current.owner, network: current.network, taskId })
+    const saved = await readSchedulerTaskState({ database, ownerPublicKeyHex: current.owner, network: current.network, taskId })
       .catch(error => {
         traceDev("keymaster.bitfs.buyer-window", "scheduler.read.failed", () => ({
           seedHashHex: result.seedHashHex, taskId, network: current.network, error,

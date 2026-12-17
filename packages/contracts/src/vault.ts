@@ -230,7 +230,7 @@ export function sameWalletSession(a: Readonly<VaultLifecycleSnapshot>, b: Readon
 export interface VaultWorkerWalletControl {
   coldStart(): Promise<import("./index.js").WalletColdStartSnapshot>;
   persistence(): Promise<{ persisted: boolean }>;
-  execute(control: import("./sessionCoordinator.js").CoordinatorStorageControl): Promise<unknown>;
+  execute(control: import("./sessionCoordinator.js").WalletCoordinatorControl): Promise<unknown>;
 }
 
 export interface VaultWorkerWalletControlAccess {

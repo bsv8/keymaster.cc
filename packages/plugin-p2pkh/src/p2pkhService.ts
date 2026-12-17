@@ -22,7 +22,7 @@ import type {
   CoordinatorValueResult,
   GlobalBalanceSnapshot,
   VaultWalletState,
-  BorrowedModuleFileStore,
+  PluginDatabaseConnection,
   VaultService,
   WocService,
   P2pkhCoordinatorControl,
@@ -121,8 +121,8 @@ export interface P2pkhServiceDeps {
   /** Issuing runtime instance; fences dataSignatures before asynchronous cleanup. */
   signal?: AbortSignal;
   walletState: VaultWalletState;
-  /** Host 已按 manifest 声明绑定的当前 owner K-V 句柄。 */
-  storage: BorrowedModuleFileStore;
+  /** Host 已按 Runtime 绑定的本插件数据库连接。 */
+  database: PluginDatabaseConnection;
   /** Worker-owned memory allocation pool; absent on Window facades. */
   utxoManager?: import("./p2pkhUtxoManager.js").P2pkhUtxoManager;
   submissions?: import("./p2pkhSubmissionRuntime.js").P2pkhSubmissionRuntime;
@@ -147,7 +147,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
   balance: BalanceBroadcaster;
   dataChanges: { subscribe(handler: () => void): () => void };
 } {
-  if (!deps.storage) throw new Error("P2PKH central storage binding is required");
+  if (!deps.database) throw new Error("P2PKH plugin database binding is required");
   const walletBinding = bindWalletIdentity(deps.walletState, deps.signal);
   const walletIdentity = walletBinding.identity;
   let disposed = false;
@@ -274,7 +274,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
     transferRetryControllers.clear();
   }
 
-  const signedPaymentOutbox = createSignedPaymentOutbox(deps.storage);
+  const signedPaymentOutbox = createSignedPaymentOutbox(deps.database);
   const transfer = createP2pkhTransferService({
     signedPaymentOutbox,
     vault: deps.vault,
@@ -349,7 +349,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
     assertWalletSession();
     const active = walletIdentity.publicKeyHex.toLowerCase();
     if (active !== publicKeyHex.toLowerCase()) throw new Error("P2PKH storage owner is not active");
-    const bundle: P2pkhStateRepositoryBundle = await openP2pkhStateRepository(deps.storage);
+    const bundle: P2pkhStateRepositoryBundle = await openP2pkhStateRepository(deps.database);
     assertWalletSession();
     return createP2pkhStateRepository(bundle);
   }

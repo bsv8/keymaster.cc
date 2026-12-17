@@ -223,127 +223,6 @@
     "expose": []
   },
   {
-    "id": "storage",
-    "unitId": "storage.window",
-    "provides": [
-      {
-        "kind": "local",
-        "id": "storage.guard",
-        "version": "1"
-      },
-      {
-        "kind": "local",
-        "id": "storage.runtime-controller",
-        "version": "1"
-      }
-    ],
-    "dependencies": [
-      {
-        "sourceRuntime": "window-main",
-        "reason": "声明本插件的受限 Coordinator 连接",
-        "capability": {
-          "kind": "local",
-          "id": "storage.coordinator-client-binding",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "window-main",
-        "reason": "本单元的 setup 或 UI 使用",
-        "capability": {
-          "kind": "local",
-          "id": "resource.registry",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "window-main",
-        "reason": "本单元的 setup 或 UI 使用",
-        "capability": {
-          "kind": "local",
-          "id": "i18n.service",
-          "version": "1"
-        }
-      },
-      {
-        "optional": true,
-        "sourceRuntime": "window-main",
-        "reason": "本单元的 setup 或 UI 使用",
-        "capability": {
-          "kind": "local",
-          "id": "business.registry",
-          "version": "1"
-        }
-      },
-      {
-        "optional": true,
-        "sourceRuntime": "window-main",
-        "reason": "本单元的 setup 或 UI 使用",
-        "capability": {
-          "kind": "local",
-          "id": "page.ui.registry",
-          "version": "1"
-        }
-      },
-      {
-        "optional": true,
-        "reason": "为 /settings/storage 提供面包屑",
-        "capability": {
-          "kind": "local",
-          "id": "breadcrumb.registry",
-          "version": "1"
-        }
-      }
-    ],
-    "permissions": [],
-    "resources": [
-      {
-        "id": "storage.status",
-        "description": "存储运行状态和用量"
-      }
-    ],
-    "events": [],
-    "views": [
-      {
-        "id": "storage.browse",
-        "description": "page /settings/storage",
-        "kind": "page",
-        "path": "/settings/storage"
-      },
-      {
-        "id": "storage.persistence",
-        "description": "header above-header",
-        "kind": "header",
-        "slot": "above-header"
-      }
-    ],
-    "runtime": "window-main",
-    "expose": []
-  },
-  {
-    "id": "storage",
-    "unitId": "storage.coordinator-worker",
-    "provides": [
-      {
-        "kind": "rpc",
-        "id": "coordinator.owner-storage",
-        "version": "1.0.0"
-      },
-      {
-        "kind": "local",
-        "id": "storage.file-clients",
-        "version": "1"
-      }
-    ],
-    "dependencies": [],
-    "permissions": [],
-    "resources": [],
-    "events": [],
-    "views": [],
-    "runtime": "shared-worker",
-    "expose": []
-  },
-  {
     "id": "vault",
     "unitId": "vault.window",
     "provides": [
@@ -616,15 +495,6 @@
           "id": "vault.wallet-state",
           "version": "1"
         }
-      },
-      {
-        "sourceRuntime": "shared-worker",
-        "reason": "Settings 普通覆盖集中存储",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
-          "version": "1"
-        }
       }
     ],
     "permissions": [],
@@ -831,15 +701,6 @@
     "dependencies": [
       {
         "sourceRuntime": "shared-worker",
-        "reason": "文件设置、协议证据与 App 管理设置的受限句柄",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "shared-worker",
         "reason": "文件服务所属钱包身份",
         "capability": {
           "kind": "local",
@@ -886,15 +747,6 @@
         "capability": {
           "kind": "local",
           "id": "bitfs.coordinator-client-binding",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "window-main",
-        "reason": "采购暂存和协议证据",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
           "version": "1"
         }
       },
@@ -1078,15 +930,6 @@
         "capability": {
           "kind": "local",
           "id": "msfile.bitfs-settings",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "shared-worker",
-        "reason": "交易暂存与协议证据",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
           "version": "1"
         }
       },
@@ -1276,15 +1119,6 @@
     "dependencies": [
       {
         "sourceRuntime": "shared-worker",
-        "reason": "供应商配置与收发选择",
-        "capability": {
-          "kind": "local",
-          "id": "settings.service",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "shared-worker",
         "reason": "供应商会话所属身份",
         "capability": {
           "kind": "local",
@@ -1446,19 +1280,10 @@
     "dependencies": [
       {
         "sourceRuntime": "shared-worker",
-        "reason": "钱包用户偏好",
+        "reason": "应用打开方式等标量设置",
         "capability": {
           "kind": "local",
           "id": "settings.service",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "shared-worker",
-        "reason": "Connect 唯一业务仓储",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
           "version": "1"
         }
       },
@@ -1925,15 +1750,6 @@
     "dependencies": [
       {
         "sourceRuntime": "window-main",
-        "reason": "声明存储客户端及用途授权",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "window-main",
         "reason": "声明本插件的受限 Coordinator 连接",
         "capability": {
           "kind": "local",
@@ -2202,14 +2018,6 @@
     ],
     "dependencies": [
       {
-        "reason": "使用本 Worker 单元声明的 Storage purpose",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
-          "version": "1"
-        }
-      },
-      {
         "reason": "同步链上交易与 UTXO",
         "capability": {
           "kind": "local",
@@ -2300,28 +2108,10 @@
     "dependencies": [
       {
         "sourceRuntime": "shared-worker",
-        "reason": "钱包用户偏好",
-        "capability": {
-          "kind": "local",
-          "id": "settings.service",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "shared-worker",
         "reason": "按当前解锁身份读取市场目录缺省值",
         "capability": {
           "kind": "local",
           "id": "vault.wallet-state",
-          "version": "1"
-        }
-      },
-      {
-        "sourceRuntime": "shared-worker",
-        "reason": "Market 自有存储",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
           "version": "1"
         }
       },
@@ -2348,14 +2138,6 @@
     "unitId": "ai.window",
     "provides": [],
     "dependencies": [
-      {
-        "reason": "AI 本地加密数据",
-        "capability": {
-          "kind": "local",
-          "id": "storage.file-clients",
-          "version": "1"
-        }
-      },
       {
         "reason": "按钱包身份封装密钥与会话",
         "capability": {
@@ -2482,6 +2264,58 @@
         "description": "frame ai-onboarding",
         "kind": "frame",
         "slot": "ai-onboarding"
+      }
+    ],
+    "runtime": "window-main",
+    "expose": []
+  },
+  {
+    "id": "db-explorer",
+    "unitId": "db-explorer.window",
+    "provides": [],
+    "dependencies": [
+      {
+        "reason": "界面翻译",
+        "capability": {
+          "kind": "local",
+          "id": "i18n.service",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "注册只读浏览页面",
+        "capability": {
+          "kind": "local",
+          "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "高级设置入口",
+        "capability": {
+          "kind": "local",
+          "id": "business.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "限定当前已解锁的钱包代次",
+        "capability": {
+          "kind": "local",
+          "id": "vault.wallet-state",
+          "version": "1"
+        }
+      }
+    ],
+    "permissions": [],
+    "resources": [],
+    "events": [],
+    "views": [
+      {
+        "id": "db-explorer.browser",
+        "description": "page /settings/db-explorer",
+        "kind": "page",
+        "path": "/settings/db-explorer"
       }
     ],
     "runtime": "window-main",

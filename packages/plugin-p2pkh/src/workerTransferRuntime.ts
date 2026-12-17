@@ -1,5 +1,6 @@
 import { requireUnlockedWalletIdentity } from "@keymaster/contracts";
-import type { ActiveKeyCrypto, BorrowedModuleFileStore, CoordinatorValueResult, VaultWalletState, P2pkhBroadcastSubmission, P2pkhUtxoSnapshotResult, VaultStatus, CentralBroadcastService, WocService } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, PluginDatabaseConnection, CoordinatorValueResult, VaultWalletState, P2pkhBroadcastSubmission, P2pkhUtxoSnapshotResult, VaultStatus, CentralBroadcastService, WocService } from "@keymaster/contracts";
+import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
 import { createMessageBus } from "webloom-framework";
 import { createCentralBroadcastService } from "./centralBroadcastService.js";
 import { createP2pkhService } from "./p2pkhService.js";
@@ -16,7 +17,7 @@ export interface WorkerTransferDependencies {
   loadSettings(owner: string): Promise<void>;
   effectiveFeeRate(network: "main" | "test"): number;
   walletState(): VaultWalletState;
-  storage(): BorrowedModuleFileStore;
+  database(): PluginDatabaseConnection;
   crypto(owner: string): Promise<ActiveKeyCrypto>;
   vaultStatus(): VaultStatus;
   snapshot(input: SnapshotInput, refresh: boolean): Promise<CoordinatorValueResult<P2pkhUtxoSnapshotResult>>;
@@ -102,14 +103,14 @@ export function createWorkerTransferRuntime(deps: WorkerTransferDependencies) {
         binding: { identity, assertActive: assertFresh },
         coordinator: { p2pkhBroadcast: broadcast },
       });
-      utxoManager = createP2pkhUtxoManager({ files: deps.storage() });
+      utxoManager = createP2pkhUtxoManager({ connection: deps.database() });
       const { service } = createP2pkhService({
         vault: { status: deps.vaultStatus, createActiveKeyCrypto: async () => { assertFresh(); const crypto = await deps.crypto(owner); assertFresh(); return crypto; } },
-        utxoManager, submissions: createP2pkhSubmissionRuntime(deps.storage()),
+        utxoManager, submissions: createP2pkhSubmissionRuntime(deps.database()),
         woc: deps.query?.(),
         effectiveFeeRate: deps.effectiveFeeRate,
         coordinator, centralBroadcastService: centralService, broadcastWithCoordinator: broadcast,
-        walletState: deps.walletState(), storage: deps.storage(), messageBus: createMessageBus(),
+        walletState: deps.walletState(), database: deps.database(), messageBus: createMessageBus(),
       });
       try {
         await service.onVaultUnlocked();
@@ -136,9 +137,9 @@ export function createWorkerTransferRuntime(deps: WorkerTransferDependencies) {
     const network = requireUnlockedWalletIdentity(deps.walletState().snapshot()).bsvNetwork;
     const assertActive = () => { deps.assertActive(); const now = deps.session(); const current = requireUnlockedWalletIdentity(deps.walletState().snapshot()); if (generation !== token || !now.unlocked || now.owner !== owner || now.epoch !== epoch || current.publicKeyHex.toLowerCase() !== owner.toLowerCase() || current.bsvNetwork !== network) throw new Error("Protocol wallet instance revoked"); };
     const run = createWorkerProtocolRuntime({
-       assertActive, owner, network, storage: deps.storage(), crypto: deps.crypto,
+       assertActive, owner, network, database: deps.database(), crypto: deps.crypto,
       central: central!,
-      manager: utxoManager!, submissions: createP2pkhSubmissionRuntime(deps.storage()),
+      manager: utxoManager!, submissions: createP2pkhSubmissionRuntime(deps.database()),
       async refreshFundingInputs() {
         assertActive();
         const result = await deps.snapshot({ ownerPublicKeyHex: owner, network }, true);
@@ -160,11 +161,19 @@ export function createWorkerTransferRuntime(deps: WorkerTransferDependencies) {
   }
   async function submitWalletExact(input: SnapshotInput & { txid: string; rawTxHex: string }) {
     await ensure();
-    const transactions = createP2pkhSubmissionRuntime(deps.storage());
+    const transactions = createP2pkhSubmissionRuntime(deps.database());
     const entry = transactions.byTxid(input);
     const scope = {ownerPublicKeyHex: input.ownerPublicKeyHex, network: input.network, submissionId: entry.plan.submissionId};
     if (!entry.plan.allocationId) throw new Error("Wallet transaction has no allocation");
     if (entry.state === "rejected" || entry.state === "cancelled") throw Object.assign(new Error("Wallet transaction intention has ended"), {code: "definitive-not-dispatched"});
+    // 广播前先落盘原文与责任输入（预签路径已在证据事务内写入时为幂等补写）：
+    // 未知结果重启后只能按相同字节查询或重发，不能重签。
+    const repository = createP2pkhDatabaseRepository(deps.database());
+    await repository.putRawTx(input.txid, input.rawTxHex);
+    await repository.putResponsibilityInputs(
+      entry.plan.submissionId,
+      entry.plan.inputs.map((row) => ({ txid: row.txid, vout: row.vout })),
+    );
     let result: CoordinatorValueResult<unknown>;
     try {
       result = await deps.broadcast({ ...input, submissionId: entry.plan.submissionId, submission: { resourceId: `p2pkh:${input.network}`, txid: input.txid, rawTxHex: input.rawTxHex, managerAllocationId: entry.plan.allocationId } });
@@ -192,7 +201,7 @@ export function createWorkerTransferRuntime(deps: WorkerTransferDependencies) {
     if (!session.unlocked || session.owner?.toLowerCase() !== input.ownerPublicKeyHex.toLowerCase()) throw new Error("Business receipt owner mismatch");
     const utxos = p2pkhUtxosFromTransaction(input.rawTxHex, input);
     if (utxos.length) await utxoManager!.injectP2pkhUtxos({...input, utxos});
-    createP2pkhSubmissionRuntime(deps.storage()).observeAccepted(input);
+    createP2pkhSubmissionRuntime(deps.database()).observeAccepted(input);
     deps.fundsChanged(input);
   }
   return { ensure, ensureProtocol, identityFor, release, submitWalletExact, observeBusinessReceipt };

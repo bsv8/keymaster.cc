@@ -8,7 +8,11 @@ import {
   requestBuyerArbitratedContent, verifyBuyerArbitratedContent, parsePaymentState,
   verifyAcceptedPayment, type Signer, type BuyerPoolEvidence, type SellerPoolEvidence,
 } from "bitfs-protocol";
-import type { BorrowedModuleFileStore, MsFileArbitrationService, MsFileArbitrationTask } from "@keymaster/contracts";
+import type { MsFileArbitrationService, MsFileArbitrationTask } from "@keymaster/contracts";
+import { idbRequest } from "@keymaster/runtime/storage";
+import { BITFS_ARBITRATION_RECORDS_STORE } from "./database.js";
+import { resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
+import type { BitfsStagingContent } from "./windowContent.js";
 import type { BitfsSessionJournal, BitfsSessionRecord, BitfsEvidenceName } from "./sessionJournal.js";
 import type { BitfsArbitrationTransport, BitfsArbitrationEndpoint } from "./arbitrationClient.js";
 import type { BitfsTransactionBroadcaster } from "./broadcast.js";
@@ -21,11 +25,11 @@ import { stageBitfsWindowContent } from "./windowContent.js";
 export interface BitfsArbitrationWorkflowDeps {
   owner: string;
   sessions: BitfsSessionJournal;
-  store: BorrowedModuleFileStore;
-  content: BorrowedModuleFileStore;
+  database: ConnectionProvider;
+  content: BitfsStagingContent;
   /** 返回的 commit 由提供方从原任务恢复购买方公钥，调用方不自报来源。 */
   publishContent(record: BitfsSessionRecord): Promise<{ commit(input: Omit<import("../msfile/public/types.js").CommitContent, "sourcePublicKeyHex">): Promise<import("../msfile/public/types.js").MsFileSeedUploadResult> }>;
-  contentForSession?(record: BitfsSessionRecord): BorrowedModuleFileStore;
+  contentForSession?(record: BitfsSessionRecord): BitfsStagingContent;
   signer: Signer;
   transport: BitfsArbitrationTransport;
   broadcaster: BitfsTransactionBroadcaster;
@@ -194,8 +198,7 @@ export class BitfsArbitrationWorkflow {
         const response = await this.deps.sessions.getEvidence(id, responseName) ?? await this.deps.transport.exchange({ endpoint, request, signal: this.deps.signal });
         this.deps.assertActive();
         const content = this.deps.contentForSession?.(record) ?? this.deps.content;
-        const staging = `bitfs-staging/by-seed/${record.seedHashHex}`;
-        const seed = (await content.get(`${staging}/seed.bin`))?.bytes;
+        const seed = await content.getSeed(record.seedHashHex);
         const verified = await verifyBuyerArbitratedContent({ pool, authorization, retrievalRequestRaw: request, retrievalResponseRaw: response, ...(seed ? { seed } : {}) });
         this.deps.assertActive();
         await this.save(id, responseName, response);
@@ -214,7 +217,7 @@ export class BitfsArbitrationWorkflow {
         }
         const retrieved = await this.record(id);
         await this.deps.sessions.update(id, retrieved.revision, { phase: "arbitration-retrieval" }, this.deps.now());
-        const complete = await this.commitIfComplete(record, staging);
+        const complete = await this.commitIfComplete(record);
         let settled = false;
         {
           try { settled = await this.deps.settleBuyer?.(record, pool) ?? false; } catch (error) { console.warn("[msfile] buyer arbitration ledger check deferred", error instanceof Error ? error.message : String(error)); }
@@ -228,17 +231,17 @@ export class BitfsArbitrationWorkflow {
       } catch (error) { await this.failed(id, error); throw error; }
     });
   }
-  private async commitIfComplete(record: BitfsSessionRecord, staging: string): Promise<boolean> {
+  private async commitIfComplete(record: BitfsSessionRecord): Promise<boolean> {
     const content = this.deps.contentForSession?.(record) ?? this.deps.content;
-    const seed = await content.get(`${staging}/seed.bin`);
+    const seed = await content.getSeed(record.seedHashHex);
     const raw = await this.deps.sessions.getEvidence(record.sessionId, "purchase-manifest");
     if (!seed || !raw) return false;
     const manifest = parseBitfsBuyerPurchaseManifest(raw, record.seedHashHex);
-    const info = await inspectPurchasedMsFileSeed({ seedHashHex: record.seedHashHex, seedBytes: seed.bytes });
+    const info = await inspectPurchasedMsFileSeed({ seedHashHex: record.seedHashHex, seedBytes: seed });
     const blocks: Uint8Array[] = [];
-    for (const hash of info.blockHashesHex) { const block = await content.get(`${staging}/blocks/${hash}.bin`); if (!block) return false; blocks.push(block.bytes); }
+    for (const hash of info.blockHashesHex) { const block = await content.getBlock(record.seedHashHex, hash); if (!block) return false; blocks.push(block); }
     this.deps.assertActive();
-    await (await this.deps.publishContent(record)).commit({ seedHashHex: record.seedHashHex, seedBytes: seed.bytes, blocks, fileName: manifest.recommendedFilename, mediaType: manifest.mediaType ?? "application/octet-stream", signal: this.deps.signal });
+    await (await this.deps.publishContent(record)).commit({ seedHashHex: record.seedHashHex, seedBytes: seed, blocks, fileName: manifest.recommendedFilename, mediaType: manifest.mediaType ?? "application/octet-stream", signal: this.deps.signal });
     return true;
   }
   private async sellerPool(record: BitfsSessionRecord): Promise<SellerPoolEvidence> {
@@ -266,9 +269,21 @@ export class BitfsArbitrationWorkflow {
   private async record(id: string): Promise<BitfsSessionRecord> { this.deps.assertActive(); const record = await this.deps.sessions.get(id); if (!record || record.ownerPublicKeyHex !== this.deps.owner) throw new Error("当前钱包没有该买卖记录"); return record; }
   private async evidence(id: string, name: BitfsEvidenceName): Promise<Uint8Array> { const value = await this.deps.sessions.getEvidence(id, name); if (!value) throw new Error(`缺少仲裁证据：${name}`); return value; }
   private async save(id: string, name: BitfsEvidenceName, value: Uint8Array): Promise<void> { this.deps.assertActive(); const record = await this.record(id); await this.deps.sessions.putEvidence(id, record.revision, name, value, this.deps.now()); }
-  private statusPath(id: string): string { if (!/^[0-9a-z][0-9a-z._-]{0,127}$/u.test(id)) throw new Error("会话编号不合法"); return `arbitration/${id}.json`; }
-  private async status(id: string): Promise<StoredStatus | undefined> { const file = await this.deps.store.get(this.statusPath(id)); return file ? JSON.parse(new TextDecoder().decode(file.bytes)) : undefined; }
-  private async setStatus(id: string, value: StoredStatus): Promise<void> { this.deps.assertActive(); await this.deps.store.put(this.statusPath(id), bytes(value)); }
+  private async status(id: string): Promise<StoredStatus | undefined> {
+    this.assertStatusId(id);
+    const connection = await resolveConnection(this.deps.database);
+    const row = await connection.run([BITFS_ARBITRATION_RECORDS_STORE], "readonly", (tx) =>
+      idbRequest(tx.objectStore(BITFS_ARBITRATION_RECORDS_STORE).get(id) as IDBRequest<{ id: string; record: StoredStatus } | undefined>));
+    return row?.record;
+  }
+  private async setStatus(id: string, value: StoredStatus): Promise<void> {
+    this.deps.assertActive();
+    this.assertStatusId(id);
+    const connection = await resolveConnection(this.deps.database);
+    await connection.run([BITFS_ARBITRATION_RECORDS_STORE], "readwrite", (tx) =>
+      idbRequest(tx.objectStore(BITFS_ARBITRATION_RECORDS_STORE).put({ id, record: value }) as IDBRequest<IDBValidKey>));
+  }
+  private assertStatusId(id: string): void { if (!/^[0-9a-z][0-9a-z._-]{0,127}$/u.test(id)) throw new Error("会话编号不合法"); }
   private async failed(id: string, error: unknown): Promise<void> { if (this.deps.signal.aborted) return; const saved = await this.status(id); await this.setStatus(id, { ...saved, state: "failed", message: error instanceof Error ? error.message : String(error) }); }
 }
 function equal(a: Uint8Array, b: Uint8Array): boolean { return a.length === b.length && a.every((byte, index) => byte === b[index]); }

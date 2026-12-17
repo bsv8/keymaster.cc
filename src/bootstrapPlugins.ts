@@ -1,22 +1,20 @@
+import { configureDatabaseRuntime } from "@keymaster/runtime/storage";
 import { connectPrivateCapabilities, connectPrivateSlotBindings } from "./assembly/connectPrivateCapabilities.js";
-import { createScopedStorageClients } from "@keymaster/platform-storage/assembly";
 import { coordinatorClientBindings } from "./assembly/coordinatorClientBindings.js";
 // src/bootstrapPlugins.ts
 // 全部插件由依赖图登记和启动；阶段只描述页面可观察的启动状态。
 
-import { storagePrivateCapabilities, storagePrivateSlotBindings } from "./assembly/storagePrivateCapabilities.js";
 import { marketPrivateCapabilities, marketPrivateSlotBindings } from "./assembly/marketPrivateCapabilities.js";
 import { settingsPrivateCapabilities, settingsPrivateSlotBindings } from "./assembly/settingsPrivateCapabilities.js";
-import { isBitfsControl, APPLICATION_BOOTSTRAP_READY_CAPABILITY, COORDINATOR_ACTIVITY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, STORAGE_RUNTIME_CONTROLLER_CAPABILITY, VAULT_SERVICE_CAPABILITY, type PluginManifest, type SessionCoordinatorClient, type StorageCoordinatorControl, type VaultCoordinatorControl, type BackgroundCoordinatorControl, type P2pkhCoordinatorControl, type WocCoordinatorControl, type MsFileCoordinatorControl, type SatCoordinatorControl, type PluginPermission, type RuntimeIdentityTransition, CENTRAL_STORAGE_DECLARATIONS, type PluginStorageDeclaration } from "@keymaster/contracts";
+import { isBitfsControl, APPLICATION_BOOTSTRAP_READY_CAPABILITY, COORDINATOR_ACTIVITY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, VAULT_SERVICE_CAPABILITY, type PluginManifest, type SessionCoordinatorClient, type VaultCoordinatorControl, type BackgroundCoordinatorControl, type P2pkhCoordinatorControl, type WocCoordinatorControl, type MsFileCoordinatorControl, type SatCoordinatorControl, type PluginPermission, type RuntimeIdentityTransition } from "@keymaster/contracts";
+import { createPluginDatabaseRegistry } from "./assembly/pluginDatabases.js";
 import {
   type WindowApp,
 } from "webloom-framework";
 import { createWindowAppFromHost } from "webloom-framework/advanced";
 import type { ApplicationBootstrapPhase, ApplicationBootstrapSnapshot, ApplicationBootstrapStatus, ApplicationBootstrapListener } from "@keymaster/contracts";
-import type { StorageBindingCoordinatorClient } from "@keymaster/contracts/storage-internal";
 import { type PluginHost } from "@keymaster/runtime";
 import { attachKeymasterRemoteRuntime, createKeymasterPluginHost as createPluginHost, getWebLoomHost } from "@keymaster/runtime/assembly";
-import { createStorageBindingAuthority } from "@keymaster/platform-storage/coordinator/authority";
 import { WEB_PLUGIN_CATALOG } from "./pluginCatalog.js";
 import { createWebRuntimeUnitImplementationRegistry } from "./runtimeUnitImplementations.js";
 import { SHELL_RESOURCES } from "./i18n/resources.js";
@@ -35,6 +33,13 @@ export {
   getBootstrapErrorContext,
 } from "./bootstrapErrorContext.js";
 export type { BootstrapErrorContext, BootstrapErrorStage, BootstrapFatalPhase } from "./bootstrapErrorContext.js";
+
+/**
+ * 页面侧插件数据库注册表：窗口单元经 Runtime 按归属
+ * 插件惰性打开本库连接（同一代次复用，代次变化或页面销毁时关闭）。
+ * 不提供通用读写 RPC；连接由页面装配按当前钱包代次签发。
+ */
+const pagePluginDatabases = createPluginDatabaseRegistry();
 
 /**
  * 启动期每个插件注册的最长等待时间。
@@ -120,25 +125,12 @@ export function applicationBootstrapPhaseForStorageReadiness(
 }
 
 /**
- * 把 Coordinator 返回的 Storage 状态映射成页面启动阶段。
- *
- * 单 Key 本地存储之后没有远程连接与桶选择：`ready` 与 `locked` 都是
- * 正常的启动状态，差别只是钱包是否已解密。两者都必须放行到
- * vault-selection——否则 locked 冷启动永远拿不到 Vault/WalletState 能力，
- * 也就没有解锁入口。
- *
- * `uninitialized` 是尚未创建 Key，需要先走初始化入口；`corrupt` /
- * `unsupported` / `degraded` 保持 fail closed，不能被折算成可重试的
- * storage-onboarding 而静默创建空钱包覆盖本地数据。
+ * 会话快照决定页面启动阶段：钱包生命周期状态（locked/unlocked）表示本地
+ * 钱包结构可读或可恢复，允许进入 vault-selection（由 Vault 入口 itself
+ * 区分解锁与损坏恢复）；uninitialized 走创建/导入；其余保持 onboarding。
  */
-export function applicationBootstrapPhaseForStorageStatus(
-  storageStatus: unknown,
-): ApplicationBootstrapPhase {
-  if (storageStatus === "ready" || storageStatus === "locked") return "vault-selection";
-  if (storageStatus === "uninitialized") return "storage-onboarding";
-  // corrupt / unsupported / degraded：进入明确的恢复门禁，页面不会把它
-  // 误判成「还没初始化」而提供创建或导入入口。
-  return "storage-onboarding";
+export function applicationBootstrapPhaseForWalletStatus(vaultStatus: string): ApplicationBootstrapPhase {
+  return vaultStatus === "locked" || vaultStatus === "unlocked" ? "vault-selection" : "storage-onboarding";
 }
 
 /** 把 Coordinator 的会话快照转换成 Window Host 的作用域身份。 */
@@ -154,7 +146,7 @@ function runtimeIdentityFromSnapshot(
   };
 }
 
-type CoordinatorMethodName = keyof SessionCoordinatorClient | keyof StorageBindingCoordinatorClient | "sendActivity";
+type CoordinatorMethodName = keyof SessionCoordinatorClient | "sendActivity";
 
 /**
  * Worker 在打开底层 store 之前就拒绝掉的授权失败。
@@ -180,7 +172,6 @@ function bindCoordinatorMethods<T>(
 export function createPublicCoordinatorClient(client: SessionCoordinatorClient): Omit<SessionCoordinatorClient, "chainFeePolicyUpdate"> {
   return bindCoordinatorMethods<Omit<SessionCoordinatorClient, "chainFeePolicyUpdate">>(client, [
     "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
-    "storageCancel", "storageSessionAbort",
     "msfileControl", "msfileGrant", "msfileData", "msfileCancel", "msfileSessionAbort",
     "windowP2pExecutorAcquire", "windowP2pExecutorRelease", "windowP2pExecutorSignNoiseStaticKey", "windowP2pExecutorSignPeerRecord",
     "satOperation", "channelOperation",
@@ -188,19 +179,11 @@ export function createPublicCoordinatorClient(client: SessionCoordinatorClient):
   ]);
 }
 
-/** Storage 的公开控制面；根浏览只经 Storage 包内私有 capability。 */
-export function createStorageCoordinatorClient(client: SessionCoordinatorClient): StorageCoordinatorControl {
-  return bindCoordinatorMethods<StorageCoordinatorControl>(client, [
-    "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "subscribeTopic",
-    "storageControl", "storageCancel", "storageSessionAbort"
-  ]);
-}
-
 /** Vault 插件专用 facade：只有 Vault 可以操作私钥与会话生命周期。 */
 export function createVaultCoordinatorClient(client: SessionCoordinatorClient): VaultCoordinatorControl {
   const facade = bindCoordinatorMethods<VaultCoordinatorControl>(client, [
     "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "subscribeTopic",
-    "unlock", "lock", "vaultOperation", "crypto", "storageControl", "autolockSettingsUpdate", "autolockSettingsReset", "settingsResetAll", "sendActivity"
+    "unlock", "lock", "vaultOperation", "crypto", "walletControl", "autolockSettingsUpdate", "autolockSettingsReset", "settingsResetAll", "sendActivity"
   ]);
   return facade;
 }
@@ -217,7 +200,6 @@ export function createPluginCoordinatorFacade(client: SessionCoordinatorClient, 
     "windowP2pExecutorSignNoiseStaticKey", "windowP2pExecutorSignPeerRecord"
   ] as const;
   switch (pluginId) {
-    case "storage": return createStorageCoordinatorClient(client);
     case "vault": return createVaultCoordinatorClient(client);
     case "background": return bindCoordinatorMethods<BackgroundCoordinatorControl>(client, [
       "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "subscribeTopic", "backgroundRunNow", "backgroundTrigger",
@@ -399,6 +381,12 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     stage: "coordinator",
     operation: "create-coordinator-client"
   }, () => getCoordinatorClient());
+  const releaseDatabaseRuntime = configureDatabaseRuntime(async pluginId => {
+    const generation = coordinatorClient.getBootstrapSnapshot().walletGeneration;
+    if (!generation) throw new Error("Wallet generation is not ready");
+    if (pagePluginDatabases.generation !== generation) pagePluginDatabases.setGeneration(generation);
+    return pagePluginDatabases.open(pluginId);
+  });
   let pageHost: PluginHost | undefined;
   let pageWindowApp: WindowApp | undefined;
   let pageLifecycleClosed = false;
@@ -418,6 +406,8 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     runtimeReadyOff = undefined;
     resetOff?.();
     removePageListeners?.();
+    releaseDatabaseRuntime();
+    pagePluginDatabases.closeAll();
     pageHost?.rootScope.revoke("Page runtime retired");
     retireCoordinatorClient(coordinatorClient);
     const cleanup = pageHost?.dispose("pagehide");
@@ -474,14 +464,9 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
   }, () => createPluginHost({
     initialI18nResources: [SHELL_RESOURCES],
     i18nDebug: !isProd,
-    privateCapabilities: [...storagePrivateCapabilities(), ...connectPrivateCapabilities(), ...marketPrivateCapabilities(), ...settingsPrivateCapabilities()],
-    runtimeSlotBindings: { ...storagePrivateSlotBindings("default"), ...connectPrivateSlotBindings("default"), ...marketPrivateSlotBindings("default"), ...settingsPrivateSlotBindings("default") },
-    capabilities: [...coordinatorClientBindings(pluginId => createPluginCoordinatorFacade(coordinatorClient, pluginId)),
-      ...createScopedStorageClients(createStorageBindingAuthority(coordinatorClient as SessionCoordinatorClient & StorageBindingCoordinatorClient, {
-        getWalletGeneration: () => coordinatorClient.getBootstrapSnapshot().walletGeneration,
-        getSessionEpoch: () => coordinatorClient.getBootstrapSnapshot().sessionEpoch,
-        getRunGeneration: () => coordinatorClient.getBootstrapSnapshot().runGeneration,
-      }), id => host.getManifest(id))],
+    privateCapabilities: [...connectPrivateCapabilities(), ...marketPrivateCapabilities(), ...settingsPrivateCapabilities()],
+    runtimeSlotBindings: { ...connectPrivateSlotBindings("default"), ...marketPrivateSlotBindings("default"), ...settingsPrivateSlotBindings("default") },
+    capabilities: [...coordinatorClientBindings(pluginId => createPluginCoordinatorFacade(coordinatorClient, pluginId))],
     // 真实 RuntimeHandle 在 WindowApp 建立后再 attach；Host 创建阶段不读取
     // Worker、不会把尚未完成的远端目录当成本地 capability。
     // 生产 Window Host 只从当前环境实现注册表取得 setup；静态 manifest
@@ -493,8 +478,7 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     initialRuntimeIdentity,
     approvedPermissionsForPlugin: (pluginId, requested) => {
       const approvedByPlugin: Readonly<Record<string, readonly PluginPermission[]>> = {
-        vault: ["identity.read", "storage.read", "storage.write", "crypto.signIntent", "crypto.signTransaction", "vault.exportBackup", "vault.manage"],
-        storage: ["storage.read", "storage.write"],
+        vault: ["identity.read", "crypto.signIntent", "crypto.signTransaction", "vault.exportBackup", "vault.manage"],
         protocol: ["identity.read", "crypto.signIntent", "crypto.channel"],
       };
       const approved = new Set(approvedByPlugin[pluginId] ?? []);
@@ -573,20 +557,13 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     attachKeymasterRemoteRuntime(host, runtime);
     coordinatorRuntime = runtime;
   });
-  const storageStatus = await withBootstrapErrorContext({
-    stage: "storage-status",
-    operation: "read-storage-status"
-  }, () => coordinatorClient.storageControl({ type: "status" }));
-  // 单 Key 本地存储没有远程 Provider 与连接认证：状态查询失败、
-  // uninitialized、locked、corrupt/unsupported/degraded 都保留在
-  // storage-onboarding 门禁，由页面给出创建/导入、解锁或恢复入口。
-  const storagePhase = storageStatus.status === "ok"
-    ? applicationBootstrapPhaseForStorageStatus(storageStatus.value)
-    : "storage-onboarding";
-  // ready 与 locked 都表示本地钱包结构完整、可读可恢复，可以继续装配
-  // 后续阶段；只有它们才允许进入 vault-selection。
-  const storageReady = storageStatus.status === "ok"
-    && (storageStatus.value === "ready" || storageStatus.value === "locked");
+  // 启动门禁直接使用钱包生命周期快照（细则 §四.1）：不再等待 Storage
+  // 控制器就绪。locked/unlocked 表示本地钱包结构可读或可恢复（损坏恢复
+  // 由 Vault 入口界面呈现），允许进入 vault-selection；uninitialized 与
+  // booting 保持 onboarding，等待 session.state 推进。
+  const initialSnapshot = coordinatorClient.getBootstrapSnapshot();
+  const storagePhase = applicationBootstrapPhaseForWalletStatus(initialSnapshot.vaultStatus);
+  const storageReady = initialSnapshot.vaultStatus === "locked" || initialSnapshot.vaultStatus === "unlocked";
   runWithBootstrapErrorContext({
     stage: "transport",
     operation: "publish-coordinator-activity"
@@ -804,53 +781,10 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
   }, () => host.validateManifestSet(fullCatalog));
   await withBootstrapErrorContext({ stage: "bootstrap", operation: "register-all-plugins" },
     () => host.registerAll(fullCatalog));
-  if (!storageReady) {
-    const storageService = runWithBootstrapErrorContext({
-      stage: "storage-onboarding",
-      operation: "get-storage-runtime-controller"
-    }, () => {
-      if (!host.capabilities.has(STORAGE_RUNTIME_CONTROLLER_CAPABILITY)) {
-        throw new Error(`Storage controller unavailable: ${JSON.stringify(["page", "storage"].map(id => ({ id, state: host.state(id) })))}`);
-      }
-      return host.capabilities.get(STORAGE_RUNTIME_CONTROLLER_CAPABILITY);
-    });
-    // 本地钱包装好可写 Root 的条件：ready（已解锁）或 locked（已有钱包、
-    // 等待 Key 密码）。uninitialized 需要先走创建/导入；corrupt、
-    // unsupported 与 degraded 必须停在恢复门禁，不能折算成「可以继续」。
-    const storageCanProceed = (): boolean => {
-      const status = runWithBootstrapErrorContext({
-        stage: "storage-onboarding",
-        operation: "read-storage-readiness"
-      }, () => storageService.status());
-      return status === "ready" || status === "locked";
-    };
-    const offStorageReady = runWithBootstrapErrorContext({
-      stage: "storage-onboarding",
-      operation: "subscribe-storage-ready"
-    }, () => storageService.subscribe(() => {
-      try {
-        if (pageLifecycleClosed || !storageCanProceed()) return;
-        storageReadyForBootstrap = true;
-        void enterVaultSelectionStage().catch((error) => {
-          // 异步回调不能再交给 bootstrapPlugins() 的 caller；状态页保留
-          // 可重试入口，同时用同一套结构化/脱敏摘要暴露真实阶段。
-          console.error("[bootstrap] Storage-ready plugin assembly failed", error);
-        });
-      } catch (error) {
-        updateBootstrapStatus({ phase: "error", error: formatStartupErrorSummary(error) }, "storage-onboarding");
-        console.error("[bootstrap] Storage-ready callback failed", error);
-      }
-    }));
-    // subscribe() is intentionally not an immediate callback; handle a
-    // baseline explicitly for a race between status() and subscription.
-    if (storageCanProceed()) {
-      storageReadyForBootstrap = true;
-      await enterVaultSelectionStage();
-    }
-    host.rootScope.onRevoke(offStorageReady);
-  } else {
+  if (storageReadyForBootstrap) {
     await enterVaultSelectionStage();
   }
+  // 尚未就绪时由 session.state 处理器在钱包进入 locked/unlocked 后推进。
 
   let sessionTransitionTail = Promise.resolve();
   const handleSessionStateChanged = async (): Promise<void> => {
@@ -933,6 +867,12 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     if (!isCurrentConnection()) return;
     await staleOwnerAssembly?.catch(() => undefined);
 
+    if (!storageReadyForBootstrap && (nextIdentity.vaultStatus === "locked" || nextIdentity.vaultStatus === "unlocked")) {
+      storageReadyForBootstrap = true;
+      updateBootstrapStatus({ phase: "vault-selection", storageReady: true }, "coordinator");
+      await enterVaultSelectionStage();
+      if (!isCurrentConnection()) return;
+    }
     if (!vaultSelectionReady) return;
     const active = currentActiveKey("coordinator");
     updateBootstrapStatus({ hasUnlockedActiveKey: active.unlocked }, "coordinator");

@@ -84,7 +84,7 @@ function consumerFiles(dir) {
       : /\.(?:ts|tsx)$/.test(name) && !/\.(?:test|spec|typecheck)\./.test(name) && !/testSupport|testFixtures|behaviorFixtures/.test(name) ? [file] : [];
   });
 }
-const consumerSources = [...consumerRoots.flatMap(consumerFiles), ...consumerFiles(join(root, "packages/platform-storage/src")),
+const consumerSources = [...consumerRoots.flatMap(consumerFiles),
   join(root, "packages/plugin-sat-subscription/src/SatSubscriptionSettings.tsx"),
   ...["plugin-p2pkh/src/widgets/P2pkhTransferWidget.tsx", "plugin-p2pkh/src/pages/P2pkhTransferPage.tsx", "plugin-p2pkh/src/pages/P2pkhSettingsPage.tsx", "plugin-woc/src/pages/WocSettingsPage.tsx", "plugin-p2pkh/src/widgets/P2pkhBalanceWidget.tsx",
     "plugin-msfile/src/MsFileHomeFileWidget.tsx", "plugin-msfile/src/MsFileBucketPage.tsx", "plugin-msfile/src/MsFileMediaPlayer.tsx", "plugin-msfile/src/MsFileSettings.tsx"]
@@ -94,14 +94,14 @@ for (const file of consumerSources) {
   const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true,
     file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const trustedModule = specifier => {
-    // Storage's own private assembly is not the global Host assembly. Only
-    // this module-local import is allowed; imports from another plugin or
-    // imports of runtime/assembly remain forbidden (negative probes cover it).
-    const ownStorageAssembly = file.startsWith(join(root, "packages/platform-storage/src") + "/")
-      && specifier.startsWith(".")
-      && resolve(file, "..", specifier) === join(root, "packages/platform-storage/src/assembly.js");
-    if (ownStorageAssembly) return false;
-    return specifier === "@keymaster/runtime/assembly" || (specifier.startsWith(".") && /(?:assembly|PluginHostProvider|keymasterHostAdapter|pluginHostContract)\.[cm]?[jt]sx?$/.test(specifier));
+    if (specifier === "@keymaster/runtime/assembly") return true;
+    if (!specifier.startsWith(".")) return false;
+    const target = resolve(file, "..", specifier);
+    // 宿主装配只认 runtime 与根 src/assembly；插件本地的 assembly.ts（如
+    // Settings 的 WalletSettings 工厂）不是宿主装配。
+    return target.startsWith(join(root, "packages/runtime/src") + "/")
+      || target.startsWith(join(root, "src/assembly") + "/")
+      || /(?:PluginHostProvider|keymasterHostAdapter|pluginHostContract)\.[cm]?[jt]sx?$/.test(specifier);
   };
   const globalModule = specifier => specifier === "@keymaster/runtime" || specifier.startsWith("@keymaster/runtime/")
     || specifier === "webloom-framework/react" || specifier.startsWith("webloom-framework/react/")

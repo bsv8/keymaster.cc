@@ -17,7 +17,6 @@ import type { KeymasterScopeKind } from "./keymasterLifecycle.js";
 export const BUILTIN_PLUGIN_PRODUCT_IDS = [
   "page",
   "scan",
-  "storage",
   "vault",
   "settings",
   "msfile",
@@ -29,6 +28,7 @@ export const BUILTIN_PLUGIN_PRODUCT_IDS = [
   "p2pkh",
   "apps",
   "ai",
+  "db-explorer",
 ] as const;
 
 /** 供 Worker / 装配层做 O(1) 产品边界校验的只读集合。 */
@@ -63,8 +63,6 @@ export interface BuiltinPluginRuntimeUnitDeclaration {
 export const BUILTIN_PLUGIN_RUNTIME_UNIT_CATALOG = [
   { productId: "page", unitId: "page.window", runtime: "window-main", scopeKind: "owner-session" },
   { productId: "scan", unitId: "scan.window", runtime: "window-main", scopeKind: "root" },
-  { productId: "storage", unitId: "storage.window", runtime: "window-main", scopeKind: "storage" },
-  { productId: "storage", unitId: "storage.coordinator-worker", runtime: "shared-worker", scopeKind: "storage" },
   { productId: "vault", unitId: "vault.window", runtime: "window-main", scopeKind: "root" },
   { productId: "vault", unitId: "vault.coordinator-worker", runtime: "shared-worker", scopeKind: "root" },
   { productId: "settings", unitId: "settings.window", runtime: "window-main", scopeKind: "root" },
@@ -85,6 +83,7 @@ export const BUILTIN_PLUGIN_RUNTIME_UNIT_CATALOG = [
   { productId: "apps", unitId: "apps.window", runtime: "window-main", scopeKind: "root" },
   { productId: "apps", unitId: "apps.coordinator-worker", runtime: "shared-worker", scopeKind: "storage" },
   { productId: "ai", unitId: "ai.window", runtime: "window-main", scopeKind: "owner-session" },
+  { productId: "db-explorer", unitId: "db-explorer.window", runtime: "window-main", scopeKind: "root" },
 ] as const satisfies readonly BuiltinPluginRuntimeUnitDeclaration[];
 
 /** 返回一个产品的静态运行单元声明；调用方不得自行补默认单元。 */

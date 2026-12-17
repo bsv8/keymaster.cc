@@ -1,3 +1,4 @@
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { BITFS_FUNDING } from "@keymaster/plugin-p2pkh/public/funding";
 import { BITFS_FILE_SETTINGS } from "../../msfile/public/bitfs.js";
 import type { createBitfsBindings } from "./bindings.js";
@@ -6,7 +7,7 @@ import { assemblePlugin, bindApi } from "webloom-framework";
 import contract from "../public/worker.js";
 import type { WindowP2pExecutorBridge } from "@keymaster/contracts/window-p2p";
 import {
-  CHAIN_HEIGHT_READER_CAPABILITY, BITFS_CONNECT_SERVICE_CAPABILITY, STORAGE_FILE_CLIENTS_CAPABILITY,
+  CHAIN_HEIGHT_READER_CAPABILITY, BITFS_CONNECT_SERVICE_CAPABILITY,
   VAULT_WALLET_STATE_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY,
   type MsFileStreamSeedProgramSnapshot,
   type MsFileStreamSeedReadResult, type CoordinatorResponse,
@@ -21,13 +22,12 @@ export default function createBitfsWorkerPlugin(ports: {
   runControl(operation: "read" | "write", signal: AbortSignal, execute: (signal: AbortSignal) => Promise<CoordinatorResponse>): Promise<CoordinatorResponse>;
 }) {
   return assemblePlugin(contract, "shared-worker", async context => {
-    const files = context.capability(STORAGE_FILE_CLIENTS_CAPABILITY);
     const wallet = context.capability(VAULT_WALLET_STATE_CAPABILITY).bind(context.consumer, context.scope).snapshot();
     if (!wallet.activePublicKeyHex) throw new Error("BitFS requires an active owner");
     const settings = context.capability(BITFS_FILE_SETTINGS);
+    const database = await ownDatabase(context.consumer, context.scope);
     const release = ports.bind({
-      settings: files.bind(context.consumer, context.scope, ""),
-      journal: files.bind(context.consumer, context.scope, "journal"),
+      database,
       funding() {
         context.scope.assertActive();
         const funding = context.optionalCapability(BITFS_FUNDING);

@@ -3,7 +3,6 @@ import { views } from "./views.js";
 import { DISPLAY_SETTINGS, PAGE_ADVANCED_SETTINGS } from "@keymaster/contracts";
 import { apiDependency, definePluginContract } from "webloom-framework";
 import {
-  CENTRAL_STORAGE_DECLARATIONS,
   BREADCRUMB_REGISTRY_CAPABILITY,
   BUSINESS_REGISTRY_CAPABILITY,
   I18N_SERVICE_CAPABILITY,
@@ -20,7 +19,6 @@ export default definePluginContract({
   unitId: "page.window",
   runtime: "window-main",
   scopeKind: "owner-session",
-  storage: CENTRAL_STORAGE_DECLARATIONS.pageFiles,
   resources: Object.values(resourcePorts),
   views: Object.values(views),
   provides: [

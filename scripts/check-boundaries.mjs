@@ -12,7 +12,7 @@ import { join, relative, resolve, sep } from "node:path";
 
 const root = process.cwd();
 const packagesDir = join(root, "packages");
-const pluginNames = readdirSync(packagesDir).filter((name) => name.startsWith("plugin-") || name === "platform-storage");
+const pluginNames = readdirSync(packagesDir).filter((name) => name.startsWith("plugin-"));
 const violations = [];
 
 /** 递归收集目录下所有 ts/tsx 源文件。 */
@@ -43,7 +43,7 @@ const publicExports = new Map(pluginNames.map(name => {
       && target.startsWith("./src/") && isPublicContract(resolve(packagesDir, name, target)))
     .map(([key]) => pkg.name + key.slice(1)))];
 }));
-/** 所有插件（包括 Storage）通过契约协作，禁止实现互导与私有装配入口。 */
+/** 所有插件通过契约协作，禁止实现互导与私有装配入口。 */
 for (const plugin of pluginNames) {
   const src = join(packagesDir, plugin, "src");
   if (!existsSync(src)) continue;
@@ -65,9 +65,6 @@ for (const plugin of pluginNames) {
         if (specifier === pkg || specifier.startsWith(pkg + "/") || target?.startsWith(otherRoot)) {
           if (!publicExports.get(other).has(specifier)) recordViolation(file, `imports another plugin implementation: ${specifier}`);
         }
-      }
-      if (/^@keymaster\/platform-storage\/(?:assembly|coordinator)(?:\/|$)/u.test(specifier) && plugin !== "platform-storage") {
-        recordViolation(file, `imports Storage private assembly: ${specifier}`);
       }
     }
   }
@@ -153,7 +150,7 @@ for (const file of walk(runtimeSrc)) {
   for (const p of pluginNames) {
     const pkg = `@keymaster/${p}`;
     if (new RegExp(`(from\\s+['"]${pkg}|require\\(['"]${pkg})`).test(text)) {
-      if (!(relative(root, file).split(sep).join("/") === "packages/runtime/src/testSupport/createFixtureHost.ts" && p === "platform-storage")) recordViolation(file, `runtime must not import ${pkg}`);
+      recordViolation(file, `runtime must not import ${pkg}`);
     }
   }
 }
@@ -251,28 +248,29 @@ for (const consumerRoot of webLoomConsumerRoots) {
       const names = imports.flatMap(match => match[1].split(",").map(name => name.trim().split(/\s+as\s+/u)[0]));
       if (!allowedNames || consumerIssuerReferences.length !== 1 || imports.length !== 1 || names.some(name => !allowedNames.has(name))) recordViolation(file, "consumer issuer is private to the production runtime adapter");
     }
-    const storagePrivateImports = [...text.matchAll(/(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']([^"']+)["']/gu)]
-      .map(match => match[1]).filter(specifier => {
-        if (specifier === "@keymaster/runtime/msfile-volumes" && !file.startsWith(join(packagesDir, "plugin-msfile", "src") + sep)) return true;
-        if (specifier === "@keymaster/runtime/wallet-engine") return true;
-        if (specifier.startsWith(".") && /[\\/]runtime[\\/]src[\\/]storage[\\/](walletEngine|indexedDbWalletStore)(?:\.|$)/u.test(resolve(file, "..", specifier))) return true;
-        if (/^@keymaster\/platform-storage\/(?:assembly|coordinator)(?:$|\/)/u.test(specifier)) return true;
-        if (!specifier.startsWith(".")) return false;
-        const target = resolve(file, "..", specifier);
-        return target.startsWith(join(packagesDir, "platform-storage", "src") + sep);
-      });
-    if (storagePrivateImports.length > 0) {
-      const sourcePath = relative(root, file).split(sep).join("/");
-      const trustedStorageAssembly = sourcePath === "packages/runtime/src/storage/msFileVolumes.ts"
-        || sourcePath === "packages/runtime/src/storage/walletEngine.ts"
-        || sourcePath === "src/keymasterSessionCoordinator.worker.ts"
-        || sourcePath.startsWith("src/assembly/")
-        || sourcePath === "src/coordinator/walletKeyRepository.test.ts"
-        || sourcePath === "packages/runtime/src/testSupport/createFixtureHost.ts"
-        || sourcePath.startsWith("packages/platform-storage/src/")
-        || ((sourcePath === "src/bootstrapPlugins.ts")
-          && storagePrivateImports.every(specifier => specifier === "@keymaster/platform-storage/coordinator/authority" || (sourcePath === "src/bootstrapPlugins.ts" && specifier === "@keymaster/platform-storage/assembly")));
-      if (!trustedStorageAssembly) recordViolation(file, "Storage private assembly is only available to trusted Window/Worker assembly");
+    // 插件数据库越库访问（细则 §四.3）：数据库定义只能由装配注册表收集；
+    // 插件不得导入其它插件的 database 子路径或定义出口。旧引擎子路径已删除。
+    const sourcePath = relative(root, file).split(sep).join("/");
+    const ownPlugin = sourcePath.startsWith("packages/plugin-") ? sourcePath.split("/")[1] : undefined;
+    const allSpecifiers = [...text.matchAll(/(?:from\s+|import\s*(?:\(\s*)?|require\s*\(\s*)["']([^"']+)["']/gu)].map(match => match[1]);
+    for (const specifier of allSpecifiers) {
+      if (specifier === "@keymaster/runtime/wallet-engine" || specifier === "@keymaster/runtime/msfile-volumes") {
+        recordViolation(file, `deleted storage engine subpath is not available: ${specifier}`);
+      }
+      const databaseImport = /^@keymaster\/(plugin-[^/]+)\/database$/u.exec(specifier);
+      if (databaseImport && databaseImport[1] !== ownPlugin && sourcePath !== "src/assembly/pluginDatabases.ts") {
+        recordViolation(file, `cross-plugin database access is assigned to the assembly registry: ${specifier}`);
+      }
+    }
+    if (sourcePath !== "src/assembly/pluginDatabases.ts" && /DatabaseDefinition[^;]*from\s+["']@keymaster\/(?!runtime\/|contracts\/)/u.test(text)) {
+      // 定义出口只能出现在注册表；其它文件引用 *DatabaseDefinition 类型视为越界信号，
+      // 由 lint:plugin-databases 的专名检查兜底，这里只拦截从插件包导入定义常量的形态。
+      const definitionImports = [...text.matchAll(/\{([^}]+)\}\s*from\s+["'](@keymaster\/plugin-[^"']+)["']/gu)]
+        .filter(([, names]) => /DatabaseDefinition/u.test(names));
+      for (const [, names, specifier] of definitionImports) {
+        const owner = specifier.split("/")[1];
+        if (owner !== ownPlugin) recordViolation(file, `cross-plugin database definition import: ${specifier}`);
+      }
     }
     if (legacyWebLoomImport.test(text)) {
       recordViolation(file, "must not import the legacy webloom package; use webloom-framework");

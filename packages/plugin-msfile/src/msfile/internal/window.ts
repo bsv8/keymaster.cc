@@ -1,3 +1,4 @@
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { syncVolumePricing } from "../../volumePricing.js";
 import { syncVolumeCollector } from "../../volumeCollector.js";
 import { resourcePorts } from "../public/resources.js";
@@ -8,7 +9,7 @@ import workerContract from "../public/worker.js";
 import { createPublicMsFileService } from "../../publicMsFileService.js";
 import { setupMsFileUriActions } from "../../setupUriActions.js";
 
-import { createMsFileVolumes } from "@keymaster/runtime/msfile-volumes";
+import { createMsFileVolumes } from "../../storage/msFileVolumes.js";
 import { MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
 import { MsFileResourceProvider } from "../../MsFileResourceContext.js";
@@ -1442,7 +1443,9 @@ const msfilePluginDefinition = {
         if (!ctx.scope.signal.aborted) setTimeout(() => void notify(change, true), 1000);
       }
     };
-    const volumes: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(ctx.scope.signal, ctx.instanceId, async change => {
+    let boundDatabase: Promise<import("@keymaster/contracts").PluginDatabaseConnection> | undefined;
+    const databaseProvider = () => boundDatabase ??= ownDatabase(ctx.consumer, ctx.scope);
+    const volumes: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(ctx.scope.signal, ctx.instanceId, databaseProvider, async change => {
       void notify(change);
       await syncVolumePricing(change, ctx.scope.signal, async seedHashHex => {
         const result = await coordinator.msfileControl({ type: "settings.sellerFilePrices.reset", seedHashHex });

@@ -1,31 +1,13 @@
 // 单 Key 钱包的本地格式契约。
 //
-// 这一层只描述「逻辑根路径」和「钱包元数据」,不涉及任何远程介质:
-// 正式持久介质只有本 Origin 的 IndexedDB,对象主键是规范化的相对
-// `path`,不含桶身份或钱包 Owner 前缀。
+// 这一层只描述启动库双文件与钱包生命周期类型，不涉及任何远程介质：
+// 正式持久介质只有本 Origin 的 IndexedDB；业务数据按插件分库（细则 §一）。
 
 /** 唯一钱包 Key 的固定逻辑路径;这是结构约束,不是可配置项。 */
 export const WALLET_KEYHOLD_PATH = "key.json";
 
 /** 冷启动网络与钱包实例信息；与标准 KeyHold 同事务提交。 */
 export const WALLET_NETWORK_PATH = "network.json";
-
-/** 本地格式与初始化状态的固定路径。 */
-export const WALLET_META_PATH = ".keymaster/meta";
-
-/** 第三方 App 存储根前缀。 */
-export const WALLET_APPS_ROOT = "apps/";
-
-/** 钱包元数据格式标识。 */
-export const WALLET_META_FORMAT = "keymaster.wallet-meta";
-
-/**
- * 当前实现写入的本地 schema 版本。
- *
- * 新格式内部的版本升级与「旧桶迁移」是不同问题:这里只支持单调升级,并且
- * 升级失败或版本过新时不得退回创建空钱包。
- */
-export const WALLET_CURRENT_SCHEMA_VERSION = 1;
 
 /** 冷启动可观察到的钱包状态。 */
 export type WalletState =
@@ -37,162 +19,6 @@ export type WalletState =
   | "corrupt"
   /** 本地格式版本高于当前实现,不能退回创建空钱包。 */
   | "unsupported";
-
-/**
- * `.keymaster/meta` 的完整结构。
- *
- * `walletGeneration` 是持久的钱包身份世代:重置或重新初始化后必须改变,
- * 即使重新导入的是同一把私钥。这样重置前的异步结果、grant 和 Connect 运行
- * 绑定无法写入新钱包。
- */
-export interface WalletMetaV1 {
-  format: typeof WALLET_META_FORMAT;
-  version: 1;
-  /** 当前本地 schema 版本;只支持升级,不做回退。 */
-  schemaVersion: number;
-  /** 是否已完成原子初始化提交。 */
-  initialized: boolean;
-  /** 钱包身份世代;每次重置/重新初始化都产生新值。 */
-  walletGeneration: string;
-  /** 初始化完成时间(ISO-8601)。 */
-  createdAt: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
-/** 校验并复制一份钱包元数据。 */
-export function validateWalletMeta(value: unknown): WalletMetaV1 {
-  if (!isRecord(value)) throw new TypeError("Wallet meta is invalid");
-  const keys = Object.keys(value).sort();
-  if (keys.join(",") !== "createdAt,format,initialized,schemaVersion,version,walletGeneration") {
-    throw new TypeError("Wallet meta fields are invalid");
-  }
-  if (value.format !== WALLET_META_FORMAT || value.version !== 1) throw new TypeError("Wallet meta format is invalid");
-  if (typeof value.initialized !== "boolean") throw new TypeError("Wallet meta initialized is invalid");
-  if (!Number.isSafeInteger(value.schemaVersion) || (value.schemaVersion as number) < 1) {
-    throw new TypeError("Wallet meta schemaVersion is invalid");
-  }
-  const walletGeneration = value.walletGeneration;
-  if (typeof walletGeneration !== "string" || !/^[0-9a-f-]{36}$/u.test(walletGeneration)) {
-    throw new TypeError("Wallet meta walletGeneration is invalid");
-  }
-  const createdAt = value.createdAt;
-  if (typeof createdAt !== "string" || Number.isNaN(Date.parse(createdAt))) throw new TypeError("Wallet meta createdAt is invalid");
-  return {
-    format: WALLET_META_FORMAT,
-    version: 1,
-    schemaVersion: value.schemaVersion as number,
-    initialized: value.initialized,
-    walletGeneration,
-    createdAt,
-  };
-}
-
-/**
- * 冷启动结果:Worker 只读 meta 与固定 KeyHold 后得到的状态。
- * 冷启动不列举 Key 目录、不恢复 selected Key、不建立远程连接。
- */
-export interface WalletColdStartState {
-  state: WalletState;
-  /** state 为 ready 时携带的元数据。 */
-  /** Stable network/public-key binding; no persisted wallet generation. */
-  walletGeneration?: string;
-  /** 仅用于界面提示的脱敏原因。 */
-  reason?: string;
-}
-
-const STORAGE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/u;
-
-/**
- * 规范化第三方 App 的平台登记存储名称。
- *
- * name 由平台登记并绑定「已验证的 publisher 公钥 + appId」;显示名称变化
- * 或本地化不改变它。冲突分配见 `resolveAppStorageNameConflict`。
- */
-export function normalizeAppStorageName(value: string): string {
-  const normalized = value.normalize("NFKC").toLowerCase();
-  if (!STORAGE_ID_PATTERN.test(normalized)) throw new Error("appStorageName is invalid");
-  return normalized;
-}
-
-/**
- * 为「同名但来源不同」的 App 分配带稳定身份后缀的独立 name。
- *
- * 两个不同来源绝不共用目录:冲突方得到 `<base>-<digest8>`,digest 来自
- * canonical origin,因此跨设备、跨重启结果一致。
- */
-export function resolveAppStorageNameConflict(input: {
-  requestedName: string;
-  origin: string;
-}): string {
-  const base = normalizeAppStorageName(input.requestedName);
-  const c = canonicalOrigin(input.origin);
-  const digest = originDigestHex(c);
-  return (base.slice(0, 54) + "-" + digest.slice(0, 8));
-}
-
-/** 与来源同族的稳定摘要;只需短后缀,用于目录名去冲突。 */
-function originDigestHex(canonical: string): string {
-  const bytes = new TextEncoder().encode(
-    "keymaster.app-storage-name.v1\u0000" + canonical
-  );
-  return Array.from(sha256(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-// 保持与其它 contracts 源文件一致的依赖位置:类型与常量在前,实现依赖在后。
-import { sha256 } from "@noble/hashes/sha2.js";
-import { canonicalOrigin, assertAppPublicKeyHex } from "../appIdentity.js";
-
-/**
- * 逻辑根规划的唯一入口。
- *
- * 系统数据、模块数据、第三方 App 数据按授权主体分别落在固定根下;调用方
- * 只能提供中央声明坐标,不能自报根目录。`purposeId` 为空串表示模块根。
- */
-export function buildWalletStorageRoot(input: {
-  authority: "built-in-module" | "third-party-app";
-  moduleId: string;
-  purposeId: string;
-  /** 仅 third-party-app 需要:平台登记并规范化后的存储名称。 */
-  appStorageName?: string;
-}): string {
-  const moduleId = normalizeRelativeStoragePath(input.moduleId);
-  const purposeId = input.purposeId === "" ? "" : normalizeRelativeStoragePath(input.purposeId);
-  if (moduleId.includes("/") || purposeId.includes("/")) throw new Error("Storage coordinates must be single directory names");
-  if (input.authority === "built-in-module") {
-    return purposeId === "" ? moduleId + "/" : moduleId + "/" + purposeId + "/";
-  }
-  if (input.authority !== "third-party-app") throw new Error("Storage authority is invalid");
-  return WALLET_APPS_ROOT + normalizeAppStorageName(input.appStorageName ?? "") + "/";
-}
-
-/**
- * 规范化一个存储路径并拒绝越界输入。
- *
- * 业务侧路径永远相对于某个已绑定根;这里只做「相对片段」的最终校验:
- * 绝对路径、`.`/`..` 段、空段、反斜杠和 NUL 一律拒绝。
- */
-export function normalizeRelativeStoragePath(value: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error("storage path is invalid");
-  if (value.startsWith("/") || value.includes("\\") || value.includes("\u0000")) throw new Error("storage path is invalid");
-  const segments = value.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    throw new Error("storage path is invalid");
-  }
-  return segments.join("/");
-}
-
-/** 某个相对路径是否落在系统保留区;保留区只允许平台专属权限。 */
-export function isPlatformReservedPath(path: string): boolean {
-  return path === WALLET_KEYHOLD_PATH || path === WALLET_NETWORK_PATH || path === ".keymaster" || path.startsWith(".keymaster/");
-}
-
-/** 某个相对路径是否落在第三方 App 根;App 不能列举或跨目录读写。 */
-export function isThirdPartyAppPath(path: string): boolean {
-  return path.startsWith(WALLET_APPS_ROOT);
-}
 
 // ============================================================
 // 2. 初始化、冷启动与重置

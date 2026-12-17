@@ -1,15 +1,15 @@
 import { syncVolumePricing } from "./volumePricing.js";
 import { syncVolumeCollector, type CollectorVolumeRecord } from "./volumeCollector.js";
-import { createMsFileVolumes } from "@keymaster/runtime/msfile-volumes";
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import { createMsFileVolumes } from "./storage/msFileVolumes.js";
+import type { ConnectionProvider } from "./storage/rowStore.js";
 import { emitMsFileVolumeChange } from "./bitfs/volumeChanges.js";
 import { createMsFileWorkerService } from "./msfileWorkerService.js";
 import type { MsFileServiceImpl } from "./msfileService.js";
 
 export interface MsFileWorkerStores {
   ownerPublicKeyHex: string;
-  settings: BorrowedModuleFileStore;
-  appSettings: BorrowedModuleFileStore;
+  /** msfile 插件库连接（由 Worker 装配经 Runtime 绑定）。 */
+  database: ConnectionProvider;
   /** Settings 统一读写入口。按需解析：setup 时作用域可能未就绪。 */
   settingsService: () => import("@keymaster/contracts").SettingsService;
 }
@@ -84,7 +84,7 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
     const pending = (async () => {
       let candidate: MsFileServiceImpl | undefined;
       const lifetime = new AbortController();
-      const files: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(lifetime.signal, crypto.randomUUID(), async change => {
+      const files: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(lifetime.signal, crypto.randomUUID(), boundStores.database, async change => {
         emitMsFileVolumeChange(change);
         await syncVolumePricing(change, lifetime.signal,
           hash => candidate ? candidate.resetSellerFilePrice(hash) : Promise.resolve());

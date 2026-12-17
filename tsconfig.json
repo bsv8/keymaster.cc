@@ -20,9 +20,6 @@
       "path": "./packages/plugin-vault"
     },
     {
-      "path": "./packages/platform-storage"
-    },
-    {
       "path": "./packages/plugin-p2pkh"
     },
     {
@@ -48,6 +45,9 @@
     },
     {
       "path": "./packages/msfile-media"
+    },
+    {
+      "path": "./packages/plugin-db-explorer"
     },
     {
       "path": "./packages/plugin-page"

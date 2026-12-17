@@ -1,7 +1,8 @@
 import { createSignedPaymentOutbox } from "./signedPaymentOutbox.js";
+import { createP2pkhDatabaseRepository } from "./storage/p2pkhDatabaseRepository.js";
 // Host identity/type adapter only. No transaction plans, submission registry,
 // payment conclusions or reconstruction of the kernel's occupancy invariants.
-import { traceDev, createLogger, deriveP2pkhAddress, type BorrowedModuleFileStore, type LogContext } from "@keymaster/contracts";
+import { traceDev, createLogger, deriveP2pkhAddress, type PluginDatabaseConnection, type LogContext } from "@keymaster/contracts";
 import { FundingKernel, type P2pkhUtxo as InjectableP2pkhUtxo, type AllocationMaterial, type Funds, type SnapshotUtxo } from "keymaster-utxo-manager";
 import { p2pkhAddressToScriptHex } from "./p2pkhTransactionParser.js";
 import type { P2pkhKeyResource, P2pkhUtxo } from "./p2pkhContracts.js";
@@ -22,10 +23,11 @@ const instances = new WeakMap<object, P2pkhUtxoManager>();
 function walletScriptFor(resource: Resource): string {
   return p2pkhAddressToScriptHex(resource.address, resource.network);
 }
-export function createP2pkhUtxoManager(input: {files: BorrowedModuleFileStore}): P2pkhUtxoManager {
-  const prior = instances.get(input.files); if (prior) return prior;
+export function createP2pkhUtxoManager(input: {connection: PluginDatabaseConnection}): P2pkhUtxoManager {
+  const prior = instances.get(input.connection); if (prior) return prior;
   const states = new Map<string, State>(); let disposed = false;
-  const outbox = createSignedPaymentOutbox(input.files);
+  const outbox = createSignedPaymentOutbox(input.connection);
+  const database = createP2pkhDatabaseRepository(input.connection);
   function state(owner: string, resource: Resource): State {
     if (disposed) throw new Error("UTXO allocation instance revoked");
     const key = `${owner.toLowerCase()}:${resource.network}`;
@@ -34,7 +36,13 @@ export function createP2pkhUtxoManager(input: {files: BorrowedModuleFileStore}):
       value = {pool: new FundingKernel({owner: owner.toLowerCase(), network: resource.network},
         {dustThresholdSats: "1"}),
         revision: 0, resource, owner,
-        restored: outbox.restoredProtectedInputs({ ownerPublicKeyHex: owner, network: resource.network })}; states.set(key, value);
+        restored: (async () => {
+          const [signed, local] = await Promise.all([
+            outbox.restoredProtectedInputs({ ownerPublicKeyHex: owner, network: resource.network }),
+            database.restoredLocalProtectedInputs({ ownerPublicKeyHex: owner, network: resource.network }),
+          ]);
+          return new Set([...signed, ...local]);
+        })()}; states.set(key, value);
       void value.restored.catch(() => { if (states.get(key) === value) states.delete(key); });
     }
     return value;
@@ -105,7 +113,7 @@ export function createP2pkhUtxoManager(input: {files: BorrowedModuleFileStore}):
     }
   }
   const manager: P2pkhUtxoManager = {
-    dispose() {disposed = true; states.clear(); if (instances.get(input.files) === manager) instances.delete(input.files);},
+    dispose() {disposed = true; states.clear(); if (instances.get(input.connection) === manager) instances.delete(input.connection);},
     async observe(request) {
       const s = state(request.ownerPublicKeyHex, request.resource);
       const walletScriptHex = walletScriptFor(s.resource);
@@ -145,7 +153,7 @@ export function createP2pkhUtxoManager(input: {files: BorrowedModuleFileStore}):
       operation(s, "inject-p2pkh-utxos", request, () => s.pool.injectP2pkhUtxos(request.utxos.filter(row => !restored.has(`${row.txid}:${row.vout}`))));
     },
   };
-  instances.set(input.files, manager); return manager;
+  instances.set(input.connection, manager); return manager;
 }
 export interface P2pkhUtxoManager {
   dispose(): void;

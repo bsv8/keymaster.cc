@@ -31,7 +31,7 @@ import type {
   WalletInitializeResult,
   WalletKeySummary,
 } from "@keymaster/contracts";
-import type { CoordinatorStorageControl, CoordinatorStorageControlResultFor } from "@keymaster/contracts";
+import type { WalletCoordinatorControl, WalletCoordinatorControlResultFor } from "@keymaster/contracts";
 import { createWalletStateSource } from "./walletStateAccess.js";
 import type { SessionStateMirror, SessionStateSnapshot } from "./sessionStateMirror.js";
 
@@ -177,7 +177,7 @@ export class VaultServiceCoordinator implements InternalVaultService {
 
   /** 冷启动快照：Worker 只读 meta 与固定 KeyHold，不解密私钥。 */
   async coldStart(): Promise<WalletColdStartSnapshot> {
-    return this.storageControl({ type: "cold-start" });
+    return this.walletControl({ type: "cold-start" });
   }
 
   // ============================================================
@@ -192,7 +192,7 @@ export class VaultServiceCoordinator implements InternalVaultService {
    * 返回成功。已有 Key 时必须 fail closed——更换身份要先 resetWallet。
    */
   async initialize(plan: WalletInitializePlan): Promise<WalletKeySummary> {
-    const result: WalletInitializeResult = await this.storageControl({ type: "initialize", plan });
+    const result: WalletInitializeResult = await this.walletControl({ type: "initialize", plan });
     if (!result.ok) {
       const { title, summary, action, code, phase } = result.error;
       throw new Error(action ? `${title}：${summary} ${action}` : `${title}：${summary}（${code}/${phase}）`);
@@ -243,8 +243,18 @@ export class VaultServiceCoordinator implements InternalVaultService {
    * 失败不报告完成，旧授权也不因失败自动恢复；成功后回到 uninitialized。
    * 这不撤销链上交易或服务端已经接受的操作。
    */
-  async resetWallet(input: { confirmationLabel: string }): Promise<{ walletGeneration: string; clearedAt: string }> {
-    return this.storageControl({ type: "reset-wallet", confirmationLabel: input.confirmationLabel });
+  async resetWallet(input: { confirmationLabel: string; recovery?: "keep-wallet" | "all" }): Promise<{ walletGeneration: string; clearedAt: string }> {
+    return this.walletControl({
+      type: "reset-wallet",
+      confirmationLabel: input.confirmationLabel,
+      ...(input.recovery === undefined ? {} : { recovery: input.recovery }),
+    });
+  }
+
+  /** 损坏恢复导出：只校验 key.json 并生成标准加密 KeyHold，不改动本地数据。 */
+  async exportRecoveryKeyHold(): Promise<Uint8Array> {
+    const result = await this.walletControl({ type: "export-key-hold", recovery: true }) as unknown as { bytes: Uint8Array };
+    return result.bytes;
   }
 
   // ============================================================
@@ -301,10 +311,10 @@ export class VaultServiceCoordinator implements InternalVaultService {
    * 后者承担跨 Tab 会话广播与自动锁语义，而这里是「事务级钱包操作」，成功
    * 与否以 IndexedDB 事务完成为准。
    */
-  private async storageControl<C extends CoordinatorStorageControl>(control: C): Promise<CoordinatorStorageControlResultFor<C>> {
+  private async walletControl<C extends WalletCoordinatorControl>(control: C): Promise<WalletCoordinatorControlResultFor<C>> {
     if (!this.coordinatorClient.getIsConnected()) throw new Error("Coordinator RPC unavailable");
-    const result = await this.coordinatorClient.storageControl(control) as CoordinatorValueResult<unknown>;
-    return unwrapValueResult(result, control.type) as CoordinatorStorageControlResultFor<C>;
+    const result = await this.coordinatorClient.walletControl(control) as CoordinatorValueResult<unknown>;
+    return unwrapValueResult(result, control.type) as WalletCoordinatorControlResultFor<C>;
   }
 
   private async vaultOperation<O extends CoordinatorVaultOperation>(operation: O): Promise<CoordinatorVaultOperationResultFor<O>> {

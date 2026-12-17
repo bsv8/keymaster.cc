@@ -23,7 +23,6 @@ export function materializeCatalogRuntimeUnit(manifest: PluginManifest): PluginM
       throw new Error(`产品 ${manifest.id} 的 manifest 运行单元与静态契约不一致`);
     }
     const misplaced = [
-      ["storage", manifest.storage],
       ["config", manifest.config],
     ] as const;
     if (misplaced.some(([, value]) => value !== undefined)) {

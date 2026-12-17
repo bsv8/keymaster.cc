@@ -2,13 +2,7 @@
 //
 // 钱包内部介质为本 Origin IndexedDB。
 import { defineCapability } from "webloom-framework";
-import type {
-  WalletColdStartSnapshot,
-  WalletInitializePlan,
-  WalletInitializeResult,
-  WalletUnlockResult,
-} from "./wallet.js";
-
+{}
 /** 稳定、脱敏的存储错误分类。 */
 export type StorageErrorCode =
   | "storage_not_configured"
@@ -68,43 +62,6 @@ export interface StorageRuntimeSummary {
   persistence: StoragePersistenceView;
 }
 
-/** Storage 控制器。
- *
- * 生命周期入口（初始化、解锁、改密、导出、重置）来自
- * {@link import("./wallet.js").WalletLifecycleService}；这里只保留控制器需要
- * 暴露的运行时包装，便于页面用一个对象读取状态。
- */
-export interface StorageRuntimeController {
-  status(): StorageRuntimeControllerStatus;
-  subscribe(listener: () => void): () => void;
-  /** 读取本地存储摘要；不接触 Provider 或物理路径。 */
-  summary(): Promise<StorageRuntimeSummary>;
-  /** 冷启动只读 meta 与固定 KeyHold。 */
-  coldStart?(): Promise<WalletColdStartSnapshot>;
-  /** 创建或导入唯一 Key；同一事务提交 Key、meta 与初始系统数据。 */
-  initialize?(plan: WalletInitializePlan): Promise<WalletInitializeResult>;
-  /** 用 Key 密码解锁唯一 Key。 */
-  unlock?(password: string): Promise<WalletUnlockResult>;
-  /** 锁定：撤销会话、grant 与任务授权。 */
-  lock?(): Promise<void>;
-  /** 修改 Key 密码。 */
-  changeKeyPassword?(input: { oldPassword: string; newPassword: string }): Promise<void>;
-  /** 只修改显示名称。 */
-  renameKey?(label: string): Promise<void>;
-  /** 原样导出加密 KeyHold；不是完整钱包备份。 */
-  exportKeyHold?(): Promise<Uint8Array>;
-  /** 重置钱包：撤销授权后原子清空新格式全部数据。 */
-  resetWallet?(input: { confirmationLabel: string }): Promise<{ walletGeneration: string; clearedAt: string }>;
-  abortSession(walletPublicKeyHex: string): Promise<void>;
-}
-
-export type StorageRuntimeStatusService = Pick<StorageRuntimeController, "status" | "subscribe" | "summary" | "abortSession">;
-
-export const STORAGE_RUNTIME_CONTROLLER_CAPABILITY = defineCapability<StorageRuntimeStatusService>({
-  kind: "local",
-  id: "storage.runtime-controller",
-  version: "1",
-});
 export const VAULT_LOCAL_SECRET_CAPABILITY = defineCapability<import("../vault.js").VaultLocalSecretService>({
   kind: "local",
   id: "vault.local-secret",

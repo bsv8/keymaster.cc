@@ -1,4 +1,4 @@
-import type { BorrowedModuleFileStore, CoordinatorClientRequest, CoordinatorMsFileControl, CoordinatorResponse, MsFileVolume } from "@keymaster/contracts";
+import type { CoordinatorClientRequest, CoordinatorMsFileControl, CoordinatorResponse, MsFileVolume, PluginDatabaseConnection } from "@keymaster/contracts";
 import { isValidMsFileHashHex } from "@keymaster/contracts";
 import { collectorForOwner, type CollectorHostDeps } from "./collector/collectorHost.js";
 import { MsFileServiceError } from "./msfileErrors.js";
@@ -23,7 +23,7 @@ export function createMsfileControl(deps: {
   session(): { vaultStatus: string; sessionEpoch: string; activePublicKeyHex?: string };
   service(): MsFileServiceImpl | undefined;
   ensureService(): Promise<MsFileServiceImpl>;
-  files(): BorrowedModuleFileStore;
+  database(): PluginDatabaseConnection | (() => Promise<PluginDatabaseConnection> | PluginDatabaseConnection);
   content(): MsFileVolume;
   crypto(owner: string): ReturnType<CollectorHostDeps["crypto"]>;
   settingsService(): import("@keymaster/contracts").SettingsService;
@@ -89,7 +89,7 @@ export function createMsfileControl(deps: {
     if (!owner) throw new Error("请先解锁当前 Key 再使用采集上报");
     const epoch = session.sessionEpoch;
     const service = collectorForOwner(owner, epoch, {
-      files: deps.files(),
+      database: deps.database(),
       volume: deps.content(),
       crypto: () => deps.crypto(owner),
       isAlive: () => {

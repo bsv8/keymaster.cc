@@ -12,6 +12,8 @@ import { wireSignatureDigest, type WireKind } from "bitfs-protocol";
 export interface VaultWorkerKeyPorts {
   session(): { vaultStatus: string; sessionEpoch: string; activePublicKeyHex?: string; runGeneration: string };
   storage: { ready(): boolean; token(): object | undefined; unavailable(message: string): Error };
+  /** 签名记录仓储（可选）：装配层按当前代次提供本插件库连接。 */
+  signatureRecords?(): import("./signatureRecordRepository.js").SignatureRecordRepository | undefined;
   lock(reason: string): Promise<void>;
   providerScope(): LifecycleScope | undefined;
   allowUnscopedCrypto(): boolean;
@@ -53,6 +55,16 @@ export function createVaultWorkerKeys(ports: VaultWorkerKeyPorts) {
   }
 
   const workerSessionCryptoFactory = createWorkerActiveKeyCryptoFactory({
+    signatureRecorder: {
+      async begin(input) {
+        const repository = ports.signatureRecords?.();
+        if (!repository) return undefined;
+        return repository.begin({ ...input, backend: "software", authorizationKind: "unreported" });
+      },
+      async finish(requestId, outcome, error) {
+        await ports.signatureRecords?.()?.finish(requestId, outcome, error);
+      },
+    },
     summary: coordinatorActiveKeySummary,
     async signBitfsWire(input, signal) {
       void signal;

@@ -25,7 +25,7 @@ import { VAULT_SERVICE_CAPABILITY, type VaultService } from "@keymaster/contract
 import { useSyncExternalStore } from "react";
 import { OnboardingShell } from "./OnboardingShell.js";
 
-type Mode = "welcome" | "new-wallet-form" | "first-time-import" | "unlock-form";
+type Mode = "welcome" | "new-wallet-form" | "first-time-import" | "unlock-form" | "corrupt" | "unsupported";
 
 export function VaultWalletEntry() {
   const vault = useInternalVault();
@@ -62,13 +62,64 @@ export function VaultWalletEntry() {
   }, [status, vault]);
 
   // uninitialized -> 欢迎页（可选两条路径）；locked -> 解锁表单。
+  // locked 还须先核对冷启动结论：损坏/版本过新进入恢复模式，绝不提供解锁或
+  // 创建入口覆盖仍可能可恢复的数据（细则 §二）。
+  const [coldChecked, setColdChecked] = useState(false);
   useEffect(() => {
     if (status === "uninitialized") {
       setMode("welcome");
     } else if (status === "locked") {
       setMode("unlock-form");
+      setColdChecked(false);
+      let cancelled = false;
+      void vault.coldStart().then((snapshot) => {
+        if (cancelled) return;
+        setColdChecked(true);
+        if (snapshot.state === "corrupt") setMode("corrupt");
+        else if (snapshot.state === "unsupported") setMode("unsupported");
+      }).catch(() => { if (!cancelled) setColdChecked(true); });
+      return () => { cancelled = true; };
     }
-  }, [status]);
+  }, [status, vault]);
+
+  async function clearCorrupt(recovery: "keep-wallet" | "all") {
+    const scope = recovery === "keep-wallet"
+      ? t("vault.recovery.clearAppsScope", { defaultValue: "只保留钱包 Key 与网络文件，删除全部插件数据（文件、来源、交易与会话历史）并恢复缺省设置。重新导入私钥无法恢复这些数据。" })
+      : t("vault.recovery.clearAllScope", { defaultValue: "删除钱包 Key、网络文件与全部插件数据。重新导入私钥无法恢复这些数据。" });
+    if (!window.confirm(`${scope}\n${t("vault.recovery.confirm", { defaultValue: "确定执行吗？此操作不可恢复。" })}`)) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await vault.resetWallet({ confirmationLabel: recovery, recovery });
+      // 清理完成后 Worker 退出并由新运行重新判定启动状态。
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("vault.recovery.clearFailed", { defaultValue: "清理失败，请重试。" }));
+      setBusy(false);
+    }
+  }
+
+  async function exportCorrupt() {
+    setError(null);
+    setBusy(true);
+    try {
+      const bytes = await vault.exportRecoveryKeyHold();
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/json" }));
+      try {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "keymaster-recovery-keyhold.json";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("vault.recovery.exportFailed", { defaultValue: "导出失败。" }));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function chooseNewWallet() {
     setPassword("");
@@ -248,6 +299,55 @@ export function VaultWalletEntry() {
       <OnboardingShell width="wizard">
         <div className="locked-shell locked-shell--wizard">
           <KeyImportWizard onCancel={backToWelcome} />
+        </div>
+      </OnboardingShell>
+    );
+  }
+
+  // ---------- 损坏恢复 ----------
+  if (mode === "corrupt") {
+    return (
+      <OnboardingShell width="narrow">
+        <div className="locked-shell locked-shell--form">
+          <PageHeader
+            title={t("vault.recovery.corruptTitle", { defaultValue: "本地钱包数据无法读取" })}
+            description={t("vault.recovery.corruptBody", { defaultValue: "本机的钱包记录不完整，其他业务已暂停。你可以先尝试导出加密钱包，再选择清理范围。" })}
+          />
+          {error ? <p role="alert">{error}</p> : null}
+          <div className="locked-shell__actions">
+            <Button variant="secondary" disabled={busy} onClick={() => void clearCorrupt("keep-wallet")}>
+              {t("vault.recovery.clearApps", { defaultValue: "保留钱包并清空数据" })}
+            </Button>
+            <Button variant="danger" disabled={busy} onClick={() => void clearCorrupt("all")}>
+              {t("vault.recovery.clearAll", { defaultValue: "清除全部数据" })}
+            </Button>
+            <Button disabled={busy} onClick={() => void exportCorrupt()}>
+              {t("vault.recovery.export", { defaultValue: "导出加密钱包" })}
+            </Button>
+          </div>
+        </div>
+      </OnboardingShell>
+    );
+  }
+
+  if (mode === "unsupported") {
+    return (
+      <OnboardingShell width="narrow">
+        <div className="locked-shell locked-shell--form">
+          <PageHeader
+            title={t("vault.recovery.unsupportedTitle", { defaultValue: "本地数据版本过新" })}
+            description={t("vault.recovery.unsupportedBody", { defaultValue: "本机钱包数据由更新版本的 Keymaster 写入，当前版本无法读取。系统不会退回创建空钱包。请升级到最新版后再打开钱包。" })}
+          />
+        </div>
+      </OnboardingShell>
+    );
+  }
+
+  if (status === "locked" && !coldChecked) {
+    return (
+      <OnboardingShell width="narrow">
+        <div className="locked-shell locked-shell--form">
+          <PageHeader title={t("common.status.loading", { defaultValue: "Loading…" })} />
         </div>
       </OnboardingShell>
     );

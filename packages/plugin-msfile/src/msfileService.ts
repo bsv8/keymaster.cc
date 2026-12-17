@@ -19,7 +19,6 @@ import type {
   MsFileReadSeedInput,
   MsFileSellerFilePrice,
   MsFileSellerFilePrices,
-  MsFileSellerSystemPricing,
   MsFileSellerSettings,
   MsFileServiceStatus,
   MsFileSettingsSnapshot,
@@ -135,7 +134,10 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   private readonly localReadFlights = new Map<string, Promise<MsFileReadResult>>();
   private cachedSettings: MsFileGlobalSettingsSnapshotLike;
   private cachedSellerSettings: MsFileSellerSettings;
-  private cachedSellerSystemPricing: MsFileSellerSystemPricing = { files: {} };
+  /** 系统统一价缓存（seller_system 单行点读）。 */
+  private cachedSellerSystemPrices: MsFileSellerFilePrice | null = null;
+  /** 独立售价缓存（启动时从 seller_prices 整表预热，之后逐 Hash 写穿）。 */
+  private cachedSellerFilePrices = new Map<string, MsFileSellerFilePrice>();
   private sellerStatus: import("@keymaster/contracts").MsFileSellerRuntimeStatus = "waiting-dependency";
   /**
    * 最近一次广播的快照（审查修复）：emit() 只有内容真的变化才广播。
@@ -273,15 +275,17 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
   private async refreshCaches(): Promise<void> {
     try {
       const repository = await this.repository;
-      const [settingsRow, sellerSystemPricing] = await Promise.all([
+      const [settingsRow, sellerSystemPrices, pricedEntries] = await Promise.all([
         repository.getGlobalSettings(),
-        repository.getSellerSystemPricing(),
+        repository.getSellerSystemPrices(),
+        repository.listSellerPricedEntries(),
       ]);
       this.cachedSettings = settingsRow
         ? canonicalSettingsRow(settingsRow, this.network)
         : { ...msFileReadConcurrencyDefaults(this.network) };
       this.cachedSellerSettings = withRequiredArbitrators(settingsRow?.sellerSettings ?? msFileDefaultSellerSettings(this.network), this.arbitrationServices);
-      this.cachedSellerSystemPricing = sellerSystemPricing;
+      this.cachedSellerSystemPrices = sellerSystemPrices;
+      this.cachedSellerFilePrices = new Map(pricedEntries.map((entry) => [entry.seedHashHex, { ...entry.price }]));
       this.sellerStatus = sellerRuntimeStatus(this.cachedSellerSettings, Boolean(this.localSource));
       this.emit();
     } catch (error) {
@@ -370,43 +374,39 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     return { seedPriceSatoshis, fullBlockPriceSatoshis };
   }
 
-  private async persistSellerSystemPricing(next: MsFileSellerSystemPricing): Promise<void> {
-    const repository = await this.repository;
-    await repository.putSellerSystemPricing(next);
-    this.cachedSellerSystemPricing = next;
-  }
-
   /** 读取系统仓统一售价；未设置时返回 null（回落 BitFS 全局卖方价）。 */
   async getSellerSystemPrices(): Promise<MsFileSellerFilePrice | null> {
     await this.ensureReady();
-    const prices = this.cachedSellerSystemPricing.prices;
-    return prices ? { ...prices } : null;
+    return this.cachedSellerSystemPrices ? { ...this.cachedSellerSystemPrices } : null;
   }
 
   /** 保存系统仓统一售价（种子价与块价）；不写全局设置。 */
   async updateSellerSystemPrices(price: MsFileSellerFilePrice): Promise<void> {
     await this.ensureReady();
     const normalizedPrice = this.normalizeSellerPricePair(price);
-    await this.persistSellerSystemPricing({ ...this.cachedSellerSystemPricing, prices: normalizedPrice });
+    const repository = await this.repository;
+    await repository.setSellerSystemPrices(normalizedPrice);
+    this.cachedSellerSystemPrices = normalizedPrice;
   }
 
   /** 删除系统仓统一售价，改用真全局售价。 */
   async resetSellerSystemPrices(): Promise<void> {
     await this.ensureReady();
-    if (!this.cachedSellerSystemPricing.prices) return;
-    const { prices: _removed, ...rest } = this.cachedSellerSystemPricing;
-    await this.persistSellerSystemPricing(rest);
+    if (!this.cachedSellerSystemPrices) return;
+    const repository = await this.repository;
+    await repository.resetSellerSystemPrices();
+    this.cachedSellerSystemPrices = null;
   }
 
   /** 读取系统仓内全部逐文件独立售价（按 Seed Hash）。 */
   async getSellerFilePrices(): Promise<MsFileSellerFilePrices> {
     await this.ensureReady();
-    return cloneSellerFilePrices(this.cachedSellerSystemPricing.files);
+    return cloneSellerFilePrices(Object.fromEntries(this.cachedSellerFilePrices));
   }
 
   /** 当前独立售价哈希集合（内存缓存同步维护，不查库）。 */
   sellerFilePriceHashes(): ReadonlySet<string> {
-    return new Set(Object.keys(this.cachedSellerSystemPricing.files));
+    return new Set(this.cachedSellerFilePrices.keys());
   }
 
   /**
@@ -415,22 +415,19 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
    */
   sellerSettingsFor(seedHashHex: string): MsFileSellerSettings {
     const settings = cloneSellerSettings(this.cachedSellerSettings);
-    const pricing = this.cachedSellerSystemPricing;
-    const price = pricing.files[seedHashHex.toLowerCase()] ?? pricing.prices;
+    const price = this.cachedSellerFilePrices.get(seedHashHex.toLowerCase()) ?? this.cachedSellerSystemPrices;
     return price ? { ...settings, ...price } : settings;
   }
 
-  /** 保存单个文件的独立售价（种子价与块价均为必填规范金额）。 */
+  /** 保存单个文件的独立售价（种子价与块价均为必填规范金额），单行写穿。 */
   async updateSellerFilePrice(seedHashHex: string, price: MsFileSellerFilePrice): Promise<void> {
     await this.ensureReady();
     const normalizedSeedHash = seedHashHex.trim().toLowerCase();
     if (!isValidMsFileHashHex(normalizedSeedHash)) throw new Error("MSFile 逐文件售价的 Seed Hash 不合法");
     const normalizedPrice = this.normalizeSellerPricePair(price);
-    const current = this.cachedSellerSystemPricing;
-    await this.persistSellerSystemPricing({
-      ...current,
-      files: { ...current.files, [normalizedSeedHash]: normalizedPrice },
-    });
+    const repository = await this.repository;
+    await repository.setSellerFilePrice(normalizedSeedHash, normalizedPrice);
+    this.cachedSellerFilePrices.set(normalizedSeedHash, normalizedPrice);
   }
 
   /** 删除单个文件的独立售价，改用系统统一价/全局价。 */
@@ -438,11 +435,10 @@ export class MsFileServiceImpl implements MsFileService {  private readonly repo
     await this.ensureReady();
     const normalizedSeedHash = seedHashHex.trim().toLowerCase();
     if (!isValidMsFileHashHex(normalizedSeedHash)) throw new Error("MSFile 逐文件售价的 Seed Hash 不合法");
-    const current = this.cachedSellerSystemPricing;
-    if (!(normalizedSeedHash in current.files)) return;
-    const files = { ...current.files };
-    delete files[normalizedSeedHash];
-    await this.persistSellerSystemPricing({ ...current, files });
+    if (!this.cachedSellerFilePrices.has(normalizedSeedHash)) return;
+    const repository = await this.repository;
+    await repository.resetSellerFilePrice(normalizedSeedHash);
+    this.cachedSellerFilePrices.delete(normalizedSeedHash);
   }
 
   async updateSellerSettings(input: Partial<MsFileSellerSettings>): Promise<void> {

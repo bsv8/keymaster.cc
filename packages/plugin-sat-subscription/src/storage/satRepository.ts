@@ -1,9 +1,12 @@
-// Sat 配置只包含用户供应商和选择。远端观察及运行状态不进入 Settings。
+// Sat 配置只包含用户供应商和选择，存于本插件数据库（细则 §三 sat 行）。
+// 远端观察及运行状态不落库。内置缺省供应商不复制，只在内存注入。
 import type {
-  SettingsService,
+  PluginDatabaseConnection,
   SatOwnerSupplierSettingsV1,
   SatSupplierConfigV1,
 } from "@keymaster/contracts";
+import { idbRequest } from "@keymaster/runtime/storage";
+import { SAT_RECEIVE_STORE, SAT_SELECTION_KEY, SAT_SELECTION_STORE, SAT_SUPPLIERS_STORE } from "../database.js";
 import {
   assertSupplierId,
   normalizeSupplierConfig,
@@ -15,7 +18,20 @@ import {
 import type { SatSubscriptionStateSnapshot } from "../satState.js";
 
 const MAX_SETTING_BYTES = 32 * 1024;
-const SAT_SETTINGS = "satSubscription.configuration";
+
+interface SupplierRow extends SatSupplierConfigV1 {
+  ord: number;
+}
+
+interface ReceiveRow {
+  supplierId: string;
+  ord: number;
+}
+
+interface SelectionRow {
+  key: string;
+  defaultPublishSupplierId: string | null;
+}
 
 interface SatConfiguration {
   /** 只包含用户新增 Supplier，不包含编译内置的 bsv8。 */
@@ -66,17 +82,17 @@ function parseSupplier(value: unknown, field: string): SatSupplierConfigV1 {
 }
 
 function parseConfiguration(parsed: unknown): ParsedSatSubscriptionSetting {
-  if (!isRecord(parsed)) throw new Error("satSubscription.configuration root must be an object");
-  assertExactKeys(parsed, ["suppliers", "defaultPublishSupplierId", "receiveSupplierIds"], "satSubscription.configuration");
+  if (!isRecord(parsed)) throw new Error("sat configuration root must be an object");
+  assertExactKeys(parsed, ["suppliers", "defaultPublishSupplierId", "receiveSupplierIds"], "sat configuration");
   const suppliers = parsed.suppliers === undefined
     ? []
     : Array.isArray(parsed.suppliers)
-      ? parsed.suppliers.map((item, index) => parseSupplier(item, `satSubscription.configuration.suppliers[${index}]`))
-      : (() => { throw new Error("satSubscription.configuration.suppliers must be an array"); })();
-  if (suppliers.length > 64) throw new Error("satSubscription.configuration.suppliers exceeds 64 entries");
+      ? parsed.suppliers.map((item, index) => parseSupplier(item, `sat configuration.suppliers[${index}]`))
+      : (() => { throw new Error("sat configuration.suppliers must be an array"); })();
+  if (suppliers.length > 64) throw new Error("sat configuration.suppliers exceeds 64 entries");
   const supplierIds = new Set<string>();
   for (const supplier of suppliers) {
-    if (supplierIds.has(supplier.supplierId)) throw new Error("satSubscription.configuration.suppliers contains duplicate supplierId");
+    if (supplierIds.has(supplier.supplierId)) throw new Error("sat configuration.suppliers contains duplicate supplierId");
     supplierIds.add(supplier.supplierId);
   }
 
@@ -84,9 +100,9 @@ function parseConfiguration(parsed: unknown): ParsedSatSubscriptionSetting {
     ? null
     : (() => {
       assertSupplierId(parsed.defaultPublishSupplierId);
-      if (!supplierIds.has(parsed.defaultPublishSupplierId)) throw new Error("satSubscription.configuration.defaultPublishSupplierId is not configured");
+      if (!supplierIds.has(parsed.defaultPublishSupplierId)) throw new Error("sat configuration.defaultPublishSupplierId is not configured");
       const supplier = suppliers.find((item) => item.supplierId === parsed.defaultPublishSupplierId);
-      if (!supplier?.enabled) throw new Error("satSubscription.configuration.defaultPublishSupplierId must reference an enabled supplier");
+      if (!supplier?.enabled) throw new Error("sat configuration.defaultPublishSupplierId must reference an enabled supplier");
       return parsed.defaultPublishSupplierId;
     })();
 
@@ -95,14 +111,14 @@ function parseConfiguration(parsed: unknown): ParsedSatSubscriptionSetting {
     : Array.isArray(parsed.receiveSupplierIds)
       ? parsed.receiveSupplierIds.map((supplierId, index) => {
         assertSupplierId(supplierId);
-        if (!supplierIds.has(supplierId)) throw new Error(`satSubscription.configuration.receiveSupplierIds[${index}] is not configured`);
+        if (!supplierIds.has(supplierId)) throw new Error(`sat configuration.receiveSupplierIds[${index}] is not configured`);
         const supplier = suppliers.find((item) => item.supplierId === supplierId);
-        if (!supplier?.enabled) throw new Error(`satSubscription.configuration.receiveSupplierIds[${index}] must reference an enabled supplier`);
+        if (!supplier?.enabled) throw new Error(`sat configuration.receiveSupplierIds[${index}] must reference an enabled supplier`);
         return supplierId;
       })
-      : (() => { throw new Error("satSubscription.configuration.receiveSupplierIds must be an array"); })();
-  if (receiveSupplierIds.length > 64) throw new Error("satSubscription.configuration.receiveSupplierIds exceeds 64 entries");
-  if (new Set(receiveSupplierIds).size !== receiveSupplierIds.length) throw new Error("satSubscription.configuration.receiveSupplierIds contains duplicates");
+      : (() => { throw new Error("sat configuration.receiveSupplierIds must be an array"); })();
+  if (receiveSupplierIds.length > 64) throw new Error("sat configuration.receiveSupplierIds exceeds 64 entries");
+  if (new Set(receiveSupplierIds).size !== receiveSupplierIds.length) throw new Error("sat configuration.receiveSupplierIds contains duplicates");
 
   return { suppliers, defaultPublishSupplierId, receiveSupplierIds };
 }
@@ -171,16 +187,35 @@ function serializeSetting(value: SatConfiguration): string {
   return serialized;
 }
 
-export function createSatSubscriptionRepository(settings: SettingsService, ownerPublicKeyHex: string) {
-  return new SatSubscriptionRepository(settings, ownerPublicKeyHex);
+export function createSatSubscriptionRepository(database: PluginDatabaseConnection, ownerPublicKeyHex: string) {
+  return new SatSubscriptionRepository(database, ownerPublicKeyHex);
 }
 
 export class SatSubscriptionRepository {
   private lastSerializedSetting: string | null = null;
-  constructor(private readonly settings: SettingsService, readonly ownerPublicKeyHex: string) {}
+  constructor(private readonly database: PluginDatabaseConnection, readonly ownerPublicKeyHex: string) {}
+
+  private async readConfiguration(): Promise<SatConfiguration> {
+    return this.database.run([SAT_SUPPLIERS_STORE, SAT_RECEIVE_STORE, SAT_SELECTION_STORE], "readonly", async (tx) => {
+      const [supplierRows, receiveRows, selection] = await Promise.all([
+        idbRequest(tx.objectStore(SAT_SUPPLIERS_STORE).getAll() as IDBRequest<SupplierRow[]>),
+        idbRequest(tx.objectStore(SAT_RECEIVE_STORE).getAll() as IDBRequest<ReceiveRow[]>),
+        idbRequest(tx.objectStore(SAT_SELECTION_STORE).get(SAT_SELECTION_KEY) as IDBRequest<SelectionRow | undefined>),
+      ]);
+      const suppliers = [...supplierRows]
+        .sort((a, b) => a.ord - b.ord)
+        .map(({ ord: _ord, ...config }) => config);
+      const receiveSupplierIds = [...receiveRows].sort((a, b) => a.ord - b.ord).map((row) => row.supplierId);
+      return {
+        ...(suppliers.length === 0 ? {} : { suppliers }),
+        ...(selection?.defaultPublishSupplierId ? { defaultPublishSupplierId: selection.defaultPublishSupplierId } : {}),
+        ...(receiveSupplierIds.length === 0 ? {} : { receiveSupplierIds }),
+      };
+    });
+  }
 
   async load(): Promise<SatSubscriptionStateSnapshot> {
-    const setting = parseConfiguration(await this.settings.get(SAT_SETTINGS));
+    const setting = parseConfiguration(await this.readConfiguration());
     const hasExplicitSelection = setting.defaultPublishSupplierId !== null || setting.receiveSupplierIds.length > 0;
     const snapshot = {
       ...emptySnapshot(this.ownerPublicKeyHex),
@@ -201,7 +236,41 @@ export class SatSubscriptionRepository {
     const setting = settingFromSnapshot(snapshot, this.ownerPublicKeyHex);
     const serialized = serializeSetting(setting);
     if (this.lastSerializedSetting === serialized) return;
-    await this.settings.set(SAT_SETTINGS, { ...setting });
+    const desiredSuppliers = (setting.suppliers ?? []).map((config, ord) => ({ ...cloneSupplier(config), ord }));
+    const desiredReceive = (setting.receiveSupplierIds ?? []).map((supplierId, ord) => ({ supplierId, ord }));
+    const desiredDefault = setting.defaultPublishSupplierId ?? null;
+    // 删除供应商与引用修正同事务完成（细则 §三 sat 行）。
+    await this.database.run([SAT_SUPPLIERS_STORE, SAT_RECEIVE_STORE, SAT_SELECTION_STORE], "readwrite", async (tx) => {
+      const suppliersStore = tx.objectStore(SAT_SUPPLIERS_STORE);
+      const receiveStore = tx.objectStore(SAT_RECEIVE_STORE);
+      const selectionStore = tx.objectStore(SAT_SELECTION_STORE);
+      const [currentSuppliers, currentReceive, currentSelection] = await Promise.all([
+        idbRequest(suppliersStore.getAll() as IDBRequest<SupplierRow[]>),
+        idbRequest(receiveStore.getAll() as IDBRequest<ReceiveRow[]>),
+        idbRequest(selectionStore.get(SAT_SELECTION_KEY) as IDBRequest<SelectionRow | undefined>),
+      ]);
+      const desiredById = new Map(desiredSuppliers.map((row) => [row.supplierId, row] as const));
+      for (const row of currentSuppliers) {
+        const desired = desiredById.get(row.supplierId);
+        if (!desired) suppliersStore.delete(row.supplierId);
+        else if (JSON.stringify(row) !== JSON.stringify(desired)) suppliersStore.put(desired);
+      }
+      for (const row of desiredSuppliers) {
+        if (!currentSuppliers.some((current) => current.supplierId === row.supplierId)) suppliersStore.put(row);
+      }
+      const desiredReceiveById = new Map(desiredReceive.map((row) => [row.supplierId, row] as const));
+      for (const row of currentReceive) {
+        const desired = desiredReceiveById.get(row.supplierId);
+        if (!desired) receiveStore.delete(row.supplierId);
+        else if (row.ord !== desired.ord) receiveStore.put(desired);
+      }
+      for (const row of desiredReceive) {
+        if (!currentReceive.some((current) => current.supplierId === row.supplierId)) receiveStore.put(row);
+      }
+      if ((currentSelection?.defaultPublishSupplierId ?? null) !== desiredDefault) {
+        selectionStore.put({ key: SAT_SELECTION_KEY, defaultPublishSupplierId: desiredDefault });
+      }
+    });
     this.lastSerializedSetting = serialized;
   }
 

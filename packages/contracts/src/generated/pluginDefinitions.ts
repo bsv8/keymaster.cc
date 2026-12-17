@@ -130,16 +130,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "sourceRuntime": "window-main"
           }
         ],
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "page",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       }
     ]
   },
@@ -197,138 +188,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "sourceRuntime": "window-main"
           }
         ],
-        "permissions": [],
-        "storages": []
-      }
-    ]
-  },
-  {
-    "id": "storage",
-    "name": "Storage",
-    "units": [
-      {
-        "id": "storage.window",
-        "runtime": "window-main",
-        "scopeKind": "storage",
-        "provides": [
-          {
-            "kind": "local",
-            "id": "storage.guard",
-            "version": "1"
-          },
-          {
-            "kind": "local",
-            "id": "storage.runtime-controller",
-            "version": "1"
-          },
-          {
-            "kind": "local",
-            "id": "view.storage.browse",
-            "version": "1"
-          },
-          {
-            "kind": "local",
-            "id": "view.storage.persistence",
-            "version": "1"
-          }
-        ],
-        "privateProvides": [],
-        "dependencies": [
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.coordinator-client-binding",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "声明本插件的受限 Coordinator 连接"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "resource.registry",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "本单元的 setup 或 UI 使用"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "i18n.service",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "本单元的 setup 或 UI 使用"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "business.registry",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "本单元的 setup 或 UI 使用",
-            "optional": true
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "page.ui.registry",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "本单元的 setup 或 UI 使用",
-            "optional": true
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "breadcrumb.registry",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "为 /settings/storage 提供面包屑",
-            "optional": true
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "webloom.resource.registry",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main"
-          }
-        ],
-        "permissions": [],
-        "storages": []
-      },
-      {
-        "id": "storage.coordinator-worker",
-        "runtime": "shared-worker",
-        "scopeKind": "storage",
-        "provides": [
-          {
-            "kind": "rpc",
-            "id": "coordinator.owner-storage",
-            "version": "1.0.0"
-          },
-          {
-            "kind": "local",
-            "id": "storage.file-clients",
-            "version": "1"
-          }
-        ],
-        "privateProvides": [
-          {
-            "kind": "rpc",
-            "id": "storage.private.browse",
-            "version": "1"
-          }
-        ],
-        "dependencies": [],
-        "permissions": [],
-        "storages": []
+        "permissions": []
       }
     ]
   },
@@ -507,8 +367,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "cipher.decrypt"
           ]
         },
-        "permissions": [],
-        "storages": []
+        "permissions": []
       },
       {
         "id": "vault.coordinator-worker",
@@ -538,16 +397,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         ],
         "privateProvides": [],
         "dependencies": [],
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "vault",
-            "purposeId": "payments",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       }
     ]
   },
@@ -568,8 +418,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         ],
         "privateProvides": [],
         "dependencies": [],
-        "permissions": [],
-        "storages": []
+        "permissions": []
       },
       {
         "id": "settings.coordinator-worker",
@@ -603,27 +452,9 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "shared-worker",
             "reason": "按当前解锁身份网络查询设置缺省值"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "Settings 普通覆盖集中存储"
           }
         ],
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "settings",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       }
     ]
   },
@@ -789,8 +620,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "msfile.content.read"
           ]
         },
-        "permissions": [],
-        "storages": []
+        "permissions": []
       },
       {
         "id": "msfile.coordinator-worker",
@@ -818,15 +648,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "文件设置、协议证据与 App 管理设置的受限句柄"
-          },
-          {
-            "capability": {
-              "kind": "local",
               "id": "vault.wallet-state",
               "version": "1"
             },
@@ -843,23 +664,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "reason": "MSFile 价格限制经 Settings 统一读写"
           }
         ],
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "msfile",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          },
-          {
-            "moduleId": "msfile",
-            "purposeId": "app-settings",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       }
     ]
   },
@@ -918,15 +723,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "买方与 Worker 通信"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "采购暂存和协议证据"
           },
           {
             "capability": {
@@ -1040,23 +836,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "bitfs.streamseed.read"
           ]
         },
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "bitfs",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          },
-          {
-            "moduleId": "bitfs",
-            "purposeId": "journal",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       },
       {
         "id": "bitfs.coordinator-worker",
@@ -1103,15 +883,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "sellerReady",
               "startSeller"
             ]
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "交易暂存与协议证据"
           },
           {
             "capability": {
@@ -1163,23 +934,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "optional": true
           }
         ],
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "bitfs",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          },
-          {
-            "moduleId": "bitfs",
-            "purposeId": "journal",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       }
     ]
   },
@@ -1280,8 +1035,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "channel.subscription_set"
           ]
         },
-        "permissions": [],
-        "storages": []
+        "permissions": []
       },
       {
         "id": "sat-subscription.coordinator-worker",
@@ -1304,15 +1058,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
-              "id": "settings.service",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "供应商配置与收发选择"
-          },
-          {
-            "capability": {
-              "kind": "local",
               "id": "vault.wallet-state",
               "version": "1"
             },
@@ -1320,8 +1065,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "reason": "供应商会话所属身份"
           }
         ],
-        "permissions": [],
-        "storages": []
+        "permissions": []
       }
     ]
   },
@@ -1466,8 +1210,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "connect.launch"
           ]
         },
-        "permissions": [],
-        "storages": []
+        "permissions": []
       },
       {
         "id": "protocol.coordinator-worker",
@@ -1500,16 +1243,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
               "version": "1"
             },
             "sourceRuntime": "shared-worker",
-            "reason": "钱包用户偏好"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "Connect 唯一业务仓储"
+            "reason": "应用打开方式等标量设置"
           },
           {
             "capability": {
@@ -1631,16 +1365,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "application.sign_payment"
           ]
         },
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "protocol",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       }
     ]
   },
@@ -1782,8 +1507,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "sourceRuntime": "window-main"
           }
         ],
-        "permissions": [],
-        "storages": []
+        "permissions": []
       }
     ]
   },
@@ -1899,8 +1623,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "sourceRuntime": "window-main"
           }
         ],
-        "permissions": [],
-        "storages": []
+        "permissions": []
       },
       {
         "id": "woc.coordinator-worker",
@@ -1935,8 +1658,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "reason": "链高度任务绑定当前钱包网络身份"
           }
         ],
-        "permissions": [],
-        "storages": []
+        "permissions": []
       }
     ]
   },
@@ -2042,15 +1764,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         ],
         "privateProvides": [],
         "dependencies": [
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "声明存储客户端及用途授权"
-          },
           {
             "capability": {
               "kind": "local",
@@ -2198,16 +1911,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "feepool.commit"
           ]
         },
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "p2pkh",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       },
       {
         "id": "p2pkh.coordinator-worker",
@@ -2227,15 +1931,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         ],
         "privateProvides": [],
         "dependencies": [
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "使用本 Worker 单元声明的 Storage purpose"
-          },
           {
             "capability": {
               "kind": "local",
@@ -2273,16 +1968,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "reason": "读取本 Worker 当前 Vault 身份"
           }
         ],
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "p2pkh",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       }
     ]
   },
@@ -2331,8 +2017,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "reason": "设置区入口"
           }
         ],
-        "permissions": [],
-        "storages": []
+        "permissions": []
       },
       {
         "id": "apps.coordinator-worker",
@@ -2355,29 +2040,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           {
             "capability": {
               "kind": "local",
-              "id": "settings.service",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "钱包用户偏好"
-          },
-          {
-            "capability": {
-              "kind": "local",
               "id": "vault.wallet-state",
               "version": "1"
             },
             "sourceRuntime": "shared-worker",
             "reason": "按当前解锁身份读取市场目录缺省值"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "Market 自有存储"
           },
           {
             "capability": {
@@ -2390,16 +2057,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "optional": true
           }
         ],
-        "permissions": [],
-        "storages": [
-          {
-            "moduleId": "apps",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
-          }
-        ]
+        "permissions": []
       }
     ]
   },
@@ -2440,15 +2098,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         ],
         "privateProvides": [],
         "dependencies": [
-          {
-            "capability": {
-              "kind": "local",
-              "id": "storage.file-clients",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "AI 本地加密数据"
-          },
           {
             "capability": {
               "kind": "local",
@@ -2552,16 +2201,65 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "reason": "有效 Connect App 的动态工具"
           }
         ],
-        "permissions": [],
-        "storages": [
+        "permissions": []
+      }
+    ]
+  },
+  {
+    "id": "db-explorer",
+    "name": "DB Explorer",
+    "units": [
+      {
+        "id": "db-explorer.window",
+        "runtime": "window-main",
+        "scopeKind": "root",
+        "provides": [
           {
-            "moduleId": "ai",
-            "purposeId": "",
-            "authority": "built-in-module",
-            "model": "files",
-            "schemaVersion": 1
+            "kind": "local",
+            "id": "view.db-explorer.browser",
+            "version": "1"
           }
-        ]
+        ],
+        "privateProvides": [],
+        "dependencies": [
+          {
+            "capability": {
+              "kind": "local",
+              "id": "i18n.service",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "界面翻译"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "page.ui.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "注册只读浏览页面"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "business.registry",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "高级设置入口"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "vault.wallet-state",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "限定当前已解锁的钱包代次"
+          }
+        ],
+        "permissions": []
       }
     ]
   }

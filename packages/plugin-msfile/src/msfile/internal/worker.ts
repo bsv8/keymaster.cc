@@ -1,23 +1,24 @@
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { BITFS_FILE_SETTINGS } from "../public/bitfs.js";
 import type { createMsFileWorkerLifecycle } from "../../workerLifecycle.js";
 import { assemblePlugin, bindApi } from "webloom-framework";
 import contract from "../public/worker.js";
 import {
-  STORAGE_FILE_CLIENTS_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY,
-  MSFILE_CONNECT_FILES_CAPABILITY, MSFILE_SERVICE_CAPABILITY, SETTINGS_SERVICE_CAPABILITY, type BorrowedModuleFileStore,
+  VAULT_WALLET_STATE_CAPABILITY,
+  MSFILE_CONNECT_FILES_CAPABILITY, MSFILE_SERVICE_CAPABILITY, SETTINGS_SERVICE_CAPABILITY,
 } from "@keymaster/contracts";
 import { createMsFileConnectFiles } from "../../connectContent.js";
 import { createPublicMsFileService } from "../../publicMsFileService.js";
 import type { MsFileServiceImpl } from "../../msfileService.js";
+import type { ConnectionProvider } from "../../storage/rowStore.js";
 
 export default function createMsfileWorkerPlugin(ports: {
   lifecycle: Pick<ReturnType<typeof createMsFileWorkerLifecycle>, "volumes" | "service" | "startSeller" | "disposeInstance">;
   release(reason: string): void;
-  start(instanceId: string, stores: { ownerPublicKeyHex: string; settings: BorrowedModuleFileStore; appSettings: BorrowedModuleFileStore; settingsService: () => import("@keymaster/contracts").SettingsService },
+  start(instanceId: string, stores: { ownerPublicKeyHex: string; database: ConnectionProvider; settingsService: () => import("@keymaster/contracts").SettingsService },
     assertActive: () => void): Promise<MsFileServiceImpl>;
 }) {
   return assemblePlugin(contract, "shared-worker", async context => {
-    const files = context.capability(STORAGE_FILE_CLIENTS_CAPABILITY);
     const wallet = context.capability(VAULT_WALLET_STATE_CAPABILITY).bind(context.consumer, context.scope);
     // Settings 服务按需解析：setup 时可能尚无解锁身份，首次实际读写（已解锁后）再解析，
     // 避免启动期因作用域未就绪而阻塞整个共享 Worker。
@@ -27,9 +28,8 @@ export default function createMsfileWorkerPlugin(ports: {
     };
     const ownerPublicKeyHex = wallet.snapshot().activePublicKeyHex;
     if (!ownerPublicKeyHex) throw new Error("MSFile requires an active owner");
-    const settings = files.bind(context.consumer, context.scope, "");
-    const appSettings = files.bind(context.consumer, context.scope, "app-settings");
-    const service = await ports.start(context.instanceId, { ownerPublicKeyHex, settings, appSettings, settingsService: getSettingsService }, () => context.scope.assertActive());
+    const database = await ownDatabase(context.consumer, context.scope);
+    const service = await ports.start(context.instanceId, { ownerPublicKeyHex, database, settingsService: getSettingsService }, () => context.scope.assertActive());
     context.scope.onRevoke(() => {
       if (ports.lifecycle.service() !== service) return;
       ports.release("unit-revoked");

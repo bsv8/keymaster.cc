@@ -5,13 +5,12 @@ import { defineCapability } from "webloom-framework";
 import type {
   CoordinatorClientRequest, CoordinatorCommandAck, CoordinatorCryptoOperation, CoordinatorCryptoResult,
   CoordinatorResponse, CoordinatorTopic, CoordinatorTopicEvent, CoordinatorSessionOpenResult,
-  CoordinatorVaultOperation, CoordinatorStorageControl,
+  CoordinatorVaultOperation, WalletCoordinatorControl,
   CoordinatorMsFileControl, CoordinatorMsFileData, CoordinatorChannelOperation,
   P2pkhProviderConfig, SessionEpoch, WindowP2pExecutorLease, WindowP2pIdentitySignResult,
 } from "./sessionCoordinator.js";
 import type { ChannelPublishResult, ChannelSubscriptionSetResult, OpenedPrivateEnvelope } from "./channel.js";
 import type { KeyRef, VaultSealedSecret } from "./vault.js";
-import type { CoordinatorOwnerStorageData } from "./storage/internal.js";
 import type { StorageRuntimeControllerStatus, StorageRuntimeSummary } from "./storage/runtime.js";
 import type { WalletColdStartSnapshot, WalletInitializeResult } from "./storage/wallet.js";
 import type {
@@ -56,12 +55,12 @@ export type CoordinatorVaultOperationResultFor<O extends CoordinatorVaultOperati
   O extends { type: "exportKeyHold" | "openLocalSecret" } ? Uint8Array :
   O extends { type: "sealLocalSecret" } ? VaultSealedSecret : never;
 export type CoordinatorVaultOperationResult = boolean | string | Uint8Array | undefined | VaultSealedSecret | CoordinatorVaultKeyView | CoordinatorVaultKeyView[] | { intentId: string; publicKeyHex: string };
-export type CoordinatorStorageControlResultFor<C extends CoordinatorStorageControl> =
+export type WalletCoordinatorControlResultFor<C extends WalletCoordinatorControl> =
   C extends { type: "status" } ? StorageRuntimeControllerStatus : C extends { type: "summary" } ? StorageRuntimeSummary | null :
   C extends { type: "cold-start" } ? WalletColdStartSnapshot : C extends { type: "initialize" } ? WalletInitializeResult :
   C extends { type: "rename-key" | "export-key-hold" } ? true :
   C extends { type: "reset-wallet" } ? { walletGeneration: string; clearedAt: string } : never;
-export type CoordinatorStorageControlResult = CoordinatorStorageControlResultFor<CoordinatorStorageControl> | null | undefined;
+export type WalletCoordinatorControlResult = WalletCoordinatorControlResultFor<WalletCoordinatorControl> | null | undefined;
 
 export type CoordinatorMsFileControlResultFor<C extends CoordinatorMsFileControl> =
   C extends { type: "settings.get" } ? MsFileSettingsSnapshot : C extends { type: "bitfs.settings.get" } ? import("./msfile.js").BitfsSettingsSnapshot : C extends { type: "bitfs.settings.buyer.get" } ? MsFileBitfsBuyerSettings :
@@ -94,12 +93,6 @@ export type CoordinatorChannelOperationResultFor<O extends CoordinatorChannelOpe
   O extends { type: "publish" | "hash-request-publish" | "private-publish" } ? ChannelPublishResult :
   O extends { type: "open-private-envelope" } ? OpenedPrivateEnvelope : O extends { type: "subscription-set" } ? ChannelSubscriptionSetResult : null;
 export type CoordinatorChannelOperationResult = CoordinatorChannelOperationResultFor<CoordinatorChannelOperation>;
-export type CoordinatorOwnerStorageResultFor<D extends CoordinatorOwnerStorageData> =
-  D extends { type: "owner.file-delete" } ? undefined :
-  D extends { type: "owner.file-list" } ? import("./storage/files.js").ModuleFileListPage :
-  D extends { type: "owner.file-get" | "owner.file-range" } ? import("./storage/files.js").ModuleFileObject | undefined :
-  D extends { type: "owner.file-put" } ? { revision: string; lastModified: string } : D extends { type: "owner.file-batch" } ? { paths: string[]; committedAt: string } : never;
-export type CoordinatorOwnerStorageResult = CoordinatorOwnerStorageResultFor<CoordinatorOwnerStorageData>;
 export type CoordinatorCryptoResultFor<O extends CoordinatorCryptoOperation> = Extract<CoordinatorCryptoResult, { type: O["type"] }>;
 export type CoordinatorP2pkhBroadcastResult = P2pkhBroadcastResult |
   { status: "not-dispatched"; reason: "cancelled" | "stale-provider-generation" | "broadcast-provider-unavailable" | "coordinator-not-dispatched" | "stale-session-epoch" | "snapshot-stale" | "snapshot-consumed" | "snapshot-binding-required" | "snapshot-input-invalid"; currentSeq?: number } |
@@ -108,10 +101,8 @@ export type CoordinatorP2pkhBroadcastResult = P2pkhBroadcastResult |
 export type CoordinatorRpcResultForRequest<R extends CoordinatorRpcRequest> =
   R extends { kind: "session.open" } ? CoordinatorSessionOpenResult :
   R extends { kind: "vault.operation"; operation: infer O extends CoordinatorVaultOperation } ? CoordinatorVaultOperationResultFor<O> :
-  R extends { kind: "storage.control"; control: infer C extends CoordinatorStorageControl } ? CoordinatorStorageControlResultFor<C> :
-  R extends { kind: "storage.owner.data"; data: infer D extends CoordinatorOwnerStorageData } ? CoordinatorOwnerStorageResultFor<D> :
+  R extends { kind: "wallet.control"; control: infer C extends WalletCoordinatorControl } ? WalletCoordinatorControlResultFor<C> :
   R extends { kind: "msfile.grant" } ? string :
-  R extends { kind: "storage.clear.root" } ? true :
   R extends { kind: "msfile.control"; control: infer C extends CoordinatorMsFileControl } ? CoordinatorMsFileControlResultFor<C> :
   R extends { kind: "msfile.data"; data: infer D extends CoordinatorMsFileData } ? CoordinatorMsFileDataResultFor<D> :
   R extends { kind: "window-p2p.executor.acquire" } ? WindowP2pExecutorLease :
@@ -127,8 +118,7 @@ export type CoordinatorRpcResultForRequest<R extends CoordinatorRpcRequest> =
 export type CoordinatorRpcResultFor<K extends CoordinatorRpcRequestKind> = CoordinatorRpcResultForRequest<CoordinatorRpcRequestFor<K>>;
 type ResponseBase = Omit<CoordinatorRpcResponse, "operationResult" | "cryptoResult">;
 type NonOkResponse = ResponseBase & { ack: Exclude<CoordinatorCommandAck, { status: "ok" }>; operationResult?: never; cryptoResult?: never };
-type VoidRequest = Extract<CoordinatorRpcRequest, { kind: "session.close" | "session.activity" | "unlock" | "lock" | "background.run-now" | "background.trigger" | "background.cancel" | "background.cancel-by-key" | "background.settings.update" | "autolock.settings.update" | "storage.cancel" | "storage.session.abort" | "msfile.cancel" | "msfile.session.abort" | "window-p2p.executor.release" | "channel.cancel" | "chain.fee-policy.update" | "p2pkh.provider-config.update" }> |
-  (Extract<CoordinatorRpcRequest, { kind: "storage.owner.data" }> & { data: Extract<CoordinatorOwnerStorageData, { type: "owner.file-delete" }> });
+type VoidRequest = Extract<CoordinatorRpcRequest, { kind: "session.close" | "session.activity" | "unlock" | "lock" | "background.run-now" | "background.trigger" | "background.cancel" | "background.cancel-by-key" | "background.settings.update" | "autolock.settings.update" | "msfile.cancel" | "msfile.session.abort" | "window-p2p.executor.release" | "channel.cancel" | "chain.fee-policy.update" | "p2pkh.provider-config.update" }>;
 export type CoordinatorRpcResponseForRequest<R extends CoordinatorRpcRequest> =
   R extends { kind: "crypto"; operation: infer O extends CoordinatorCryptoOperation } ? (ResponseBase & { ack: { status: "ok" }; cryptoResult: CoordinatorCryptoResultFor<O>; operationResult?: never }) | NonOkResponse :
   R extends VoidRequest ? (ResponseBase & { ack: { status: "ok" }; operationResult?: never; cryptoResult?: never }) | NonOkResponse :
@@ -189,7 +179,7 @@ const fileEntry = (value: unknown) => fields(value, "path size revision lastModi
 const fileObject = (value: unknown) => fields(value, "path revision lastModified", { bytes: copy });
 const batchResult = (value: unknown) => fields(value, "committedAt", { paths: copy });
 const walletError = (value: unknown) => fields(value, "title summary action code incidentId diagnostic phase");
-function storageControlResult(control: CoordinatorStorageControl, value: unknown): unknown {
+function walletControlResult(control: WalletCoordinatorControl, value: unknown): unknown {
   if (value === null || value === undefined) return value;
   switch (control.type) {
     case "status": return value;
@@ -201,17 +191,6 @@ function storageControlResult(control: CoordinatorStorageControl, value: unknown
     default: return value;
   }
 }
-function ownerResult(data: CoordinatorOwnerStorageData, value: unknown): unknown {
-  if (value === undefined || value === null) return value;
-  switch (data.type) {
-    case "owner.file-list": return fields(value, "nextCursor", { files: each(fileEntry) });
-    case "owner.file-get": case "owner.file-range": return fileObject(value);
-    case "owner.file-put": return fields(value, "revision lastModified");
-    case "owner.file-batch": return batchResult(value);
-    default: return undefined;
-  }
-}
-function ownerDataResponse(value: unknown): unknown { return copy(value); }
 const concurrencyFields = "mediaBlockReadConcurrency globalSeedReadConcurrency globalBlockReadConcurrency";
 const price = (value: unknown) => fields(value, "seedMaxPriceSatoshis blockMaxPriceSatoshis");
 const sellerSettings = (value: unknown) => fields(value, "seedPriceSatoshis fullBlockPriceSatoshis maxBlocksPerBatch streamSeedMaxBlocksPerBatch quoteLifetimeSeconds paymentTimeoutSeconds maxConcurrentSales minRefundDelayBlocks", { supportedArbiterPublicKeys: copy });
@@ -320,9 +299,8 @@ function resultFor(request: CoordinatorRpcRequest, value: unknown): unknown {
         case "exportKeyHold": case "openLocalSecret": return copy(value);
         default: return value;
       }
-    case "storage.control": return storageControlResult(request.control, value);
-    case "storage.owner.data": return ownerResult(request.data, value);
-    case "msfile.grant": case "storage.clear.root": return value;
+    case "wallet.control": return walletControlResult(request.control, value);
+    case "msfile.grant": return value;
     case "msfile.control": return msControlResult(request.control, value);
     case "msfile.data": return request.data.type === "stat" ? fields(value, "seedHashHex", { sources: each(msStatSource) }) : fields(value, "contentHashHex", { content: binary });
     case "window-p2p.executor.acquire": return fields(value, "leaseId sessionEpoch activePublicKeyHex");
@@ -433,16 +411,11 @@ export const COORDINATOR_TOPIC_STREAM_CAPABILITY = defineCapability<CoordinatorT
   request: { parse(value: unknown) { return { topics: [...new Set((value as CoordinatorTopicSubscription).topics)] }; } },
   item: { parse: topicEvent }, transfer: { request: transfers, item: transfers },
 });
-export const COORDINATOR_OWNER_STORAGE_RPC_CAPABILITY = defineCapability<CoordinatorOwnerStorageData, CoordinatorOwnerStorageResult>({
-  kind: "rpc", id: "coordinator.owner-storage", version: "1.0.0",
-  request: { parse: value => copy(value) as CoordinatorOwnerStorageData }, response: { parse: value => ownerDataResponse(value) as CoordinatorOwnerStorageResult },
-  transfer: { request: transfers, response: transfers },
-});
 export const COORDINATOR_CRYPTO_RPC_CAPABILITY = defineCapability<CoordinatorCryptoOperation, CoordinatorCryptoResult>({
   kind: "rpc", id: "coordinator.crypto", version: "1.0.0",
   request: { parse: value => copy(value) as CoordinatorCryptoOperation }, response: { parse: cryptoResult },
 });
 export const COORDINATOR_RUNTIME_CAPABILITIES = Object.freeze([
-  COORDINATOR_RPC_CAPABILITY, COORDINATOR_TOPIC_STREAM_CAPABILITY, COORDINATOR_OWNER_STORAGE_RPC_CAPABILITY,
+  COORDINATOR_RPC_CAPABILITY, COORDINATOR_TOPIC_STREAM_CAPABILITY,
   COORDINATOR_CRYPTO_RPC_CAPABILITY,
 ] as const);

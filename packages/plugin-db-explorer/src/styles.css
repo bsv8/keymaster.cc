@@ -1,0 +1,17 @@
+.dbx { color:var(--text); padding:16px; overflow-wrap:anywhere; }
+.dbx header,.dbx form,.dbx label { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:12px 0 }
+.dbx header span { margin-right:auto; color:var(--text-dim) }
+.dbx h2 { margin:0 }
+.dbx-grid { display:grid; grid-template-columns:minmax(140px,20%) minmax(0,1fr); gap:18px }
+.dbx nav { display:flex; flex-direction:column; gap:4px; min-width:0 }
+.dbx nav strong { padding:8px }
+.dbx :is(input,button,select,pre,details) { border:1px solid var(--border); border-radius:8px; background:var(--surface); color:inherit; padding:9px 12px; max-width:100%; min-width:0 }
+.dbx :is(input,label select) { flex:1 1 180px }
+.dbx :is(button,summary,select) { cursor:pointer }
+.dbx button:disabled { opacity:.5; cursor:default }
+.dbx button:is(:hover,[aria-pressed=true],[aria-expanded=true]) { background:var(--surface-2); color:var(--primary); border-color:var(--primary) }
+.dbx nav button,.dbx-rows button { text-align:left }
+.dbx-rows > div > button:first-child { width:100%; font:13px/1.6 monospace; overflow-wrap:anywhere; margin-bottom:3px }
+.dbx pre { white-space:pre-wrap; max-height:45vh; overflow:auto; font-size:13px; background:var(--surface-2) }
+.dbx [role=alert] { color:var(--danger) }
+@media(max-width:680px){.dbx-grid{grid-template-columns:minmax(0,1fr)}.dbx nav{flex-direction:row;overflow:auto}.dbx nav>*{white-space:nowrap}.dbx{padding:6px}}

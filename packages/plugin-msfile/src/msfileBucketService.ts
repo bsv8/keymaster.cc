@@ -6,7 +6,7 @@
 import type { MsFileBucketService, MsFileBucketOperationOptions, MsFileBucketUploadResult } from "./msfile/public/msfileBucketService.js";
 export * from "./msfile/public/msfileBucketService.js";
 import type { MsFileCoordinatorControl, MsFileVolume } from "@keymaster/contracts";
-import { withMsFileMutationLock } from "@keymaster/runtime/msfile-volumes";
+import { withMsFileMutationLock } from "./storage/msFileVolumes.js";
 import { MsFileVolumeError } from "@keymaster/contracts";
 import {
   MsFileSeedStoreError,
@@ -94,12 +94,8 @@ export function createMsFileBucketService(deps: MsFileBucketServiceDeps): MsFile
     search: async (input) => {
       try {
         await recoverVolumeImports(volume);
-        if (input.pricing === undefined) return await volume.search(input);
-        // 独立售价集合来自定价服务（Worker 缓存），整表一次取回后在仓内扫描凑满一页。
-        const result = await coordinator.msfileControl({ type: "settings.sellerFilePrices.get" }, input.signal);
-        if (result.status !== "ok") throw new Error("message" in result ? result.message : "BitFS seller file prices are unavailable");
-        const prices = (result.value ?? {}) as Record<string, unknown>;
-        return await volume.search({ ...input, pricedSeedHashes: new Set(Object.keys(prices)) });
+        // 定价筛选与行售价都在仓引擎内按 seller_prices 点读完成，不再整表取回价格表。
+        return await volume.search(input);
       } catch (cause) { return mapError(cause); }
     },
     listMediaTypes: async (options = {}) => {

@@ -24,9 +24,6 @@ importers:
       '@keymaster/msfile-media':
         specifier: '*'
         version: link:packages/msfile-media
-      '@keymaster/platform-storage':
-        specifier: '*'
-        version: link:packages/platform-storage
       '@keymaster/plugin-ai':
         specifier: '*'
         version: link:packages/plugin-ai
@@ -36,6 +33,9 @@ importers:
       '@keymaster/plugin-connect':
         specifier: '*'
         version: link:packages/plugin-connect
+      '@keymaster/plugin-db-explorer':
+        specifier: '*'
+        version: link:packages/plugin-db-explorer
       '@keymaster/plugin-market':
         specifier: '*'
         version: link:packages/plugin-market
@@ -209,33 +209,6 @@ importers:
         specifier: 1.55.3
         version: 1.55.3
 
-  packages/platform-storage:
-    dependencies:
-      '@keymaster/contracts':
-        specifier: '*'
-        version: link:../contracts
-      '@keymaster/runtime':
-        specifier: '*'
-        version: link:../runtime
-      '@keymaster/ui':
-        specifier: '*'
-        version: link:../ui
-      '@noble/ciphers':
-        specifier: ^2.2.0
-        version: 2.2.0
-      '@noble/hashes':
-        specifier: ^2.0.1
-        version: 2.2.0
-      '@noble/secp256k1':
-        specifier: ^2.2.0
-        version: 2.3.0
-      lucide-react:
-        specifier: ^0.468.0
-        version: 0.468.0(react@18.3.1)
-      webloom-framework:
-        specifier: 0.7.1
-        version: 0.7.1(react@18.3.1)
-
   packages/plugin-ai:
     dependencies:
       '@keymaster/contracts':
@@ -322,6 +295,21 @@ importers:
       lucide-react:
         specifier: ^0.468.0
         version: 0.468.0(react@18.3.1)
+      webloom-framework:
+        specifier: 0.7.1
+        version: 0.7.1(react@18.3.1)
+
+  packages/plugin-db-explorer:
+    dependencies:
+      '@keymaster/contracts':
+        specifier: '*'
+        version: link:../contracts
+      '@keymaster/runtime':
+        specifier: '*'
+        version: link:../runtime
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
       webloom-framework:
         specifier: 0.7.1
         version: 0.7.1(react@18.3.1)
@@ -608,10 +596,6 @@ importers:
       webloom-framework:
         specifier: 0.7.1
         version: 0.7.1(react@18.3.1)
-    devDependencies:
-      '@keymaster/platform-storage':
-        specifier: workspace:*
-        version: link:../platform-storage
 
   packages/ui:
     dependencies:

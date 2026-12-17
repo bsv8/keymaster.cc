@@ -209,7 +209,7 @@ function checkAssembly(file, source) {
         checkInputs(node.arguments[0]);
       }
       if (node.expression.text === "assemblePlugin" || (node.expression.text === "definePlugin"
-        && !(ts.isVariableDeclaration(node.parent) && node.parent.name.getText() === "coordinatorTransportPlugin"))) {
+        && !(ts.isVariableDeclaration(node.parent) && ["coordinatorTransportPlugin"].includes(node.parent.name.getText())))) {
         recordViolation(file, node, "Business units must be registered by generated/worker.ts");
       }
     }

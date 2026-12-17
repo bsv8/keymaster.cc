@@ -7,8 +7,28 @@
 // module graph into the Worker.
 
 export {
-  createInMemoryModuleFileStore,
-  type InMemoryModuleFileStore,
-  type InMemoryModuleFileStoreOptions,
-} from "./inMemoryModuleFileStore.js";
-export { bindFiles } from "./boundFiles.js";
+  assertCursorQuery,
+  configureDatabaseRuntime,
+  ownDatabase,
+  decodePluginCursor,
+  deletePluginDatabase,
+  encodePluginCursor,
+  idbRequest,
+  openPluginDatabase,
+  transactionDone,
+  validatePluginDatabaseDefinition,
+  type OpenPluginDatabaseHooks,
+} from "./pluginDatabase.js";
+export {
+  BOOTSTRAP_DATABASE_NAME,
+  BOOTSTRAP_FILES_STORE,
+  BOOTSTRAP_KEY_PATH,
+  BOOTSTRAP_META_CLEANUP,
+  BOOTSTRAP_META_INSTANCE,
+  BOOTSTRAP_META_STORE,
+  BOOTSTRAP_NETWORK_PATH,
+  openBootstrapDatabase,
+  type BootstrapDatabase,
+  type BootstrapFileCondition,
+  type BootstrapFileRecord,
+} from "./bootstrapDatabase.js";

@@ -1,15 +1,15 @@
 import type { BitfsFunding } from "@keymaster/plugin-p2pkh/public/funding";
-import type { BsvNetwork, ChainHeightSnapshot, BorrowedModuleFileStore, WocWorkerChainPort } from "@keymaster/contracts";
+import type { BsvNetwork, ChainHeightSnapshot, WocWorkerChainPort } from "@keymaster/contracts";
+import type { ConnectionProvider } from "../../storage/rowStore.js";
 
 interface Binding {
-  settings: BorrowedModuleFileStore;
-  journal: BorrowedModuleFileStore;
+  database: ConnectionProvider;
   funding(): BitfsFunding;
   height(): ChainHeightSnapshot | undefined;
   chain(): WocWorkerChainPort | undefined;
 }
 
-/** SDK 回调晚于单元退出时，不能取得上一代的文件句柄或撤销新绑定。 */
+/** SDK 回调晚于单元退出时，不能取得上一代的数据库连接或撤销新绑定。 */
 export function createBitfsBindings(options: {
   network(): BsvNetwork;
   dev: boolean;
@@ -51,9 +51,9 @@ export function createBitfsBindings(options: {
       return active.funding();
     },
     chain: () => active?.chain(),
-    store(purpose: "settings" | "journal") {
-      if (!active) throw new Error("BitFS storage is unavailable");
-      return active[purpose];
+    database(): ConnectionProvider {
+      if (!active) throw new Error("BitFS database is unavailable");
+      return active.database;
     },
   };
 }

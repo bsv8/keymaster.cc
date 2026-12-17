@@ -279,8 +279,13 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
             return scriptHex ? [{ vout, value: output.value, scriptHex }] : [];
           }), createdAt: now, updatedAt: now, attempts: [],
         };
-        // Audit only: no independent input claims, selection or timeout unlock.
-        await stateRepository.prepareLocalSubmission({ submission: localSubmission });
+        // 资金责任先落盘再广播（用户确认）：普通转账以 submissionId 为责任键，
+        // Connect 付款以 paymentId 为责任键（已在上方 putSigned 同事务写入）；
+        // 本地行、原文与责任输入在 prepareLocalSubmission 的同一事务提交。
+        await stateRepository.prepareLocalSubmission({
+          submission: localSubmission,
+          responsibilityKey: plan.dataSignature && plan.paymentId ? plan.paymentId : submissionId,
+        });
         let result: CoordinatorP2pkhBroadcastResult;
         try {
           const submission = { resourceId: resource.resourceId, txid: signed.txid, rawTxHex, managerAllocationId: frozen.managerAllocationId,

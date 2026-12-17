@@ -26,4 +26,10 @@ export {
 } from "./collectorQueue.js";
 export { CollectorService, type CollectorServiceDeps, type CollectorSigner } from "./collectorService.js";
 export { collectorForOwner, stopCollectorForOwner, type CollectorHostDeps } from "./collectorHost.js";
-export { CollectorStore, emptyCollectorDoc, type CollectorDoc, type CollectorPersistedConfig } from "./collectorState.js";
+export {
+  CollectorStore,
+  type CollectorInflightMeta,
+  type CollectorMeta,
+  type CollectorPersistedConfig,
+  type CollectorTriggerState,
+} from "./collectorState.js";

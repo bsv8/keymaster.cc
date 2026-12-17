@@ -4,10 +4,10 @@
 // 记录应用进度、恢复 fence 和证据引用，不序列化 SDK 实例。
 
 import { traceBitfs } from "./debug.js";
-import type { BorrowedModuleFileStore } from "@keymaster/contracts";
+import { encodePluginCursor, decodePluginCursor, idbRequest } from "@keymaster/runtime/storage";
+import { BITFS_EVIDENCE_STORE, BITFS_SESSIONS_STORE } from "./database.js";
+import { dbConflict, resolveConnection, type ConnectionProvider } from "../storage/rowStore.js";
 
-const SESSION_FORMAT = "keymaster.bitfs-session";
-const SESSION_VERSION = 1;
 const SESSION_ID = /^[0-9a-z][0-9a-z._-]{0,127}$/u;
 const HASH_HEX = /^[0-9a-f]{64}$/u;
 const PUBLIC_KEY_HEX = /^(02|03)[0-9a-f]{64}$/u;
@@ -181,96 +181,193 @@ export interface BitfsSessionJournal {
   getEvidence(sessionId: string, name: BitfsEvidenceName): Promise<Uint8Array | undefined>;
   /** 分页扫描恢复记录。 */
   list(): Promise<BitfsSessionRecord[]>;
+  /** 按角色/阶段/Seed 索引分页扫描恢复记录（不读证据字节）。 */
+  listPage(input: BitfsSessionListPageInput): Promise<BitfsSessionListPage>;
 }
 
-export function createBitfsSessionJournal(store: BorrowedModuleFileStore): BitfsSessionJournal {
-  const recordPath = (id: string) => `sessions/${id}.json`;
-  const evidencePath = (id: string, name: BitfsEvidenceName) => `evidence/${id}/${name}.bin`;
-  const read = async (id: string): Promise<{ record: BitfsSessionRecord; revision?: string } | undefined> => {
-    const object = await store.get(recordPath(id));
-    if (!object) return undefined;
-    let value: unknown;
-    try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(object.bytes)); }
-    catch { throw new Error("BitFS 会话索引损坏"); }
-    return { record: parseRecord(value, id), ...(object.revision === undefined ? {} : { revision: object.revision }) };
+export interface BitfsSessionListPageInput {
+  role?: "buyer" | "seller";
+  phase?: string;
+  seedHashHex?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface BitfsSessionListPage {
+  sessions: BitfsSessionRecord[];
+  nextCursor?: string;
+}
+
+interface SessionRow {
+  sessionId: string;
+  role: "buyer" | "seller";
+  phase: string;
+  updatedAtMs: number;
+  seedHashHex: string;
+  ownerPublicKeyHex: string;
+  revision: number;
+  record: BitfsSessionRecord;
+}
+
+interface EvidenceRow {
+  sessionId: string;
+  name: string;
+  bytes: Uint8Array;
+}
+
+export function createBitfsSessionJournal(connectionProvider: ConnectionProvider): BitfsSessionJournal {
+  const rowOf = (record: BitfsSessionRecord): SessionRow => ({
+    sessionId: record.sessionId,
+    role: record.role,
+    phase: record.phase,
+    updatedAtMs: Date.parse(record.updatedAt),
+    seedHashHex: record.seedHashHex,
+    ownerPublicKeyHex: record.ownerPublicKeyHex,
+    revision: record.revision,
+    record,
+  });
+  const readRecord = async (tx: IDBTransaction, id: string): Promise<BitfsSessionRecord | undefined> => {
+    const row = await idbRequest(tx.objectStore(BITFS_SESSIONS_STORE).get(id) as IDBRequest<SessionRow | undefined>);
+    return row === undefined ? undefined : parseRecoveredFields(row.record);
   };
-  const write = async (record: BitfsSessionRecord, options: { ifNoneMatch?: true; ifRevision?: string } = {}): Promise<void> => {
-    const bytes = new TextEncoder().encode(`${JSON.stringify({ format: SESSION_FORMAT, version: SESSION_VERSION, ...record }, null, 2)}\n`);
-    try {
-      await store.put(recordPath(record.sessionId), bytes, options);
-      traceBitfs("journal.session.committed", () => ({ record }));
-    } catch (error) {
-      traceBitfs("journal.session.failed", () => ({ sessionId: record.sessionId, phase: record.phase, revision: record.revision, error }));
-      throw error;
-    }
-  };
-  const mutate = async (id: string, expectedRevision: number, change: (current: BitfsSessionRecord) => BitfsSessionRecord): Promise<BitfsSessionRecord> => {
-    const current = await read(id);
-    if (!current || current.record.revision !== expectedRevision) throw new Error("BitFS 会话修订冲突");
-    const next = change(current.record);
-    await write(next, current.revision === undefined ? {} : { ifRevision: current.revision });
-    const committed = await read(id);
-    if (!committed || committed.record.revision !== next.revision) throw new Error("BitFS 会话状态提交失败");
-    return committed.record;
-  };
+
   return {
     async create(input, nowMs) {
       const record = { ...input, evidence: uniqueEvidence(input.evidence ?? []), revision: 1, createdAt: iso(nowMs), updatedAt: iso(nowMs) };
-      await write(record, { ifNoneMatch: true });
-      return (await read(record.sessionId))!.record;
+      const connection = await resolveConnection(connectionProvider);
+      const created = await connection.run([BITFS_SESSIONS_STORE], "readwrite", async (tx) => {
+        const store = tx.objectStore(BITFS_SESSIONS_STORE);
+        const existing = await idbRequest(store.get(record.sessionId) as IDBRequest<SessionRow | undefined>);
+        if (existing) throw dbConflict("BitFS 会话已存在");
+        await idbRequest(store.add(rowOf(record)) as IDBRequest<IDBValidKey>);
+        return parseRecoveredFields(record);
+      });
+      traceBitfs("journal.session.committed", () => ({ record: created }));
+      return created;
     },
-    async get(sessionId) { return (await read(sessionId))?.record; },
+    async get(sessionId) {
+      const connection = await resolveConnection(connectionProvider);
+      return connection.run([BITFS_SESSIONS_STORE], "readonly", (tx) => readRecord(tx, sessionId));
+    },
     async update(sessionId, expectedRevision, patch, nowMs) {
-      return mutate(sessionId, expectedRevision, current => ({
-        ...current,
-        ...patch,
-        revision: nextRevision(current.revision),
-        updatedAt: iso(nowMs),
-      }));
+      const connection = await resolveConnection(connectionProvider);
+      try {
+        return await connection.run([BITFS_SESSIONS_STORE], "readwrite", async (tx) => {
+          const current = await readRecord(tx, sessionId);
+          if (!current || current.revision !== expectedRevision) throw new Error("BitFS 会话修订冲突");
+          const next: BitfsSessionRecord = { ...current, ...patch, revision: nextRevision(current.revision), updatedAt: iso(nowMs) };
+          await idbRequest(tx.objectStore(BITFS_SESSIONS_STORE).put(rowOf(next)) as IDBRequest<IDBValidKey>);
+          traceBitfs("journal.session.committed", () => ({ record: next }));
+          return parseRecoveredFields(next);
+        });
+      } catch (error) {
+        traceBitfs("journal.session.failed", () => ({ sessionId, revision: expectedRevision, error }));
+        throw error;
+      }
     },
     async putEvidence(sessionId, expectedRevision, name, bytes, nowMs) {
       if (bytes.byteLength === 0) throw new TypeError("BitFS 证据字节不能为空");
-      const path = evidencePath(sessionId, name);
-      const prior = await store.get(path);
-      if (prior && !equal(prior.bytes, bytes)) throw new Error("BitFS 证据名已绑定不同 exact bytes");
-      if (!prior) await store.put(path, bytes.slice(), { ifNoneMatch: true });
-      const committed = await store.get(path);
-      if (!committed || !equal(committed.bytes, bytes)) throw new Error("BitFS 证据持久化校验失败");
-      traceBitfs("journal.evidence.committed", () => ({ sessionId, name, revision: expectedRevision, byteLength: bytes.byteLength, reused: Boolean(prior) }));
-      return mutate(sessionId, expectedRevision, current => ({
-        ...current,
-        evidence: uniqueEvidence([...current.evidence, name]),
-        revision: nextRevision(current.revision),
-        updatedAt: iso(nowMs),
-      }));
+      const connection = await resolveConnection(connectionProvider);
+      return connection.run([BITFS_SESSIONS_STORE, BITFS_EVIDENCE_STORE], "readwrite", async (tx) => {
+        const current = await readRecord(tx, sessionId);
+        if (!current || current.revision !== expectedRevision) throw new Error("BitFS 会话修订冲突");
+        const evidenceStore = tx.objectStore(BITFS_EVIDENCE_STORE);
+        const prior = await idbRequest(evidenceStore.get([sessionId, name]) as IDBRequest<EvidenceRow | undefined>);
+        if (prior && !equal(prior.bytes, bytes)) throw new Error("BitFS 证据名已绑定不同 exact bytes");
+        if (!prior) await idbRequest(evidenceStore.put({ sessionId, name, bytes: bytes.slice() } satisfies EvidenceRow) as IDBRequest<IDBValidKey>);
+        const next: BitfsSessionRecord = {
+          ...current,
+          evidence: uniqueEvidence([...current.evidence, name]),
+          revision: nextRevision(current.revision),
+          updatedAt: iso(nowMs),
+        };
+        await idbRequest(tx.objectStore(BITFS_SESSIONS_STORE).put(rowOf(next)) as IDBRequest<IDBValidKey>);
+        traceBitfs("journal.evidence.committed", () => ({ sessionId, name, revision: expectedRevision, byteLength: bytes.byteLength, reused: Boolean(prior) }));
+        return parseRecoveredFields(next);
+      });
     },
     async getEvidence(sessionId, name) {
-      const object = await store.get(evidencePath(sessionId, name));
-      return object?.bytes.slice();
+      const connection = await resolveConnection(connectionProvider);
+      const row = await connection.run([BITFS_EVIDENCE_STORE], "readonly", (tx) =>
+        idbRequest(tx.objectStore(BITFS_EVIDENCE_STORE).get([sessionId, name]) as IDBRequest<EvidenceRow | undefined>));
+      return row?.bytes.slice();
     },
     async list() {
-      const records: BitfsSessionRecord[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await store.list({ prefix: "sessions/", limit: 200, ...(cursor === undefined ? {} : { cursor }) });
-        for (const file of page.files) {
-          const match = /^sessions\/([0-9a-z][0-9a-z._-]{0,127})\.json$/u.exec(file.path);
-          if (!match) continue;
-          const item = await read(match[1]!);
-          if (item) records.push(item.record);
+      const connection = await resolveConnection(connectionProvider);
+      const rows = await connection.run([BITFS_SESSIONS_STORE], "readonly", (tx) =>
+        idbRequest(tx.objectStore(BITFS_SESSIONS_STORE).getAll() as IDBRequest<SessionRow[]>));
+      return rows.map((row) => parseRecoveredFields(row.record)).sort((left, right) => left.sessionId.localeCompare(right.sessionId));
+    },
+    async listPage(input) {
+      const limit = input.limit === undefined ? 200 : Math.min(1000, Math.max(1, Math.floor(input.limit)));
+      const queryId = JSON.stringify([input.role ?? null, input.phase ?? null, input.seedHashHex ?? null]);
+      let afterKey: IDBValidKey[] | undefined;
+      if (input.cursor !== undefined) {
+        const cursor = decodePluginCursor<{ q: string; k: IDBValidKey[] }>(input.cursor);
+        if (cursor.q !== queryId || !Array.isArray(cursor.k)) throw new Error("BitFS 会话分页游标与本次查询不一致");
+        afterKey = cursor.k;
+      }
+      const connection = await resolveConnection(connectionProvider);
+      return connection.run([BITFS_SESSIONS_STORE], "readonly", async (tx) => {
+        const store = tx.objectStore(BITFS_SESSIONS_STORE);
+        let source: IDBObjectStore | IDBIndex;
+        let range: IDBKeyRange | null;
+        let keyOf: (row: SessionRow) => IDBValidKey[];
+        if (input.seedHashHex !== undefined) {
+          source = store.index("bySeed");
+          keyOf = (row) => [row.seedHashHex, row.sessionId];
+          range = afterKey === undefined
+            ? IDBKeyRange.bound([input.seedHashHex, ""], [input.seedHashHex, "\uffff"])
+            : IDBKeyRange.bound(afterKey, [input.seedHashHex, "\uffff"], true, true);
+        } else if (input.role !== undefined && input.phase !== undefined) {
+          source = store.index("byRolePhase");
+          keyOf = (row) => [row.role, row.phase, row.updatedAtMs, row.sessionId];
+          range = afterKey === undefined
+            ? IDBKeyRange.bound([input.role, input.phase, -0, ""], [input.role, input.phase, "\uffff", "\uffff"])
+            : IDBKeyRange.bound(afterKey, [input.role, input.phase, "\uffff", "\uffff"], true, true);
+        } else if (input.role !== undefined) {
+          source = store.index("byRolePhase");
+          keyOf = (row) => [row.role, row.phase, row.updatedAtMs, row.sessionId];
+          range = afterKey === undefined
+            ? IDBKeyRange.bound([input.role], [input.role, "\uffff", "\uffff", "\uffff"])
+            : IDBKeyRange.bound(afterKey, [input.role, "\uffff", "\uffff", "\uffff"], true, true);
+        } else if (input.phase !== undefined) {
+          source = store.index("byPhase");
+          keyOf = (row) => [row.phase, row.updatedAtMs, row.sessionId];
+          range = afterKey === undefined
+            ? IDBKeyRange.bound([input.phase, -0, ""], [input.phase, "\uffff", "\uffff"])
+            : IDBKeyRange.bound(afterKey, [input.phase, "\uffff", "\uffff"], true, true);
+        } else {
+          source = store;
+          keyOf = (row) => [row.sessionId];
+          range = afterKey === undefined ? null : IDBKeyRange.lowerBound(afterKey[0] as string, true);
         }
-        cursor = page.nextCursor;
-      } while (cursor !== undefined);
-      return records.sort((left, right) => left.sessionId.localeCompare(right.sessionId));
+        const sessions: BitfsSessionRecord[] = [];
+        let lastKey: IDBValidKey[] | undefined;
+        let hasMore = false;
+        const matches = (row: SessionRow): boolean =>
+          (input.role === undefined || row.role === input.role)
+          && (input.phase === undefined || row.phase === input.phase)
+          && (input.seedHashHex === undefined || row.seedHashHex === input.seedHashHex);
+        await new Promise<void>((resolve, reject) => {
+          const request = source.openCursor(range);
+          request.onerror = () => reject(request.error ?? new Error("BitFS 会话游标失败"));
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) { resolve(); return; }
+            const row = cursor.value as SessionRow;
+            if (matches(row)) {
+              if (sessions.length >= limit) { hasMore = true; resolve(); return; }
+              sessions.push(parseRecoveredFields(row.record));
+              lastKey = keyOf(row);
+            }
+            cursor.continue();
+          };
+        });
+        return { sessions, ...(hasMore && lastKey ? { nextCursor: encodePluginCursor({ q: queryId, k: lastKey }) } : {}) };
+      });
     },
   };
-}
-
-function parseRecord(value: unknown, expectedId: string): BitfsSessionRecord {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("BitFS 会话索引格式错误");
-  const row = value as Record<string, unknown>;
-  if (row.format !== SESSION_FORMAT || row.version !== SESSION_VERSION || row.sessionId !== expectedId) throw new Error("BitFS 会话索引版本错误");
-  return parseRecoveredFields(row as unknown as BitfsSessionRecord);
 }
 
 /** Disk ingress only; internal updates use the typed record directly. */

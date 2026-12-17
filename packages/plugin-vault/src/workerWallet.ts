@@ -11,7 +11,7 @@ export interface VaultWalletWorkerPorts {
   lifecycle: Omit<WalletVaultLifecycleStore, "initializeKey">;
   unavailable(message: string): Error;
   transitions: Pick<Parameters<typeof createWalletLifecycleService>[0], "revokeGrants" | "establishSession" | "adoptUnlockedKey">;
-  binding: { installRoot(): Promise<void>; loadSettings(): Promise<void>; ensureStorage(): Promise<unknown>; ensureTasks(): Promise<void>; complete(cause: "initialize"): Promise<void>; lock(reason: string): Promise<void> };
+  binding: { openDatabases(): Promise<void>; loadSettings(): Promise<void>; ensureTasks(): Promise<void>; complete(cause: "initialize"): Promise<void>; lock(reason: string): Promise<void> };
 }
 /** 唯一 Key 仓储、钱包生命周期与冷启动事实归 Vault；公共层只编排会话提交。 */
 export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
@@ -76,7 +76,7 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
     storageColdStartState = await walletLifecycle.coldStart();
     if (storageColdStartState.state === "ready") {
       ports.commit({ walletGeneration: storageColdStartState.walletGeneration ?? ports.session().walletGeneration });
-      await ports.binding.installRoot();
+      await ports.binding.openDatabases();
       return;
     }
     if (storageColdStartState.state === "corrupt" || storageColdStartState.state === "unsupported") {
@@ -111,9 +111,8 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
     try {
       ports.commit({ walletGeneration: result.walletGeneration });
       storageColdStartState = undefined;
-      await ports.binding.installRoot();
+      await ports.binding.openDatabases();
       await ports.binding.loadSettings();
-      await ports.binding.ensureStorage();
       await ports.binding.ensureTasks();
       await ports.binding.complete("initialize");
     } catch (error) {

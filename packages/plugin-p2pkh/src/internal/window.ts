@@ -1,3 +1,4 @@
+import { ownDatabase } from "@keymaster/runtime/storage";
 import { resourcePorts } from "../public/resources.js";
 import type { P2pkhWalletResource, ReadinessState } from "../public/p2pkhContracts.js";
 import { views } from "../public/views.js";
@@ -14,7 +15,6 @@ import { createWindowTransferBinding } from "../windowTransfer.js";
 
 import { createInstanceRegistryService } from "@keymaster/runtime";
 import { createProtectedOutpointRegistry } from "../registries/protectedOutpointRegistry.js";
-import { STORAGE_FILE_CLIENTS_CAPABILITY } from "@keymaster/contracts";
 import { P2PKH_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { transferResources } from "../transferResources.js";
 import { registerP2pkhTransferUi } from "../pages/registerP2pkhTransferUi.js";
@@ -629,7 +629,7 @@ const p2pkhPluginDefinition = {
     en: { "p2pkh.uri.action": "Transfer BSV", "p2pkh.uri.review": "Review the recipient and amount on the transfer page before signing.", "p2pkh.uri.open": "Open transfer", ...Object.fromEntries(Object.entries(identityResources.resources.en ?? {}).filter(([key]) => key.startsWith("p2pkh.identity."))), ...p2pkhResources.resources.en, ...transferResources.resources.en },
     "zh-CN": { "p2pkh.uri.action": "转账 BSV", "p2pkh.uri.review": "请在转账页面核对收款人和金额，再确认签名。", "p2pkh.uri.open": "打开转账", ...Object.fromEntries(Object.entries(identityResources.resources["zh-CN"] ?? {}).filter(([key]) => key.startsWith("p2pkh.identity."))), ...p2pkhResources.resources["zh-CN"], ...transferResources.resources["zh-CN"] },
   } },
-  setup(ctx) {
+  async setup(ctx) {
     const vault = ctx.capability(VAULT_SERVICE_CAPABILITY);
     const walletState = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
     const walletBinding = bindWalletIdentity(walletState, ctx.scope.signal);
@@ -657,7 +657,9 @@ const p2pkhPluginDefinition = {
     ctx.provide(P2PKH_COORDINATOR_CONTROL_CAPABILITY, publicCoordinator);
     const messageBus = ctx.capability(RUNTIME_MESSAGE_BUS);
     const protectedOutpoints = ctx.capability(PROTECTED_OUTPOINT_REGISTRY_CAPABILITY);
-    const storage = ctx.capability(STORAGE_FILE_CLIENTS_CAPABILITY).bind(ctx.consumer, ctx.scope, "");
+    // 窗口只持本库连接做只读分页（历史 200 / 本地 500 经 service）与观测读；
+    // 内存投影按 realm 隔离，持久真值只有数据库，不另建内存责任副本。连接不关闭。
+    const database = await ownDatabase(ctx.consumer, ctx.scope);
     const centralBroadcastService: CentralBroadcastService = createCentralBroadcastService({
       binding: walletBinding,
       coordinator: { p2pkhBroadcast: assemblyBroadcast },
@@ -677,7 +679,7 @@ const p2pkhPluginDefinition = {
       coordinator: publicCoordinator,
       messageBus,
       walletState,
-      storage,
+      database,
       woc,
       centralBroadcastService,
       // Window 不补默认费率：只转交可选费率，默认由实际准备交易的 Worker 决定。
@@ -695,7 +697,7 @@ const p2pkhPluginDefinition = {
       async observeProtocolSubmission(input) {
         assertWalletSession();
         if ("ownerPublicKeyHex" in input || "network" in input) throw new TypeError("Submission queries cannot select a wallet");
-        const bundle = await openP2pkhStateRepository(storage);
+        const bundle = await openP2pkhStateRepository(database);
         assertWalletSession();
         const record = await createP2pkhStateRepository(bundle).getProtocolSubmission(input.submissionId);
         // 记录不存在：可能还没落盘，也可能是别的提交。两种都不猜，按 unknown 处理。
@@ -771,7 +773,7 @@ const p2pkhPluginDefinition = {
     const emptyWallet = (): P2pkhWalletResource => ({ resources: [], history: [], locals: [], utxoResult: { hasResult: false, funds: null, seq: null, syncedAt: null }, sync: [], historyCursors: {}, localCursors: {} });
     const loadWalletResource = async (context: { activePublicKeyHex?: string }): Promise<P2pkhWalletResource> => {
       if (!context.activePublicKeyHex) return emptyWallet();
-      const stateRepository = createP2pkhStateRepository(await openP2pkhStateRepository(storage));
+      const stateRepository = createP2pkhStateRepository(await openP2pkhStateRepository(database));
       const identity = requireUnlockedWalletIdentity(walletState.snapshot());
       if (identity.publicKeyHex !== context.activePublicKeyHex) throw new Error("P2PKH resource identity revoked");
       const resourcesForKey = [currentWalletResource()];

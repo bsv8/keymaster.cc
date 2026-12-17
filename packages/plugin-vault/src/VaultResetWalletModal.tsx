@@ -90,7 +90,7 @@ export function VaultResetWalletModal({ open, vault, onClose }: VaultResetWallet
         <p>
           {t("vault.resetWallet.scope", {
             defaultValue:
-              "不影响链上交易与已导出的 KeyHold 备份；MSFile 文件保留，之后可新建或导入钱包。"
+              "本地文件、来源及业务历史（设置、交易、会话与已导入/购买的文件）将一并永久删除，重新导入私钥无法恢复；不影响链上交易与已导出的 KeyHold 备份。之后可新建或导入钱包。"
           })}
         </p>
       </div>

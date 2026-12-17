@@ -7,6 +7,8 @@
 //     类型约束与运行时校验，不重复维护缺省数值。
 //   - network 表示 main/test；禁止用 split(".") 推导路径。叶字段独立覆盖，列表
 //     作为完整值替换。任务名含点，必须作为一个段。
+//   - 集合类业务数据（域名服务、自定义市场、Sat 供应商配置、采集端点）归所属
+//     插件数据库，不经 Settings 保存（细则 §三）。
 //   - 按存在性判断覆盖：合法的 false、0、空串和空列表均为有效覆盖。
 
 import { defineApi, defineCapability } from "webloom-framework";
@@ -28,16 +30,12 @@ type GroupKeys<G extends keyof SettingsGroups> = {
 export type SettingsValueMap = GroupKeys<"msfile.readConcurrency"> &
   GroupKeys<"msfile.buyer"> & GroupKeys<"msfile.seller"> & {
   "msfile.collectorEnabled": boolean;
-  "msfile.collectorEndpoints": string[];
   "vault.autoLockTimeoutMs": number;
   "background.taskIntervals": Record<string, number>;
   "chainFee.main": ChainFeePolicy;
   "chainFee.test": ChainFeePolicy;
   "woc.requestsPerSecond": number;
   "connect.applicationOpenMode": ApplicationOpenMode;
-  "connect.domainServices": { id: string; name: string; baseUrl: string; suffixes: string[] }[];
-  "market.customMarkets": { id: string; name: string; directoryUrl: string; builtIn: boolean }[];
-  "satSubscription.configuration": Record<string, unknown>;
   "display.appearance.mode": string;
   "display.appearance.accent": string;
   "display.advanced.visible": boolean;
@@ -55,14 +53,13 @@ function catalog(network: BsvNetwork): SettingsValueMap {
     ...groupValues("msfile.buyer", d.msfile.buyer),
     ...groupValues("msfile.seller", d.msfile.seller),
     ...groupValues("msfile.readConcurrency", d.msfile.readConcurrency),
-    "msfile.collectorEnabled": d.msfile.collectorEnabled, "msfile.collectorEndpoints": [],
+    "msfile.collectorEnabled": d.msfile.collectorEnabled,
     "vault.autoLockTimeoutMs": d.vault.autoLockTimeoutMs,
     "background.taskIntervals": {},
     "chainFee.main": { mode: getSettingsDefaults("main").chainFee.defaultPolicy },
     "chainFee.test": { mode: getSettingsDefaults("test").chainFee.defaultPolicy },
     "woc.requestsPerSecond": d.woc.requestsPerSecond,
     "connect.applicationOpenMode": d.connect.applicationOpenMode,
-    "connect.domainServices": [], "market.customMarkets": [], "satSubscription.configuration": {},
     "display.appearance.mode": appearance.mode, "display.appearance.accent": appearance.accent,
     "display.advanced.visible": getDisplayDefaults().advanced.visible,
   } as SettingsValueMap;

@@ -6,11 +6,10 @@
 import { Children, useRef } from "react";
 import type { ApplicationBootstrapSnapshot, ApplicationBootstrapStatus, VaultService, VaultStatus } from "@keymaster/contracts";
 import {
-  VAULT_ENTRY_CAPABILITY, STORAGE_GUARD_CAPABILITY,
+  VAULT_ENTRY_CAPABILITY,
   APPLICATION_BOOTSTRAP_READY_CAPABILITY,
   APPLICATION_BOOTSTRAP_RESOURCE_ID,
   VAULT_WALLET_STATE_CAPABILITY,
-  STORAGE_RUNTIME_CONTROLLER_CAPABILITY,
   VAULT_SERVICE_CAPABILITY,
 } from "@keymaster/contracts";
 import { useHasCapability, useOptionalCapability, useResource } from "webloom-framework/react";
@@ -77,11 +76,8 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
   // Subscribe at the decision owner, not only inside an already-unlocked shell.
   // Local lock presentation precedes async bootstrap/host version changes.
   useRuntimeStatus();
-  // Storage unit 的 bucket-generation 重绑会先同步撤销旧 plugin scope，再
-  // 异步安装新 scope；在这个受控窗口中 storage.status 定义暂时不存在。
-  // 记住它曾经成功注册过，避免把生命周期重绑的 pending 窗口发布成
-  // 终态错误；首次启动若从未注册过仍保持 fail-closed recovery page。
-  const hadStorageStatusResource = useRef(false);
+  // 启动资源定义可能在重绑窗口短暂缺席；靠 hasUnlockEntry 记住已挂载的
+  // 解锁入口，避免把受控重绑窗口发布成终态错误。
   // Keep the existing unlock form mounted until this Window's business scopes
   // are ready. Worker unlock success alone must not insert a startup screen.
   const hasUnlockEntry = useRef(false);
@@ -93,20 +89,17 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
     resourceArgs
   );
 
-  const hasStorageController = useHasCapability(STORAGE_RUNTIME_CONTROLLER_CAPABILITY);
   const hasVaultService = useHasCapability(VAULT_SERVICE_CAPABILITY);
   const hasVaultWalletState = useHasCapability(VAULT_WALLET_STATE_CAPABILITY);
   const vaultService = useOptionalCapability(VAULT_SERVICE_CAPABILITY);
-  const hasStorageStatusResource = host.resourceRegistry?.get("storage.status") !== undefined;
-  if (hasStorageStatusResource) hadStorageStatusResource.current = true;
 
   // Lock revokes business scopes before bootstrap resources settle. The
   // authoritative locked Vault goes straight to its entry, never through a
-  // bootstrap loading page. StorageGuard still owns corrupt/unavailable I/O.
+  // bootstrap loading page. 损坏恢复由 Vault 入口界面自己呈现。
   if (snapshot.status !== "error" && snapshot.status !== "blocked" && snapshot.data?.phase !== "error"
     && (hadReadyWallet.current || snapshot.data?.storageReady === true)
     && snapshot.data?.storageReady !== false
-    && hasStorageStatusResource && hasStorageController && hasVaultWalletState
+    && hasVaultWalletState
     && readVaultStatus(vaultService) === "locked") {
     hasUnlockEntry.current = true;
     return <WalletEntry />;
@@ -141,7 +134,7 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
       // record has no data yet; preserve only the already mounted unlock entry,
       // never infer that business pages are ready from an older record.
       const currentVault = readVaultStatus(vaultService);
-      if (hasUnlockEntry.current && hasStorageStatusResource && hasStorageController
+      if (hasUnlockEntry.current
         && hasVaultWalletState && (currentVault === "locked" || currentVault === "unlocked")) {
         return <WalletEntry />;
       }
@@ -168,26 +161,11 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
     );
   }
 
-  // StorageUnavailableGuard 内部会读取 storage.status；先检查定义，
-  // 避免短暂回收窗口中挂载子树并调用 ensure()。这条路径必须是恢复页，
-  // 不能退回创建/导入入口。
-  if (!hasStorageStatusResource) {
-    if (hadStorageStatusResource.current) return <WalletEntryState message={startupText("storageRecovering")} />;
-    return (
-      <WalletEntryState error
-        title={startupText("storageRecoveringTitle")}
-        message={startupText("storageRecoveringHelp")}
-        onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
-      />
-    );
-  }
-
-  // 本地钱包尚未就绪（uninitialized / corrupt / unsupported / degraded）：
-  // 只有 uninitialized 是正常的「还没有钱包 Key」，可以提供创建或导入入口。
-  // 其余状态必须由 StorageUnavailableGuard 呈现明确的恢复/升级说明，绝不能
-  // 退回创建入口——那会用空钱包覆盖仍可能可恢复的本地数据。
+  // 本地钱包尚未就绪（uninitialized）：提供创建或导入入口。损坏/版本过新
+  // 由 Vault 入口界面呈现恢复模式（phase 同为 storage-onboarding 时入口
+  // 内部以冷启动结论区分），绝不提供创建入口覆盖仍可能可恢复的数据。
   if (bootstrapSnapshot.phase === "storage-onboarding") {
-    if (hasStorageController && hasVaultService) {
+    if (hasVaultService) {
       return <WalletEntry />;
     }
     return <WalletEntryState />;
@@ -202,16 +180,6 @@ function ApplicationBootstrapResourceApp({ host, hostVersion, bootstrap }: Appli
       />
     );
   }
-  if (!hasStorageController) {
-    return (
-      <WalletEntryState error
-        title={startupText("storageNotReady")}
-        message={startupText("storageNotReadyHelp")}
-        onRetry={() => retryStartup(host, bootstrap, resourceArgs)}
-      />
-    );
-  }
-
   const vaultStatus = readVaultStatus(vaultService);
   if (vaultStatus === "booting" || vaultStatus === undefined) return <WalletEntryState />;
 
@@ -262,15 +230,12 @@ function readVaultStatus(vaultService: VaultService | undefined): VaultStatus | 
 
 function WalletEntry() {
   const vault = useOptionalCapability(VAULT_ENTRY_CAPABILITY);
-  const guard = useOptionalCapability(STORAGE_GUARD_CAPABILITY);
-  return vault && guard ? <>{guard.render(vault.render())}</> : <WalletEntryState />;
+  return vault ? <>{vault.render()}</> : <WalletEntryState />;
 }
 
 function UnlockedApp() {
-  const guard = useOptionalCapability(STORAGE_GUARD_CAPABILITY);
-  if (!guard) return <WalletEntryState />;
   return <ApplicationFrame slot="screen-guard">
-    {guard.render(<ApplicationFrame slot="ai-onboarding"><ApplicationFrame slot="unlocked-shell" /></ApplicationFrame>)}
+    <ApplicationFrame slot="ai-onboarding"><ApplicationFrame slot="unlocked-shell" /></ApplicationFrame>
   </ApplicationFrame>;
 }
 

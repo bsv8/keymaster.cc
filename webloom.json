@@ -4,7 +4,6 @@
   "plugins": [
     "packages/plugin-page/src",
     "packages/plugin-scan/src",
-    "packages/platform-storage/src",
     "packages/plugin-vault/src",
     "packages/plugin-settings/src",
     "packages/plugin-msfile/src/msfile",
@@ -15,7 +14,8 @@
     "packages/plugin-woc/src",
     "packages/plugin-p2pkh/src",
     "packages/plugin-market/src",
-    "packages/plugin-ai/src"
+    "packages/plugin-ai/src",
+    "packages/plugin-db-explorer/src"
   ],
   "hostCapabilities": {
     "window": [
@@ -41,17 +41,7 @@
       },
       {
         "kind": "local",
-        "id": "storage.coordinator-client-binding",
-        "version": "1"
-      },
-      {
-        "kind": "local",
         "id": "vault.coordinator-client-binding",
-        "version": "1"
-      },
-      {
-        "kind": "local",
-        "id": "storage.file-clients",
         "version": "1"
       },
       {

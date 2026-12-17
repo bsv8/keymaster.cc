@@ -22,9 +22,8 @@
     "typecheck": "tsc -b",
     "check:contracts": "node scripts/check-contracts.mjs",
     "keys:balance": "node scripts/check-key-balances.mjs",
-    "lint:storage-naming": "node scripts/check-storage-hard-switch.mjs",
     "lint:worker-boundaries": "node scripts/check-coordinator-worker-boundaries.mjs",
-    "lint:boundaries": "node scripts/check-storage-hard-switch.mjs && node scripts/check-boundaries.mjs && pnpm lint:worker-boundaries && node scripts/check-coordinator-final-io-audit.mjs",
+    "lint:boundaries": "node scripts/check-plugin-databases.mjs && node scripts/check-boundaries.mjs && pnpm lint:worker-boundaries && node scripts/check-coordinator-final-io-audit.mjs",
     "lint:webloom-release": "node scripts/check-webloom-release-boundary.mjs",
     "verify:webloom-registry": "node scripts/check-webloom-registry-consumer.mjs",
     "lint:react-boundaries": "node scripts/check-react-resource-boundaries.mjs",
@@ -33,7 +32,8 @@
     "generate:plugin-dependencies": "node scripts/generate-plugin-function-dependencies.mjs",
     "check:plugin-dependencies": "node scripts/generate-plugin-function-dependencies.mjs --check",
     "check:types": "pnpm check:plugin-catalog && pnpm typecheck && pnpm check:contracts && pnpm lint:worker-boundaries",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lint:plugin-databases": "node scripts/check-plugin-databases.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.1.0",
@@ -57,7 +57,6 @@
     "@keymaster/contracts": "*",
     "@keymaster/dev-logging": "workspace:*",
     "@keymaster/msfile-media": "*",
-    "@keymaster/platform-storage": "*",
     "@keymaster/plugin-market": "*",
     "@keymaster/plugin-ai": "*",
     "@keymaster/plugin-background": "*",
@@ -83,9 +82,10 @@
     "sat-subscription-protocol": "0.4.1",
     "webloom-framework": "0.7.1",
     "@keymaster/plugin-page": "*",
+    "@keymaster/plugin-db-explorer": "*",
     "@keymaster/plugin-scan": "workspace:*"
   },
-  "description": "本地优先的 BSV 浏览器钱包。基于插件架构，按\"基础设施 / 平台 / 业务\"三层分离。",
+  "description": "\u672c\u5730\u4f18\u5148\u7684 BSV \u6d4f\u89c8\u5668\u94b1\u5305\u3002\u57fa\u4e8e\u63d2\u4ef6\u67b6\u6784\uff0c\u6309\"\u57fa\u7840\u8bbe\u65bd / \u5e73\u53f0 / \u4e1a\u52a1\"\u4e09\u5c42\u5206\u79bb\u3002",
   "main": "index.js",
   "directories": {
     "doc": "docs"
