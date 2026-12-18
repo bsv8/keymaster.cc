@@ -6,30 +6,29 @@ import { MsFileHomeFileWidget } from "./MsFileHomeFileWidget.js";
 import type { FileStatus } from "./msfile/public/fileStatus.js";
 import { useMsFileResources } from "./MsFileResourceContext.js";
 // packages/plugin-msfile/src/MsFileBucketPage.tsx
-// 本浏览器文件页面：上半部分以页签切换「直接上传」与「通过种子获取」，
-// 下半部分平铺管理共享系统仓文件（按 Seed Hash 定位，无目录/路径）。
-// 两页签保持挂载，切换不中断任一边的进行中操作；不提供文件区切换。
+// 本浏览器文件页面：上方常显「通过种子获取」，下方平铺管理共享系统仓文件
+// （按 Seed Hash 定位，无目录/路径）。本地文件经已授权目录扫描原地入库，
+// 页面不提供直接上传；不提供文件区切换。
 //
 // 边界：
 //   - 组件通过桶服务和本地媒体资源读取，不接触 Coordinator、Provider 或
 //     浏览器持久化；列表与搜索全部走服务端分页，不全量加载文件记录；
-//   - 上传/读取都使用可取消的 AbortController；锁、切 Key、卸载会终止
+//   - 读取使用可取消的 AbortController；锁、切 Key、卸载会终止
 //     在途任务并释放 Blob URL；
 //   - 白名单音视频按 Range 读取，其他预览和下载保留整文件大小限制。
 
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MsFileSeedMeta, MsFileSeedStoreProgress } from "./msfile/public/types.js";
 import { isMsFileSeedStoreError } from "./storage/msfileSeedStore.js";
 import {
   MSFILE_BUCKET_SERVICE_CAPABILITY,
-  createBrowserMsFileSeedSource,
   type MsFileBucketInfo,
   type MsFileBucketService,
 } from "./msfileBucketService.js";
 import { useOptionalPluginCapability } from "webloom-framework/react";
 import { usePluginI18n, useResourceViewSelector } from "@keymaster/runtime";
 import { Button, EmptyState, Modal, TextInput } from "@keymaster/ui";
-import { Download, Eye, File as FileIcon, Tag } from "lucide-react";
+import { Download, Eye, File as FileIcon, Folder, Plus, Tag } from "lucide-react";
 import {
   createMsFileIsolatedHtmlBlobUrl,
   decodeMsFileUtf8,
@@ -41,10 +40,9 @@ import {
 } from "./filePreviewPolicy.js";
 
 const BUCKET_LIFECYCLE_RESOURCE_ID = "msfile.home.lifecycle";
-const PROGRESS_THROTTLE_MS = 120;
 const DOWNLOAD_URL_REVOKE_MS = 60_000;
 const PAGE_LIMIT = 100;
-const ROW_HEIGHT = 38;
+const ROW_HEIGHT = 52;
 const VIEWPORT_HEIGHT = 456;
 
 type BucketLifecycleResource = import("@keymaster/contracts").VaultLifecycleSnapshot;
@@ -55,23 +53,7 @@ interface BucketError {
 }
 
 type ListPhase = "idle" | "loading" | "ready" | "failed";
-type UploadPhase = "idle" | "reading" | "uploading" | "done" | "failed" | "cancelled";
 type BusyAction = "preview" | "download" | "verify" | "edit";
-
-interface UploadFailure {
-  fileName: string;
-  message: string;
-}
-
-interface UploadState {
-  phase: UploadPhase;
-  total: number;
-  completed: number;
-  currentName?: string;
-  currentPhase?: "hashing" | "storing";
-  progress?: MsFileSeedStoreProgress;
-  failures: UploadFailure[];
-}
 
 interface PreviewState {
   seedHashHex: string;
@@ -91,63 +73,6 @@ interface BusyState {
   action: BusyAction;
   key: string;
   progress?: MsFileSeedStoreProgress;
-}
-
-interface PendingUpload {
-  file: File;
-  fileName: string;
-}
-
-const INITIAL_UPLOAD_STATE: UploadState = { phase: "idle", total: 0, completed: 0, failures: [] };
-
-function readFileEntry(entry: FileSystemFileEntry): Promise<File> {
-  return new Promise((resolve, reject) => entry.file(resolve, reject));
-}
-
-function readDirectoryEntries(directory: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
-  const reader = directory.createReader();
-  const entries: FileSystemEntry[] = [];
-  return new Promise((resolve, reject) => {
-    const readBatch = () => {
-      reader.readEntries((batch) => {
-        if (batch.length === 0) {
-          resolve(entries);
-          return;
-        }
-        entries.push(...batch);
-        readBatch();
-      }, reject);
-    };
-    readBatch();
-  });
-}
-
-async function collectEntryFiles(entry: FileSystemEntry, out: Array<{ file: File; fileName: string }>): Promise<void> {
-  if (entry.isFile) {
-    const file = await readFileEntry(entry as FileSystemFileEntry);
-    // 文件夹只取各文件自身名称，不保留相对层级。
-    out.push({ file, fileName: file.name });
-    return;
-  }
-  if (!entry.isDirectory) return;
-  const children = await readDirectoryEntries(entry as FileSystemDirectoryEntry);
-  for (const child of children) await collectEntryFiles(child, out);
-}
-
-/** 拖入文件/文件夹只取各文件自身名称。 */
-async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<Array<{ file: File; fileName: string }>> {
-  const entries: FileSystemEntry[] = [];
-  for (const item of Array.from(dataTransfer.items)) {
-    if (item.kind !== "file") continue;
-    const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
-    if (entry) entries.push(entry);
-  }
-  if (entries.length === 0) {
-    return Array.from(dataTransfer.files).map((file) => ({ file, fileName: file.name }));
-  }
-  const files: Array<{ file: File; fileName: string }> = [];
-  for (const entry of entries) await collectEntryFiles(entry, files);
-  return files;
 }
 
 /** 搜索行自带的独立售价（仓引擎按行附加）；契约字段合入前保持可选读取。 */
@@ -414,6 +339,8 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
 
   // 权限状态是浏览器实时授予的结果（用户可在浏览器设置中撤销、后台扫描会更新落库状态）：
   // 窗口重新聚焦/可见时以及周期性地重查列表，使状态展示与恢复操作及时跟随真实权限。
+  // 文件数与落库状态另由文件变更订阅驱动（后台扫描完成即刷），该定时器只兜底权限变化；
+  // 下方文件列表不走此定时器，改为订阅重查。
   useEffect(() => {
     const refresh = () => { void refreshList(); };
     const onVisibilityChange = () => { if (document.visibilityState === "visible") refresh(); };
@@ -426,6 +353,8 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
       clearInterval(timer);
     };
   }, [refreshList]);
+
+  useEffect(() => service.subscribeFilesChanged?.(() => { void refreshList(); }), [refreshList, service]);
 
   const authorize = async () => {
     if (!service.authorizeBucket) return;
@@ -527,9 +456,9 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
     <section className="msfile-bucket__buckets" aria-labelledby="msfile-buckets-title">
       <header className="msfile-bucket__buckets-header">
         <h4 id="msfile-buckets-title">{t("msfile.bucket.buckets.title", { defaultValue: "授权目录" })}</h4>
-        <Button variant="secondary" disabled={!canPick || busy} onClick={() => void authorize()} data-msfile-bucket="authorize">
+        <Button variant="secondary" iconLeft={canPick ? <Plus size={15} aria-hidden="true" /> : undefined} disabled={!canPick || busy} onClick={() => void authorize()} data-msfile-bucket="authorize">
           {canPick
-            ? t("msfile.bucket.buckets.authorize", { defaultValue: "授权目录" })
+            ? t("msfile.bucket.buckets.addDirectory", { defaultValue: "添加新目录" })
             : t("msfile.bucket.buckets.unsupported", { defaultValue: "此浏览器不支持目录授权" })}
         </Button>
       </header>
@@ -537,7 +466,7 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
       {buckets.some((bucket) => ["needs-write", "write-denied", "needs-reauthorize"].includes(bucketDisplayState(bucket)))
         ? <p className="msfile-bucket__buckets-hint">{t("msfile.bucket.buckets.restoreHint", { defaultValue: "恢复目录读写权限：为保证钱包在浏览器重启后仍能自动访问该目录，请在浏览器授权窗口中选择「每次访问时都允许」。" })}</p>
         : null}
-      {error ? <p role="alert">{error}</p> : null}
+      {error ? <p className="msfile-bucket__error" role="alert">{error}</p> : null}
       {buckets.length ? (
         <ul className="msfile-bucket__buckets-list">
           {buckets.map((bucket) => {
@@ -552,12 +481,23 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
                     ? t("msfile.bucket.buckets.statusWriteDenied", { defaultValue: "写入权限被拒绝" })
                     : t("msfile.bucket.buckets.statusNeedsReauthorize", { defaultValue: "需要重新授权" });
             const needsRestore = displayState === "needs-write" || displayState === "write-denied" || displayState === "needs-reauthorize";
+            const badgeClass = displayState === "ok"
+              ? " msfile-bucket__badge--completed"
+              : displayState === "needs-write"
+                ? " msfile-bucket__badge--warning"
+                : displayState === "write-denied" || displayState === "needs-reauthorize"
+                  ? " msfile-bucket__badge--failed"
+                  : "";
             return (
-              <li key={bucket.bucketKey} data-msfile-bucket-key={bucket.bucketKey}>
-                <strong>{bucket.name}</strong>
-                <span>{stateLabel}</span>
-                <span>{bucket.fileCount}</span>
-                <span>{bucket.lastScanAt ? new Date(bucket.lastScanAt).toLocaleString() : ""}</span>
+              <li key={bucket.bucketKey} data-msfile-bucket-key={bucket.bucketKey} className="msfile-bucket__bucket-row">
+                <span className="msfile-bucket__bucket-main">
+                  <Folder size={15} className="msfile-bucket__bucket-icon" aria-hidden="true" />
+                  <strong className="msfile-bucket__bucket-name" title={bucket.name}>{bucket.name}</strong>
+                </span>
+                <span className={`msfile-bucket__badge${badgeClass}`}>{stateLabel}</span>
+                <span className="msfile-bucket__bucket-meta">{t("msfile.bucket.buckets.fileCount", { defaultValue: "{{count}} 个文件", count: bucket.fileCount })}</span>
+                <span className="msfile-bucket__bucket-meta">{bucket.lastScanAt ? new Date(bucket.lastScanAt).toLocaleString() : t("msfile.bucket.buckets.neverScanned", { defaultValue: "尚未扫描" })}</span>
+                <div className="msfile-bucket__bucket-actions">
                 {needsRestore && service.restoreBucketPermission ? (
                   <Button variant="ghost" disabled={busy} onClick={() => void restoreBucket(bucket.bucketKey)} data-msfile-bucket-restore={bucket.bucketKey}>
                     {displayState === "needs-write"
@@ -580,9 +520,10 @@ function BucketsPanel({ service, onChanged }: { service: MsFileBucketService; on
                     ? t("msfile.bucket.buckets.recheck", { defaultValue: "重新检查" })
                     : t("msfile.bucket.buckets.refresh", { defaultValue: "刷新" })}
                 </Button>
-                <Button variant="ghost" disabled={busy} onClick={() => void removeBucket(bucket.bucketKey)}>
+                <Button variant="ghost" className="msfile-bucket__bucket-remove" disabled={busy} onClick={() => void removeBucket(bucket.bucketKey)}>
                   {t("msfile.bucket.buckets.remove", { defaultValue: "移除" })}
                 </Button>
+                </div>
               </li>
             );
           })}
@@ -619,9 +560,6 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
   const [listPhase, setListPhase] = useState<ListPhase>("idle");
   const [listError, setListError] = useState<BucketError | null>(null);
   const [listLoadingMore, setListLoadingMore] = useState(false);
-  const [uploadState, setUploadState] = useState<UploadState>(INITIAL_UPLOAD_STATE);
-  const [dragActive, setDragActive] = useState(false);
-  const uploadBusy = uploadState.phase === "reading" || uploadState.phase === "uploading";
   const [busy, setBusy] = useState<BusyState | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
@@ -637,8 +575,6 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
   const [maxSizeMiB, setMaxSizeMiB] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editDescriptionTouched, setEditDescriptionTouched] = useState(false);
-  const [acquireTab, setAcquireTab] = useState<"upload" | "seed">("upload");
-  const [seedBusy, setSeedBusy] = useState(false);
   const [filePricesReady, setFilePricesReady] = useState(false);
   const [filePrices, setFilePrices] = useState<Record<string, { seedPriceSatoshis: string; fullBlockPriceSatoshis: string }>>({});
   const [globalPrices, setGlobalPrices] = useState<{ seedPriceSatoshis: string; fullBlockPriceSatoshis: string } | null>(null);
@@ -655,7 +591,6 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
   const [filePriceError, setFilePriceError] = useState("");
   const [filePriceBusy, setFilePriceBusy] = useState(false);
   const [infoVerify, setInfoVerify] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [pendingUpload, setPendingUpload] = useState<PendingUpload | null>(null);
 
   const cursorRef = useRef<string | undefined>(undefined);
   cursorRef.current = nextCursor;
@@ -719,15 +654,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
 
   const listControllerRef = useRef<AbortController | null>(null);
   const opControllerRef = useRef<AbortController | null>(null);
-  const uploadControllerRef = useRef<AbortController | null>(null);
-  const folderInputRef = useRef<HTMLInputElement>(null);
   const previewUrlRef = useRef<string | undefined>(undefined);
-  const lastProgressAtRef = useRef(0);
-  const dragDepthRef = useRef(0);
-
-  useEffect(() => {
-    folderInputRef.current?.setAttribute("webkitdirectory", "");
-  }, []);
 
   const bucketError = useCallback((cause: unknown): BucketError => {
     const code = isMsFileSeedStoreError(cause) ? cause.code : "storage";
@@ -735,7 +662,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
     switch (code) {
       case "invalid-hash": return { code, message: t("msfile.bucket.error.invalidHash", { defaultValue: "Seed Hash 必须是 64 位小写十六进制字符。" }) };
       case "invalid-source": return { code, message: t("msfile.bucket.error.invalidSource", { defaultValue: "该文件无法读取或超过浏览器可处理的大小。" }) };
-      case "source-changed": return { code, message: t("msfile.bucket.error.sourceChanged", { defaultValue: "读取过程中源文件发生变化，上传已中止。" }) };
+      case "source-changed": return { code, message: t("msfile.bucket.error.sourceChanged", { defaultValue: "读取过程中源文件发生变化，操作已中止。" }) };
       case "missing-seed": return { code, message: t("msfile.bucket.error.missingSeed", { defaultValue: "种子文件不存在。" }) };
       case "missing-meta": return { code, message: t("msfile.bucket.error.missingMeta", { defaultValue: "元数据缺失，无法还原文件名、类型和大小。" }) };
       case "missing-block": return { code, message: t("msfile.bucket.error.missingBlock", { defaultValue: "文件块缺失，内容不完整。" }) };
@@ -762,9 +689,25 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
 
   const canOperate = vault === "unlocked" && Boolean(lifecycle.activePublicKeyHex);
 
+  // 筛选条件以 ref 为最新值真值：防抖取消后的迟到调用、跨窗口广播与异步操作结束时的回调
+  // 都必须按当前筛选查询，不能用其创建时的闭包筛选（否则会把列表拉回旧条件）。
+  type ListFilters = { searchQuery: string; typeFilter: string; pricingFilter: typeof pricingFilter; sourceTypeFilter: typeof sourceTypeFilter; sourceIdentityFilter: string; minSizeMiB: string; maxSizeMiB: string };
+  const filtersRef = useRef<ListFilters>({ searchQuery, typeFilter, pricingFilter, sourceTypeFilter, sourceIdentityFilter, minSizeMiB, maxSizeMiB });
+  filtersRef.current = { searchQuery, typeFilter, pricingFilter, sourceTypeFilter, sourceIdentityFilter, minSizeMiB, maxSizeMiB };
+  const listTimerRef = useRef<number | undefined>(undefined);
+  const clearListTimer = useCallback(() => {
+    if (listTimerRef.current !== undefined) {
+      window.clearTimeout(listTimerRef.current);
+      listTimerRef.current = undefined;
+    }
+  }, []);
+
   const loadFiles = useCallback(async (controller: AbortController, replace: boolean) => {
+    // 已取消的迟到调用直接退出：不递增序号、不改加载状态，否则有效查询的结果会被序号丢弃且列表卡在 loading。
+    if (controller.signal.aborted) return;
     const sequence = ++listSeqRef.current;
-    const bounds = sizeBounds(minSizeMiB, maxSizeMiB);
+    const { searchQuery: query, typeFilter: mediaType, pricingFilter: pricing, sourceTypeFilter: sourceType, sourceIdentityFilter: sourceIdentity, minSizeMiB: minSize, maxSizeMiB: maxSize } = filtersRef.current;
+    const bounds = sizeBounds(minSize, maxSize);
     if (replace) {
       setListPhase("loading");
       setListError(null);
@@ -773,12 +716,12 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
     }
     try {
       const page = await service.search({
-        query: searchQuery,
-        ...(typeFilter === "" ? {} : { mediaType: typeFilter }),
+        query,
+        ...(mediaType === "" ? {} : { mediaType }),
         ...bounds,
-        ...(pricingFilter === "all" ? {} : { pricing: pricingFilter }),
-        ...(sourceTypeFilter === "" ? {} : { sourceType: sourceTypeFilter }),
-        ...(sourceIdentityFilter === "" ? {} : { sourcePublicKeyHex: sourceIdentityFilter }),
+        ...(pricing === "all" ? {} : { pricing }),
+        ...(sourceType === "" ? {} : { sourceType }),
+        ...(sourceIdentity === "" ? {} : { sourcePublicKeyHex: sourceIdentity }),
         limit: PAGE_LIMIT,
         ...(replace ? {} : { cursor: cursorRef.current }),
         signal: controller.signal,
@@ -797,7 +740,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
     } finally {
       if (sequence === listSeqRef.current) setListLoadingMore(false);
     }
-  }, [bucketError, maxSizeMiB, minSizeMiB, pricingFilter, searchQuery, service, sourceIdentityFilter, sourceTypeFilter, typeFilter]);
+  }, [bucketError, service]);
 
   // 筛选变化立即作废旧游标并进入加载态：防抖窗口内不提供基于旧查询的加载更多，
   // 也不会拿新查询配旧游标翻页（计数在新结果返回前隐藏，避免误判就绪）。
@@ -813,39 +756,58 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
   }, [filterSignature]);
 
   // 筛选变化（含首次挂载）：重置游标并防抖重查；旧查询结果通过序号丢弃。
+  // 定时器登记在 listTimerRef，立即重查（广播/手动）先清除它，避免其迟到执行已取消的查询。
   useEffect(() => {
     if (!canOperate) return undefined;
     const controller = new AbortController();
     listControllerRef.current?.abort();
     listControllerRef.current = controller;
-    const timer = window.setTimeout(() => { void loadFiles(controller, true); }, 250);
+    const timer = window.setTimeout(() => {
+      if (listTimerRef.current === timer) listTimerRef.current = undefined;
+      void loadFiles(controller, true);
+    }, 250);
+    listTimerRef.current = timer;
     return () => {
       window.clearTimeout(timer);
+      if (listTimerRef.current === timer) listTimerRef.current = undefined;
       controller.abort();
     };
-  }, [canOperate, loadFiles]);
+  }, [canOperate, filterSignature, loadFiles]);
 
   const loadMore = useCallback(() => {
     if (!cursorRef.current || listLoadingMore) return;
+    clearListTimer();
     const controller = new AbortController();
     listControllerRef.current?.abort();
     listControllerRef.current = controller;
     void loadFiles(controller, false);
-  }, [listLoadingMore, loadFiles]);
+  }, [clearListTimer, listLoadingMore, loadFiles]);
 
   /** 所有文件变更后共用：按当前筛选重查第一页并刷新类型/来源选项。 */
   const refreshAfterMutation = useCallback(async () => {
+    clearListTimer();
     const controller = new AbortController();
     listControllerRef.current?.abort();
     listControllerRef.current = controller;
     await loadFiles(controller, true);
     void refreshMediaTypes();
     void refreshSources();
-  }, [loadFiles, refreshMediaTypes, refreshSources]);
+  }, [clearListTimer, loadFiles, refreshMediaTypes, refreshSources]);
 
-  const handleSeedBusyChange = useCallback((busy: boolean) => {
-    setSeedBusy(busy);
-  }, []);
+  // 稳定桶面板回调：异步扫描结束时经 ref 调用最新 refreshAfterMutation（其查询读 filtersRef 最新筛选），
+  // 不用点击时刻捕获的旧筛选重查。授权/重新授权/恢复/移除共用 onChanged，同一路径生效。
+  const refreshAfterMutationRef = useRef(refreshAfterMutation);
+  refreshAfterMutationRef.current = refreshAfterMutation;
+  const handleBucketsChanged = useCallback(() => { void refreshAfterMutationRef.current(); }, []);
+
+  // 后台桶扫描（轮询）与卷提交的可用性变化经同一通知链到达（含其他窗口扫描完成的跨窗口广播）：
+  // 按当前筛选重查第一页并同步筛选选项，不重新扫描磁盘、不重置筛选，也不依赖用户点击刷新或
+  // 重新进入页面。手动刷新后的主动重查（桶面板 onChanged）仍保留：本轮扫描无变化（变化已由
+  // 其他窗口登记）时列表也须按当前事实对账。
+  useEffect(() => {
+    if (!canOperate || !service.subscribeFilesChanged) return undefined;
+    return service.subscribeFilesChanged(() => { void refreshAfterMutation(); });
+  }, [canOperate, refreshAfterMutation, service]);
 
   const filtersActive = searchQuery.trim() !== ""
     || typeFilter !== ""
@@ -872,22 +834,17 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
   // active key / 世代变化或锁定时，放弃在途任务并清空展示内容。
   useEffect(() => {
     if (!canOperate) {
+      clearListTimer();
       listControllerRef.current?.abort();
       opControllerRef.current?.abort();
-      uploadControllerRef.current?.abort();
       listControllerRef.current = null;
       opControllerRef.current = null;
-      uploadControllerRef.current = null;
       listSeqRef.current += 1;
       setFiles([]);
       setNextCursor(undefined);
       setListPhase("idle");
       setListError(null);
       setListLoadingMore(false);
-      setUploadState(INITIAL_UPLOAD_STATE);
-      setPendingUpload(null);
-      dragDepthRef.current = 0;
-      setDragActive(false);
       setBusy(null);
       setInfoLocations([]);
       setEditFileTarget(null);
@@ -907,168 +864,10 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
     return () => {
       listControllerRef.current?.abort();
       opControllerRef.current?.abort();
-      uploadControllerRef.current?.abort();
     };
-  }, [canOperate, lifecycle.activePublicKeyHex, JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]), refreshMediaTypes, refreshSources, releasePreview]);
+  }, [canOperate, clearListTimer, lifecycle.activePublicKeyHex, JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]), refreshMediaTypes, refreshSources, releasePreview]);
 
   useEffect(() => () => releasePreview(), [releasePreview]);
-
-  const handleUploadProgress = useCallback((progress: MsFileSeedStoreProgress) => {
-    const terminal = progress.completedBlocks !== undefined
-      && progress.totalBlocks !== undefined
-      && progress.completedBlocks === progress.totalBlocks;
-    const now = Date.now();
-    if (!terminal && now - lastProgressAtRef.current < PROGRESS_THROTTLE_MS) return;
-    lastProgressAtRef.current = now;
-    setUploadState((previous) => previous.phase === "uploading"
-      ? { ...previous, currentPhase: progress.phase === "hashing" ? "hashing" : "storing", progress }
-      : previous);
-  }, []);
-
-  const uploadFiles = useCallback(async (items: Array<{ file: File; fileName: string }>) => {
-    if (items.length === 0) return;
-    uploadControllerRef.current?.abort();
-    const controller = new AbortController();
-    uploadControllerRef.current = controller;
-    releasePreview();
-    setNotice(null);
-    lastProgressAtRef.current = 0;
-    const failures: UploadFailure[] = [];
-    let completed = 0;
-    setUploadState({
-      phase: "uploading",
-      total: items.length,
-      completed: 0,
-      currentName: items[0]?.fileName,
-      currentPhase: "hashing",
-      failures,
-    });
-    for (const item of items) {
-      if (controller.signal.aborted) break;
-      setUploadState({
-        phase: "uploading",
-        total: items.length,
-        completed,
-        currentName: item.fileName,
-        currentPhase: "hashing",
-        failures: [...failures],
-      });
-      try {
-        await service.upload(createBrowserMsFileSeedSource(item.file), {
-          fileName: item.fileName,
-          signal: controller.signal,
-          onProgress: handleUploadProgress,
-        });
-        if (controller.signal.aborted) break;
-        completed += 1;
-      } catch (cause) {
-        if (controller.signal.aborted || isCancellation(cause)) break;
-        failures.push({ fileName: item.fileName, message: bucketError(cause).message });
-      }
-    }
-    if (uploadControllerRef.current !== controller) return;
-    uploadControllerRef.current = null;
-    const cancelled = controller.signal.aborted;
-    if (completed > 0) {
-      await refreshAfterMutation();
-      await reloadFilePrices();
-    }
-    setUploadState({
-      phase: cancelled ? "cancelled" : failures.length > 0 ? "failed" : "done",
-      total: items.length,
-      completed,
-      failures,
-    });
-    if (cancelled) return;
-    if (failures.length > 0) {
-      if (failures.length > 1) {
-        setNotice({
-          kind: "error",
-          text: t("msfile.bucket.upload.partial", {
-            defaultValue: "已上传 {{done}} 个文件，{{failed}} 个文件失败。",
-            done: completed,
-            failed: failures.length,
-          }),
-        });
-      }
-      return;
-    }
-    setNotice({
-      kind: "ok",
-      text: items.length === 1
-        ? t("msfile.bucket.notice.uploadDone", { defaultValue: "上传完成，种子与文件块已写入本浏览器存储。" })
-        : t("msfile.bucket.notice.uploadDoneMany", {
-          defaultValue: "上传完成：{{count}} 个文件已写入本浏览器存储。",
-          count: completed,
-        }),
-    });
-  }, [bucketError, handleUploadProgress, refreshAfterMutation, reloadFilePrices, releasePreview, service, t]);
-
-  const handleFileChosen = useCallback((file: File) => {
-    setPendingUpload({ file, fileName: file.name });
-    setNotice(null);
-  }, []);
-
-  const confirmPendingUpload = useCallback(() => {
-    const pending = pendingUpload;
-    if (!pending) return;
-    setPendingUpload(null);
-    void uploadFiles([{ file: pending.file, fileName: pending.fileName }]);
-  }, [pendingUpload, uploadFiles]);
-
-  const cancelUpload = useCallback(() => {
-    uploadControllerRef.current?.abort();
-    setUploadState((previous) => previous.phase === "uploading"
-      ? { ...previous, phase: "cancelled" }
-      : previous);
-  }, []);
-
-  const handleDragEnter = useCallback((event: DragEvent<HTMLLabelElement>) => {
-    if (!canOperate || uploadBusy || !Array.from(event.dataTransfer.types).includes("Files")) return;
-    event.preventDefault();
-    dragDepthRef.current += 1;
-    setDragActive(true);
-  }, [canOperate, uploadBusy]);
-
-  const handleDragOver = useCallback((event: DragEvent<HTMLLabelElement>) => {
-    if (!canOperate || uploadBusy || !Array.from(event.dataTransfer.types).includes("Files")) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-  }, [canOperate, uploadBusy]);
-
-  const handleDragLeave = useCallback((event: DragEvent<HTMLLabelElement>) => {
-    if (!Array.from(event.dataTransfer.types).includes("Files")) return;
-    event.preventDefault();
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) setDragActive(false);
-  }, []);
-
-  const handleDrop = useCallback(async (event: DragEvent<HTMLLabelElement>) => {
-    event.preventDefault();
-    dragDepthRef.current = 0;
-    setDragActive(false);
-    if (!canOperate || uploadBusy || !Array.from(event.dataTransfer.types).includes("Files")) return;
-    setNotice(null);
-    setUploadState({ ...INITIAL_UPLOAD_STATE, phase: "reading" });
-    try {
-      const files = await collectDroppedFiles(event.dataTransfer);
-      if (files.length === 0) {
-        setUploadState(INITIAL_UPLOAD_STATE);
-        setNotice({ kind: "error", text: t("msfile.bucket.upload.empty", { defaultValue: "没有找到可上传的文件。" }) });
-        return;
-      }
-      await uploadFiles(files);
-    } catch {
-      setUploadState(INITIAL_UPLOAD_STATE);
-      setNotice({ kind: "error", text: t("msfile.bucket.upload.folderReadFailed", { defaultValue: "无法读取拖入的文件夹，请重试。" }) });
-    }
-  }, [canOperate, t, uploadBusy, uploadFiles]);
-
-  const handleFolderChosen = useCallback((files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const items = Array.from(files).map((file) => ({ file, fileName: file.name }));
-    void uploadFiles(items);
-  }, [uploadFiles]);
 
   const runRead = useCallback(async (
     entry: MsFileFileEntry,
@@ -1445,171 +1244,10 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
 
       <SellerPricesSection service={service} onGlobalPricesChange={setGlobalPrices} onSystemPricesChange={setSystemPrices} />
 
-      <BucketsPanel service={service} onChanged={() => void refreshAfterMutation()} />
+      <BucketsPanel service={service} onChanged={handleBucketsChanged} />
 
-      <div className="msfile-bucket__tabbed">
-        <div className="msfile-bucket__tabs" role="tablist" aria-label={t("msfile.bucket.tabs.label", { defaultValue: "添加文件方式" })}>
-          <button
-            type="button"
-            role="tab"
-            id="msfile-bucket-tab-upload"
-            aria-selected={acquireTab === "upload"}
-            aria-controls="msfile-bucket-panel-upload"
-            className={"msfile-bucket__tab" + (acquireTab === "upload" ? " is-active" : "")}
-            onClick={() => setAcquireTab("upload")}
-          >
-            {t("msfile.bucket.tab.upload", { defaultValue: "直接上传" })}
-            {uploadBusy ? <span className="msfile-bucket__tab-dot" aria-hidden="true" /> : null}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="msfile-bucket-tab-seed"
-            aria-selected={acquireTab === "seed"}
-            aria-controls="msfile-bucket-panel-seed"
-            className={"msfile-bucket__tab" + (acquireTab === "seed" ? " is-active" : "")}
-            onClick={() => setAcquireTab("seed")}
-          >
-            {t("msfile.bucket.tab.seed", { defaultValue: "通过种子获取" })}
-            {seedBusy ? <span className="msfile-bucket__tab-dot" aria-hidden="true" /> : null}
-          </button>
-        </div>
-
-        <div className="msfile-bucket__panel" role="tabpanel" id="msfile-bucket-panel-upload" aria-labelledby="msfile-bucket-tab-upload" hidden={acquireTab !== "upload"}>
-          <label
-            className={
-              "msfile-bucket__dropzone"
-              + (dragActive ? " is-dragging" : "")
-              + (!canOperate || uploadBusy ? " is-disabled" : "")
-            }
-            htmlFor="msfile-bucket-file"
-            data-msfile-bucket="dropzone"
-            onDragEnter={handleDragEnter}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={(event) => { void handleDrop(event); }}
-          >
-            <input
-              id="msfile-bucket-file"
-              className="msfile-bucket__file-input"
-              type="file"
-              disabled={!canOperate || uploadBusy}
-              data-msfile-bucket="file-input"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = "";
-                if (file) handleFileChosen(file);
-              }}
-            />
-            <svg className="msfile-bucket__dropzone-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 16V4" />
-              <path d="m7 9 5-5 5 5" />
-              <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
-            </svg>
-            <span className="msfile-bucket__dropzone-title">{t("msfile.bucket.dropzone.title", { defaultValue: "拖拽文件或文件夹到这里" })}</span>
-            <span className="msfile-bucket__dropzone-hint">{t("msfile.bucket.dropzone.hint", { defaultValue: "也可以点击选择单个文件" })}</span>
-          </label>
-
-          <div className="msfile-bucket__upload-actions">
-            <label className="msfile-bucket__folder-button" htmlFor="msfile-bucket-folder">
-              {t("msfile.bucket.dropzone.selectFolder", { defaultValue: "选择文件夹" })}
-            </label>
-            <input
-              id="msfile-bucket-folder"
-              ref={folderInputRef}
-              className="msfile-bucket__file-input"
-              type="file"
-              disabled={!canOperate || uploadBusy}
-              data-msfile-bucket="folder-input"
-              onChange={(event) => {
-                handleFolderChosen(event.target.files);
-                event.target.value = "";
-              }}
-            />
-            <span className="msfile-bucket__hint">{t("msfile.bucket.dropzone.folderHint", { defaultValue: "文件夹内各文件按自身名称平铺导入。" })}</span>
-          </div>
-
-          {pendingUpload ? (
-            <div className="msfile-bucket__pending-name">
-              <label htmlFor="msfile-bucket-upload-name">{t("msfile.bucket.upload.fileName", { defaultValue: "文件名" })}</label>
-              <input
-                id="msfile-bucket-upload-name"
-                className="msfile-bucket__control"
-                data-testid="msfile-bucket-upload-name"
-                value={pendingUpload.fileName}
-                disabled={!canOperate || uploadBusy}
-                onChange={(event) => setPendingUpload({ ...pendingUpload, fileName: event.target.value })}
-                onKeyDown={(event) => { if (event.key === "Enter") confirmPendingUpload(); }}
-              />
-              <Button size="sm" disabled={!canOperate || uploadBusy} onClick={confirmPendingUpload}>{t("msfile.bucket.upload.confirm", { defaultValue: "上传" })}</Button>
-              <Button variant="ghost" size="sm" disabled={uploadBusy} onClick={() => setPendingUpload(null)}>{t("msfile.bucket.action.cancel", { defaultValue: "取消" })}</Button>
-            </div>
-          ) : null}
-
-          {uploadState.phase === "reading" ? (
-            <p className="msfile-bucket__progress" role="status">
-              {t("msfile.bucket.upload.reading", { defaultValue: "正在读取文件夹…" })}
-            </p>
-          ) : null}
-          {uploadState.phase === "uploading" ? (
-            <div className="msfile-bucket__upload-status">
-              <p className="msfile-bucket__progress" role="status">
-                {uploadState.total > 1
-                  ? t("msfile.bucket.upload.queue", {
-                    defaultValue: "正在上传 {{current}}/{{total}}：{{name}}",
-                    current: Math.min(uploadState.completed + uploadState.failures.length + 1, uploadState.total),
-                    total: uploadState.total,
-                    name: uploadState.currentName ?? "",
-                  })
-                  : t("msfile.bucket.upload.current", { defaultValue: "正在上传：{{name}}", name: uploadState.currentName ?? "" })}
-                {uploadState.currentPhase === "hashing" ? (
-                  <span className="msfile-bucket__progress-detail">
-                    {t("msfile.bucket.upload.hashing", { defaultValue: "正在计算种子摘要…" })}
-                    {uploadState.progress ? ` ${formatBytes(uploadState.progress.completedBytes)} / ${formatBytes(uploadState.progress.totalBytes)}` : ""}
-                  </span>
-                ) : null}
-                {uploadState.currentPhase === "storing" ? (
-                  <span className="msfile-bucket__progress-detail">
-                    {t("msfile.bucket.upload.storing", { defaultValue: "正在写入文件块…" })}
-                    {uploadState.progress?.completedBlocks !== undefined && uploadState.progress.totalBlocks !== undefined
-                      ? ` ${uploadState.progress.completedBlocks}/${uploadState.progress.totalBlocks}`
-                      : ""}
-                    {uploadState.progress ? ` (${formatBytes(uploadState.progress.completedBytes)} / ${formatBytes(uploadState.progress.totalBytes)})` : ""}
-                  </span>
-                ) : null}
-              </p>
-              <Button variant="ghost" size="sm" onClick={cancelUpload}>{t("msfile.bucket.upload.cancel", { defaultValue: "取消上传" })}</Button>
-            </div>
-          ) : null}
-          {uploadState.phase === "failed" ? (
-            <p className="msfile-bucket__error" role="alert">
-              {uploadState.failures.length === 1 && uploadState.total === 1
-                ? (uploadState.failures[0]?.message ?? t("msfile.bucket.upload.failed", { defaultValue: "上传失败，请重试。" }))
-                : uploadState.failures.length > 0
-                  ? t("msfile.bucket.upload.failedList", {
-                    defaultValue: "{{count}} 个文件上传失败，例如 {{name}}：{{message}}",
-                    count: uploadState.failures.length,
-                    name: uploadState.failures[0]?.fileName ?? "",
-                    message: uploadState.failures[0]?.message ?? "",
-                  })
-                  : t("msfile.bucket.upload.failed", { defaultValue: "上传失败，请重试。" })}
-            </p>
-          ) : null}
-          {uploadState.phase === "cancelled" ? (
-            <p className="msfile-bucket__hint" role="status">
-              {uploadState.completed > 0
-                ? t("msfile.bucket.upload.cancelledPartial", {
-                  defaultValue: "上传已取消；已存入 {{done}} 个文件，未完成的不进入列表。",
-                  done: uploadState.completed,
-                })
-                : t("msfile.bucket.upload.cancelled", { defaultValue: "上传已取消；未完成的块不会进入列表。" })}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="msfile-bucket__panel" role="tabpanel" id="msfile-bucket-panel-seed" aria-labelledby="msfile-bucket-tab-seed" hidden={acquireTab !== "seed"}>
-          <MsFileHomeFileWidget trade={trade} seedTab onBusyChange={handleSeedBusyChange} onPurchaseCompleted={() => void refreshAfterMutation()} />
-        </div>
+      <div className="msfile-bucket__panel">
+        <MsFileHomeFileWidget trade={trade} seedTab onPurchaseCompleted={() => void refreshAfterMutation()} />
       </div>
 
       {notice ? (
@@ -1740,7 +1378,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
           ) : (
             <EmptyState
               title={t("msfile.bucket.list.empty", { defaultValue: "还没有已存储的种子" })}
-              description={t("msfile.bucket.list.emptyHint", { defaultValue: "将文件或文件夹拖到上方上传；上传完成后会按 MasterSeed 制作种子文件并写入文件块。" })}
+              description={t("msfile.bucket.list.emptyHint", { defaultValue: "请先在上方授权目录中放入文件，钱包扫描后会自动加入系统仓；也可点击目录的「刷新」立即扫描。" })}
             />
           )
         ) : null}

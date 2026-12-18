@@ -1,16 +1,11 @@
 import { defineCapability } from "webloom-framework";
-import type { MsFileFileEntry, MsFileLocationEntry, MsFileSearchInput, MsFileSearchPage, MsFileSourceOption } from "@keymaster/contracts";
+import type { MsFileFileEntry, MsFileLocationEntry, MsFileSearchInput, MsFileSearchPage, MsFileSourceOption, MsFileVolumeChange } from "@keymaster/contracts";
 export type { MsFileLocationEntry } from "@keymaster/contracts";
-import type { MsFileSeedSource, MsFileSeedStoreProgress, MsFileSeedReadResult, MsFileSeedVerifyResult } from "./types.js";
+import type { MsFileSeedStoreProgress, MsFileSeedReadResult, MsFileSeedVerifyResult } from "./types.js";
 
 export interface MsFileBucketOperationOptions {
   signal?: AbortSignal;
   onProgress?(progress: MsFileSeedStoreProgress): void;
-}
-
-export interface MsFileBucketUploadResult {
-  file: MsFileFileEntry;
-  seedHashHex: string;
 }
 
 /** 用户授权物理目录（桶）的展示信息；桶只是物理位置，不是身份/价格域。 */
@@ -41,7 +36,7 @@ export interface MsFileBucketScanResult {
  * 共享系统仓文件服务（钱包与应用同一仓）。
  * 平铺列表：search 以空 query 浏览全仓；过滤在分页前组合；
  * 注释按 Seed Hash。正式文件的改名/删除由用户在操作系统完成，
- * 本服务只提供位置查看与扫描对账，不提供删除/改名入口。
+ * 本服务只提供位置查看与扫描对账，不提供删除/改名入口；本地文件经授权目录扫描入库，本服务不提供直接上传。
  */
 export interface MsFileBucketService {
   search(input: MsFileSearchInput): Promise<MsFileSearchPage>;
@@ -49,7 +44,6 @@ export interface MsFileBucketService {
   /** 出现过的来源（导入/购买 × 主体公钥），供来源筛选选项去重。 */
   listSources(options?: { signal?: AbortSignal }): Promise<MsFileSourceOption[]>;
   getFile(seedHashHex: string): Promise<MsFileFileEntry | undefined>;
-  upload(source: MsFileSeedSource, options?: MsFileBucketOperationOptions & { fileName?: string; description?: string }): Promise<MsFileBucketUploadResult>;
   read(seedHashHex: string, options?: MsFileBucketOperationOptions): Promise<MsFileSeedReadResult>;
   verify(seedHashHex: string, options?: MsFileBucketOperationOptions): Promise<MsFileSeedVerifyResult>;
   /** 列出该文件在全部授权桶中的物理位置（桶名 + 相对路径，只读查看）。 */
@@ -84,6 +78,13 @@ export interface MsFileBucketService {
   removeBucket?(bucketKey: string, options?: { signal?: AbortSignal }): Promise<void>;
   /** 手动刷新单个桶的扫描（与后台轮询同一套匹配语义）。 */
   refreshBucket?(bucketKey: string, options?: { signal?: AbortSignal }): Promise<MsFileBucketScanResult>;
+  /**
+   * 订阅系统仓文件变更：桶扫描可用性翻转（新增/改名/最后位置消失）与卷提交
+   * 共用窗口装配的统一通知链，提交后发出，并广播到同钱包世代的其他窗口
+   * （接收方同样只重查列表，不重复采集/卖方通知）。页面据此按当前筛选重新查询列表，
+   * 无需轮询重查或重新扫描磁盘；未提供订阅的实现不保证自动刷新。
+   */
+  subscribeFilesChanged?(listener: (change: MsFileVolumeChange) => void): () => void;
 }
 
 export const MSFILE_BUCKET_SERVICE_CAPABILITY = defineCapability<MsFileBucketService>({

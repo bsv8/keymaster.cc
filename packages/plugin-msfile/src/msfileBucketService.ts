@@ -1,19 +1,19 @@
 // 共享系统仓文件服务：Window 单元使用 Runtime 预绑定的系统仓句柄，
-// 对已存文件执行平铺分页列表/搜索、上传、读取、位置查看与注释（均按哈希）。
+// 对已存文件执行平铺分页列表/搜索、读取、位置查看与注释（均按哈希）。
+// 本地文件经授权目录扫描原地入库，页面不提供直接上传；
 // 正式文件的改名/删除由用户在操作系统完成，钱包只经扫描对账。
 //
 // 服务不接触 Provider、凭据或浏览器持久化；所有 I/O 由仓句柄在短事务内完成。
 
-import type { MsFileBucketService, MsFileBucketOperationOptions, MsFileBucketUploadResult } from "./msfile/public/msfileBucketService.js";
+import type { MsFileBucketService, MsFileBucketOperationOptions } from "./msfile/public/msfileBucketService.js";
 export * from "./msfile/public/msfileBucketService.js";
-import type { MsFileCoordinatorControl, MsFileVolume } from "@keymaster/contracts";
+import type { MsFileCoordinatorControl, MsFileVolume, MsFileVolumeChange } from "@keymaster/contracts";
 import { withMsFileMutationLock } from "./storage/msFileVolumes.js";
 import { MsFileVolumeError } from "@keymaster/contracts";
 import {
   MsFileSeedStoreError,
   readVolumeSeed,
   recoverVolumeImports,
-  uploadToVolume,
   verifyVolumeSeed,
 } from "./storage/msfileSeedStore.js";
 
@@ -21,8 +21,8 @@ import {
 export const MSFILE_BUCKET_READ_CHUNK_BYTES = 1024 * 1024;
 
 /**
- * 浏览器 `File` -> 上传源。`File` 只在当前窗口内存中使用；`stream()` 供
- * 种子生成使用，`read()` 供逐块写入使用，两次都直接读本地文件。
+ * 浏览器 `File` -> 种子源（Connect 导入用）。`File` 只在当前窗口内存中使用；
+ * `stream()` 供种子生成使用，`read()` 供逐块写入使用，两次都直接读来源字节。
  */
 export function createBrowserMsFileSeedSource(file: File): import("./msfile/public/types.js").MsFileSeedSource {
   if (!file || typeof file.slice !== "function") throw new Error("a browser File is required");
@@ -54,9 +54,8 @@ export interface MsFileBucketServiceDeps {
   volume: MsFileVolume;
   /** 钱包控制和只读资金视图。 */
   coordinator: MsFileCoordinatorControl;
-  now?(): number;
-  /** 当前钱包公钥解析器：钱包导入的来源主体。 */
-  ownerPublicKeyHex(): string | undefined;
+  /** 系统仓统一变更通知源（窗口装配持有）：桶扫描可用性翻转与卷提交共用。未提供时服务不暴露变更订阅。 */
+  subscribeVolumeChanges?: (listener: (change: MsFileVolumeChange) => void) => () => void;
 }
 
 function toBucketError(cause: unknown): MsFileSeedStoreError {
@@ -85,12 +84,6 @@ export function createMsFileBucketService(deps: MsFileBucketServiceDeps): MsFile
   const mapError = (cause: unknown): never => {
     throw cause instanceof MsFileSeedStoreError ? cause : toBucketError(cause);
   };
-  const ownerPublicKeyHex = (): string => {
-    const key = deps.ownerPublicKeyHex()?.trim().toLowerCase();
-    if (!key) throw new MsFileSeedStoreError("invalid-source", "当前钱包身份不可用，无法导入文件");
-    return key;
-  };
-
   return {
     search: async (input) => {
       try {
@@ -112,23 +105,6 @@ export function createMsFileBucketService(deps: MsFileBucketServiceDeps): MsFile
     getFile: async (seedHashHex) => {
       try {
         return await volume.getFile(seedHashHex);
-      } catch (cause) { return mapError(cause); }
-    },
-    upload: async (source, uploadOptions: MsFileBucketOperationOptions & { fileName?: string; description?: string } = {}) => {
-      try {
-        const { file, seedHashHex } = await uploadToVolume({
-          volume,
-          source,
-          sourceType: "import",
-          sourcePublicKeyHex: ownerPublicKeyHex(),
-          ...(deps.now === undefined ? {} : { createdAt: new Date(deps.now()).toISOString() }),
-          ...(uploadOptions.fileName === undefined ? {} : { fileName: uploadOptions.fileName }),
-          ...(uploadOptions.description === undefined ? {} : { description: uploadOptions.description }),
-          ...(uploadOptions.signal === undefined ? {} : { signal: uploadOptions.signal }),
-          ...(uploadOptions.onProgress === undefined ? {} : { onProgress: uploadOptions.onProgress }),
-        });
-        const result: MsFileBucketUploadResult = { file, seedHashHex };
-        return result;
       } catch (cause) { return mapError(cause); }
     },
     read: (seedHashHex, readOptions = {}) => readVolumeSeed({
@@ -197,5 +173,6 @@ export function createMsFileBucketService(deps: MsFileBucketServiceDeps): MsFile
         const result = await coordinator.msfileControl({ type: "settings.sellerFilePrices.reset", seedHashHex }, options.signal);
         if (result.status !== "ok") throw new Error("message" in result ? result.message : "BitFS seller file price reset failed");
       }),
+    ...(deps.subscribeVolumeChanges ? { subscribeFilesChanged: deps.subscribeVolumeChanges } : {}),
   };
 }

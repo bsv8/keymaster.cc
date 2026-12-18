@@ -65,6 +65,7 @@ button { font-family: inherit; }
   gap: 6px;
 }
 .ui-button[disabled] { opacity: 0.5; cursor: not-allowed; }
+.ui-button__icon { display: inline-flex; align-items: center; }
 .ui-button--secondary { background: var(--surface-2); color: var(--text); }
 .ui-button--danger { background: var(--danger); color: #fff; }
 .ui-button--ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }

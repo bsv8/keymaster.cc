@@ -525,7 +525,7 @@ const resources: I18nPluginResources = {
       "msfile.home.errors.download": "The browser could not create a download file.",
       "msfile.home.errors.default": "File fetching failed. Try again.",
       "msfile.bucket.title": "Browser files",
-      "msfile.bucket.buckets.authorize": "Authorize directory",
+      "msfile.bucket.buckets.addDirectory": "Add directory",
       "msfile.bucket.buckets.unsupported": "This browser does not support directory authorization",
       "msfile.bucket.buckets.hint": "Files in authorized directories automatically join the system repository and are available for sale; removing a bucket never deletes the original files on disk.",
       "msfile.bucket.buckets.reauthorize": "Reauthorize",
@@ -540,7 +540,9 @@ const resources: I18nPluginResources = {
       "msfile.bucket.buckets.statusNeedsReauthorize": "Reauthorization required",
       "msfile.bucket.buckets.statusNeedsWrite": "Write authorization required",
       "msfile.bucket.buckets.statusWriteDenied": "Write permission denied",
-      "msfile.bucket.description": "Seeds and file blocks produced in MasterSeed format and stored in this browser; download, preview, verify, or delete them here.",
+      "msfile.bucket.buckets.fileCount": "{{count}} files",
+      "msfile.bucket.buckets.neverScanned": "Not scanned yet",
+      "msfile.bucket.description": "Seeds and file blocks in MasterSeed format stored in this browser; download, preview, or verify them here. Manage formal files in your operating system; the wallet syncs them by scanning.",
       "msfile.bucket.sellerPrices.title": "Selling prices",
       "msfile.bucket.sellerPrices.desc": "Sale price per Seed and per full Block (satoshis) for the system bucket. Falls back to the global price when unset; changes apply to new quotes.",
       "msfile.bucket.sellerPrices.save": "Save prices",
@@ -571,16 +573,8 @@ const resources: I18nPluginResources = {
       "msfile.bucket.action.editPriceNamed": "Edit price for {{name}}",
       "msfile.bucket.action.setPrice": "Set individual price",
       "msfile.bucket.action.setPriceNamed": "Set individual price for {{name}}",
-      "msfile.bucket.tabs.label": "Ways to add files",
-      "msfile.bucket.tab.upload": "Upload",
-      "msfile.bucket.tab.seed": "Get by Seed",
-      "msfile.bucket.dropzone.title": "Drag files or folders here",
-      "msfile.bucket.dropzone.hint": "or click to choose a single file",
-      "msfile.bucket.dropzone.selectFolder": "Choose folder",
-      "msfile.bucket.dropzone.folderHint": "Files in a folder are imported flat by their own names.",
       "msfile.bucket.action.editFileName": "File name",
       "msfile.bucket.action.editDescriptionSyncHint": "When collection is enabled, file names and notes are synced to the search server; renames and note changes are re-reported.",
-      "msfile.bucket.notice.uploadDoneMany": "Upload complete: {{count}} file(s) stored in this browser.",
       "msfile.bucket.bitfs.title": "BitFS purchase tasks",
       "msfile.bucket.bitfs.hint": "Tasks are restored from local purchase journals and the dedicated-funds ledger; this page refreshes every 5 seconds.",
       "msfile.bucket.bitfs.refresh": "Refresh tasks",
@@ -638,24 +632,10 @@ const resources: I18nPluginResources = {
       "msfile.bucket.bitfs.phase.failed": "Failed",
       "msfile.bucket.bitfs.phase.connection-closed": "Connection closed",
       "msfile.bucket.unavailable": "MSFile is unavailable right now. Try again later.",
-      "msfile.bucket.upload.reading": "Reading folder…",
-      "msfile.bucket.upload.current": "Uploading: {{name}}",
-      "msfile.bucket.upload.queue": "Uploading {{current}}/{{total}}: {{name}}",
-      "msfile.bucket.upload.cancel": "Cancel upload",
-      "msfile.bucket.upload.hashing": "Computing seed digests…",
-      "msfile.bucket.upload.storing": "Storing file blocks…",
-      "msfile.bucket.upload.partial": "Uploaded {{done}} file(s); {{failed}} failed.",
-      "msfile.bucket.upload.failedList": "{{count}} files failed to upload, e.g. {{name}}: {{message}}",
-      "msfile.bucket.upload.empty": "No uploadable files were found.",
-      "msfile.bucket.upload.folderReadFailed": "Could not read the dropped folder. Try again.",
-      "msfile.bucket.upload.fileName": "File name",
-      "msfile.bucket.upload.failed": "Upload failed. Try again.",
-      "msfile.bucket.upload.cancelled": "Upload cancelled; unfinished blocks are not listed.",
-      "msfile.bucket.upload.cancelledPartial": "Upload cancelled; {{done}} file(s) stored. Unfinished files are not listed.",
       "msfile.bucket.list.loading": "Reading stored seeds…",
       "msfile.bucket.list.retry": "Retry",
       "msfile.bucket.list.empty": "No stored seeds yet",
-      "msfile.bucket.list.emptyHint": "Drag files or folders above; after upload, seeds and file blocks are stored in this browser.",
+      "msfile.bucket.list.emptyHint": "Place files in an authorized folder above; they join the shared repository automatically after scanning. Use the folder Refresh button to scan immediately.",
       "msfile.bucket.list.loadMore": "Load more",
       "msfile.bucket.stored.title": "Stored content",
       "msfile.bucket.stored.loadedCount_one": "{{count}} file loaded",
@@ -714,7 +694,6 @@ const resources: I18nPluginResources = {
       "msfile.bucket.preview.htmlTitle": "HTML safe static preview",
       "msfile.bucket.preview.pdfTitle": "PDF preview",
       "msfile.bucket.preview.close": "Close preview",
-      "msfile.bucket.notice.uploadDone": "Upload complete: seed and file blocks are stored in this browser.",
       "msfile.bucket.notice.downloadTooLarge": "Files over 256 MiB are not read in this browser.",
       "msfile.bucket.notice.previewTooLarge": "Files over 32 MiB are not previewed automatically; download instead.",
       "msfile.bucket.notice.previewUnsupported": "This file type is not previewed automatically; download it instead.",
@@ -728,7 +707,7 @@ const resources: I18nPluginResources = {
       "msfile.bucket.notice.seedMissing": "The seed file is missing; content cannot be read.",
       "msfile.bucket.error.invalidHash": "Seed Hash must be 64 lower-case hexadecimal characters.",
       "msfile.bucket.error.invalidSource": "The file cannot be read or exceeds this browser's limit.",
-      "msfile.bucket.error.sourceChanged": "The source file changed while reading; upload was aborted.",
+      "msfile.bucket.error.sourceChanged": "The source file changed while reading; the operation was aborted.",
       "msfile.bucket.error.missingSeed": "The seed file does not exist.",
       "msfile.bucket.error.missingMeta": "Metadata is missing; file name, type, and size cannot be recovered.",
       "msfile.bucket.error.missingBlock": "A file block is missing; the content is incomplete.",
@@ -1233,7 +1212,7 @@ const resources: I18nPluginResources = {
       "msfile.home.errors.download": "浏览器无法创建下载文件。",
       "msfile.home.errors.default": "文件获取失败，请重试。",
       "msfile.bucket.title": "本浏览器文件",
-      "msfile.bucket.buckets.authorize": "授权目录",
+      "msfile.bucket.buckets.addDirectory": "添加新目录",
       "msfile.bucket.buckets.unsupported": "此浏览器不支持目录授权",
       "msfile.bucket.buckets.hint": "授权目录中的文件将自动加入系统仓并参与售卖；移除桶不会删除磁盘上的原始文件。",
       "msfile.bucket.buckets.reauthorize": "重新授权",
@@ -1248,7 +1227,9 @@ const resources: I18nPluginResources = {
       "msfile.bucket.buckets.statusNeedsReauthorize": "需要重新授权",
       "msfile.bucket.buckets.statusNeedsWrite": "需要写入授权",
       "msfile.bucket.buckets.statusWriteDenied": "写入权限被拒绝",
-      "msfile.bucket.description": "按 MasterSeed 格式存入本浏览器的种子与文件块；可直接下载、预览、校验或删除。",
+      "msfile.bucket.buckets.fileCount": "{{count}} 个文件",
+      "msfile.bucket.buckets.neverScanned": "尚未扫描",
+      "msfile.bucket.description": "按 MasterSeed 格式存入本浏览器的种子与文件块；可直接下载、预览、校验。正式文件请在操作系统中整理，钱包通过扫描同步。",
       "msfile.bucket.sellerPrices.title": "出售价格",
       "msfile.bucket.sellerPrices.desc": "设置系统仓的 Seed 与完整 Block 单价（聪）。未设置系统仓价时使用全局价，修改对之后的新报价生效。",
       "msfile.bucket.sellerPrices.save": "保存价格",
@@ -1279,16 +1260,8 @@ const resources: I18nPluginResources = {
       "msfile.bucket.action.editPriceNamed": "改价 {{name}}",
       "msfile.bucket.action.setPrice": "单独定价",
       "msfile.bucket.action.setPriceNamed": "单独定价 {{name}}",
-      "msfile.bucket.tabs.label": "添加文件方式",
-      "msfile.bucket.tab.upload": "直接上传",
-      "msfile.bucket.tab.seed": "通过种子获取",
-      "msfile.bucket.dropzone.title": "拖拽文件或文件夹到这里",
-      "msfile.bucket.dropzone.hint": "也可以点击选择单个文件",
-      "msfile.bucket.dropzone.selectFolder": "选择文件夹",
-      "msfile.bucket.dropzone.folderHint": "文件夹内各文件按自身名称平铺导入。",
       "msfile.bucket.action.editFileName": "文件名",
       "msfile.bucket.action.editDescriptionSyncHint": "启用采集后，文件名和注释会同步到搜索服务器；改名或修改备注后会重新上报。",
-      "msfile.bucket.notice.uploadDoneMany": "上传完成：{{count}} 个文件已写入本浏览器存储。",
       "msfile.bucket.bitfs.title": "BitFS 购买任务",
       "msfile.bucket.bitfs.hint": "任务从本地购买日志和专款账本恢复；页面每 5 秒刷新一次。",
       "msfile.bucket.bitfs.refresh": "刷新任务",
@@ -1346,24 +1319,10 @@ const resources: I18nPluginResources = {
       "msfile.bucket.bitfs.phase.failed": "失败",
       "msfile.bucket.bitfs.phase.connection-closed": "连接已断开",
       "msfile.bucket.unavailable": "MSFile 当前不可用，请稍后重试。",
-      "msfile.bucket.upload.reading": "正在读取文件夹…",
-      "msfile.bucket.upload.current": "正在上传：{{name}}",
-      "msfile.bucket.upload.queue": "正在上传 {{current}}/{{total}}：{{name}}",
-      "msfile.bucket.upload.cancel": "取消上传",
-      "msfile.bucket.upload.hashing": "正在计算种子摘要…",
-      "msfile.bucket.upload.storing": "正在写入文件块…",
-      "msfile.bucket.upload.partial": "已上传 {{done}} 个文件，{{failed}} 个文件失败。",
-      "msfile.bucket.upload.failedList": "{{count}} 个文件上传失败，例如 {{name}}：{{message}}",
-      "msfile.bucket.upload.empty": "没有找到可上传的文件。",
-      "msfile.bucket.upload.folderReadFailed": "无法读取拖入的文件夹，请重试。",
-      "msfile.bucket.upload.fileName": "文件名",
-      "msfile.bucket.upload.failed": "上传失败，请重试。",
-      "msfile.bucket.upload.cancelled": "上传已取消；未完成的块不会进入列表。",
-      "msfile.bucket.upload.cancelledPartial": "上传已取消；已存入 {{done}} 个文件，未完成的不进入列表。",
       "msfile.bucket.list.loading": "正在读取本浏览器内的种子…",
       "msfile.bucket.list.retry": "重试",
       "msfile.bucket.list.empty": "还没有已存储的种子",
-      "msfile.bucket.list.emptyHint": "将文件或文件夹拖到上方上传；上传完成后会按 MasterSeed 制作种子文件并写入文件块。",
+      "msfile.bucket.list.emptyHint": "将文件放入上方授权目录，扫描后会自动加入系统仓；也可点击目录的「刷新」立即扫描。",
       "msfile.bucket.list.loadMore": "加载更多",
       "msfile.bucket.stored.title": "已存储内容",
       "msfile.bucket.stored.loadedCount": "已加载 {{count}} 个文件",
@@ -1421,7 +1380,6 @@ const resources: I18nPluginResources = {
       "msfile.bucket.preview.htmlTitle": "HTML 安全静态预览",
       "msfile.bucket.preview.pdfTitle": "PDF 预览",
       "msfile.bucket.preview.close": "关闭预览",
-      "msfile.bucket.notice.uploadDone": "上传完成，种子与文件块已写入本浏览器存储。",
       "msfile.bucket.notice.downloadTooLarge": "文件超过 256 MiB，当前浏览器不会读取。",
       "msfile.bucket.notice.previewTooLarge": "超过 32 MiB 的文件不会自动预览，请下载后查看。",
       "msfile.bucket.notice.previewUnsupported": "该文件类型不会自动预览，请下载后使用。",
@@ -1435,7 +1393,7 @@ const resources: I18nPluginResources = {
       "msfile.bucket.notice.seedMissing": "种子文件已丢失，无法读取内容。",
       "msfile.bucket.error.invalidHash": "Seed Hash 必须是 64 位小写十六进制字符。",
       "msfile.bucket.error.invalidSource": "该文件无法读取或超过浏览器可处理的大小。",
-      "msfile.bucket.error.sourceChanged": "读取过程中源文件发生变化，上传已中止。",
+      "msfile.bucket.error.sourceChanged": "读取过程中源文件发生变化，操作已中止。",
       "msfile.bucket.error.missingSeed": "种子文件不存在。",
       "msfile.bucket.error.missingMeta": "元数据缺失，无法还原文件名、类型和大小。",
       "msfile.bucket.error.missingBlock": "文件块缺失，内容不完整。",
@@ -1490,8 +1448,74 @@ const msfilePluginDefinition = {
     })();
     // 卷提交与桶扫描共用同一变更处理：通知协调器（卖方索引）+ 同步采集。
     // 独立售价按 Seed 独立存在，变为不可用只退出可售集合、不清价（#11）。
+    // 页面文件列表订阅同一通知链（桶扫描可用性翻转经 onAvailabilityChange 汇入此处），
+    // 后台扫描完成后按当前筛选重查，无须等桶列表轮询或用户重新进入页面。
+    // 跨窗口：扫描在各窗口经同一跨页面排他锁串行完成，先行窗口提交后，后到窗口扫描只复用已登记
+    // 文件、不再产生通知，故本窗口变更须广播同钱包世代的其他窗口。接收方只分发给页面订阅者
+    // 重查列表，不重复通知协调器、采集上报或卖方索引，也不重新触发磁盘扫描；频道名与消息均
+    // 按 walletGeneration 隔离，世代切换时关闭旧频道并重建。
+    type VolumeChange = import("@keymaster/contracts").MsFileVolumeChange;
+    const volumeChangeListeners = new Set<(change: VolumeChange) => void>();
+    const subscribeVolumeChanges = (listener: (change: VolumeChange) => void): (() => void) => {
+      volumeChangeListeners.add(listener);
+      return () => { volumeChangeListeners.delete(listener); };
+    };
+    const dispatchVolumeChange = (change: VolumeChange): void => {
+      for (const listener of [...volumeChangeListeners]) {
+        try { listener(change); } catch (cause) { console.error("MSFile volume change listener failed", cause); }
+      }
+    };
+    const validSeedHashes = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === "string" && /^[0-9a-f]{64}$/u.test(item))
+        : [];
+    let volumeChannel: BroadcastChannel | undefined;
+    let volumeChannelGeneration: string | undefined;
+    const closeVolumeChannel = (): void => {
+      volumeChannel?.close();
+      volumeChannel = undefined;
+      volumeChannelGeneration = undefined;
+    };
+    const syncVolumeChannel = (generation: string | undefined): void => {
+      if (generation === volumeChannelGeneration) return;
+      closeVolumeChannel();
+      if (!generation || typeof BroadcastChannel !== "function") return;
+      const channel = new BroadcastChannel(`keymaster.msfile.volume.${generation}`);
+      channel.onmessage = (event) => {
+        const data = event.data as { type?: unknown; walletGeneration?: unknown; addedSeedHashes?: unknown; updatedSeedHashes?: unknown; unreferencedSeedHashes?: unknown } | undefined;
+        if (!data || data.type !== "msfile.volume.changed" || data.walletGeneration !== walletState.snapshot().walletGeneration) return;
+        const change: VolumeChange = {
+          addedSeedHashes: validSeedHashes(data.addedSeedHashes),
+          updatedSeedHashes: validSeedHashes(data.updatedSeedHashes),
+          unreferencedSeedHashes: validSeedHashes(data.unreferencedSeedHashes),
+        };
+        if (!change.addedSeedHashes.length && !change.updatedSeedHashes.length && !change.unreferencedSeedHashes.length) return;
+        dispatchVolumeChange(change);
+      };
+      volumeChannel = channel;
+      volumeChannelGeneration = generation;
+    };
+    syncVolumeChannel(walletState.snapshot().walletGeneration);
+    const unsubscribeVolumeChannelSync = walletState.subscribe((snapshot) => syncVolumeChannel(snapshot.walletGeneration));
+    const broadcastVolumeChange = (change: VolumeChange): void => {
+      syncVolumeChannel(walletState.snapshot().walletGeneration);
+      if (!volumeChannel || !volumeChannelGeneration) return;
+      try {
+        volumeChannel.postMessage({
+          type: "msfile.volume.changed",
+          walletGeneration: volumeChannelGeneration,
+          addedSeedHashes: [...change.addedSeedHashes],
+          updatedSeedHashes: [...change.updatedSeedHashes],
+          unreferencedSeedHashes: [...change.unreferencedSeedHashes],
+        });
+      } catch (cause) {
+        console.error("MSFile volume change broadcast failed", cause);
+      }
+    };
     let volumesRef: ReturnType<typeof createMsFileVolumes> | undefined;
-    const handleVolumeChange = async (change: import("@keymaster/contracts").MsFileVolumeChange): Promise<void> => {
+    const handleVolumeChange = async (change: VolumeChange): Promise<void> => {
+      dispatchVolumeChange(change);
+      broadcastVolumeChange(change);
       void notify(change);
       if (!volumesRef) throw new Error("MSFile volumes unavailable");
       await syncVolumeCollector(volumesRef.volume, change, async record => {
@@ -1545,7 +1569,7 @@ const msfilePluginDefinition = {
     const bucketService = createMsFileBucketService({
       volume: systemVolume,
       coordinator,
-      ownerPublicKeyHex: () => walletState.snapshot().activeKeyIdentity?.publicKeyHex,
+      subscribeVolumeChanges,
     });
     // 多桶（授权目录）服务：与卷句柄并存，轮询在窗口单元生命周期内运行。
     void bucketsPromise.then(buckets => buckets.startPolling(ctx.scope.signal))
@@ -1562,7 +1586,7 @@ const msfilePluginDefinition = {
     registerFileResources(ctx, service, resourcePorts);
 
     // business.registry 支持在 home 域尚未加载时追加入口；home 插件加载后
-    // 显示侧栏入口。种子获取是本浏览器文件页内的一个页签，不再单独成页；
+    // 显示侧栏入口。种子获取常显于本浏览器文件页上方，不再单独成页；
     // Seed URI 动作继续打开种子获取组件。
     const reader = ctx.capability(OWNED_RESOURCE_ACCESS_CAPABILITY).bind(ctx.consumer, ctx.scope);
     setupMsFileUriActions(ctx);
@@ -1618,6 +1642,9 @@ const msfilePluginDefinition = {
 
     return () => {
       disposeAllMsFileMediaSessions();
+      unsubscribeVolumeChannelSync();
+      closeVolumeChannel();
+      volumeChangeListeners.clear();
       // Registry 与 resource definition 由 host 按 ownership 统一回收。
       // teardown 只释放 setup 自己创建的运行时对象，避免 host 随后重复注销。
       service.dispose();
