@@ -6,6 +6,7 @@ import {
   createWorkerIdentityProjection,
   createWorkerActiveKeyCryptoFactory,
 } from "./coordinator.js";
+import { assertConnectEnvelope } from "./workerKeySession.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { wireSignatureDigest, type WireKind } from "bitfs-protocol";
 
@@ -82,7 +83,9 @@ export function createVaultWorkerKeys(ports: VaultWorkerKeyPorts) {
       assertActiveWalletIdentity(input.publicKeyHex);
       const envelope = new Uint8Array((input as { envelope: ArrayBuffer }).envelope);
       if (envelope.length === 0) throw new Error("Connect envelope is empty");
-      // Connect 既有语义：只签 SHA256(envelope)，envelope 内已含 content 承诺；不签 envelope||content。
+      const content = (input as { content?: ArrayBuffer }).content ? new Uint8Array((input as { content: ArrayBuffer }).content) : undefined;
+      assertConnectEnvelope(envelope, input.kind, input.publicKeyHex, content, (input as { appSessionId?: string }).appSessionId);
+      // 只签 SHA256(envelope)，envelope 内已含 content 承诺；不签 envelope||content。
       const signature = await vaultKeySession.signDigest(sha256(envelope), "compact", input.publicKeyHex);
       assertActiveWalletIdentity(input.publicKeyHex);
       return { publicKeyHex: input.publicKeyHex, format: "compact" as const, signature: signature.slice().buffer as ArrayBuffer };

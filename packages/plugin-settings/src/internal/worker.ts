@@ -35,6 +35,8 @@ export default function createSettingsWorkerPlugin(binding: () => WalletSettings
       subscribe: (keys, handler) => current().service.subscribe(keys, handler),
       subscribeMany: (keys, handler) => current().service.subscribeMany(keys, handler),
       resetAll: () => current().service.resetAll(),
+      acquireBudgetLease: () => current().service.acquireBudgetLease(),
+      releaseBudgetLease: leaseId => current().service.releaseBudgetLease(leaseId),
     };
     const buildSnapshot = (): SettingsWorkerSnapshot => current().snapshot();
 

@@ -577,8 +577,8 @@ export interface ConnectPaymentOutput {
 export interface PaymentPayParams {
   /** 稳定幂等身份，1–128 字符。 */
   clientRequestId: string;
-  /** 业务输出；非空，顺序即链上顺序。 */
-  outputs: ConnectPaymentOutput[];
+  /** 业务输出；单个 MAP 协议输出或非空脚本输出数组，顺序即链上顺序。 */
+  outputs: import("keymaster-connect/protocol").PaymentPayParams["outputs"];
   assetId?: P2pkhTransferAssetId;
   walletPublicKeyHex: string;
 }
@@ -625,15 +625,17 @@ export interface ProtocolConnectPaymentRecord {
   appPublicKeyHex: string;
   requestDigest: string;
   params: PaymentPayParams;
-  reservation?: {
-    dataSignature?: ConnectPublic.PaymentDataSignature;
-    inputs: ConnectPublic.ChainOutpoint[];
-    expiresAt: number;
-    paymentPreview: import("./p2pkhConnectPayment.js").P2pkhConnectPaymentPreview;
-  };
   status: ConnectPaymentStatus;
   reason?: string;
   txid?: string;
+  /** 已在串行提交位置计入 App 累计额度；仅用于去重，不代表已签名或已广播。 */
+  budgetCounted?: boolean;
+  /** 计入时的实际支出（含费），十进制字符串 sat。 */
+  budgetActualSpendSats?: string;
+  /** 原始付款的永久活动操作 ID（内部审计关联，不进入公开回执）。 */
+  activityOperationId?: string;
+  /** 冻结计划总金额（业务合计+矿工费，十进制字符串 sat），供活动统计在状态变化时同步。 */
+  activityTotalSats?: string;
   feeSatoshis?: number;
   changeSatoshis?: number;
   approval?: "automatic" | "manual" | "unknown";
@@ -1486,9 +1488,6 @@ export interface MethodParamsMap {
   "p2pkh.transfer": P2pkhTransferParams;
   "payment.pay": PaymentPayParams;
   "payment.status": PaymentStatusParams;
-  "payment.prepare": ConnectPublic.MethodParamsMap["payment.prepare"] & { walletPublicKeyHex: string };
-  "payment.commit": ConnectPublic.MethodParamsMap["payment.commit"] & { walletPublicKeyHex: string };
-  "payment.cancel": ConnectPublic.MethodParamsMap["payment.cancel"] & { walletPublicKeyHex: string };
   "chain.get_height": ConnectPublic.MethodParamsMap["chain.get_height"] & { walletPublicKeyHex: string };
   "chain.list_script_history": ConnectPublic.MethodParamsMap["chain.list_script_history"] & { walletPublicKeyHex: string };
   "chain.get_transaction": ConnectPublic.MethodParamsMap["chain.get_transaction"] & { walletPublicKeyHex: string };
@@ -1533,9 +1532,6 @@ export interface MethodResultMap {
   "p2pkh.transfer": P2pkhTransferResult;
   "payment.pay": PaymentPayResult;
   "payment.status": PaymentStatusResult;
-  "payment.prepare": ConnectPublic.MethodResultMap["payment.prepare"];
-  "payment.commit": ConnectPublic.MethodResultMap["payment.commit"];
-  "payment.cancel": ConnectPublic.MethodResultMap["payment.cancel"];
   "chain.get_height": ConnectPublic.MethodResultMap["chain.get_height"];
   "chain.list_script_history": ConnectPublic.MethodResultMap["chain.list_script_history"];
   "chain.get_transaction": ConnectPublic.MethodResultMap["chain.get_transaction"];
@@ -1731,10 +1727,123 @@ export interface ProtocolCommandRecord {
   applicationKey?: string;
   /** 人工批准时间，与业务执行成功/失败分开。 */
   manualApprovedAt?: number;
-  /** 外部付款审批的真实冻结预览。 */
+  /** 外部付款审批的真实冻结预览（仅活动卡片内存持有；终止落盘改用摘要）。 */
   paymentPreview?: import("./p2pkhConnectPayment.js").P2pkhConnectPaymentPreview;
+  /** 终止历史中的付款摘要：金额与脚本摘要，不含脚本正文。 */
+  paymentPreviewSummary?: import("./p2pkhConnectPayment.js").P2pkhConnectPaymentPreviewSummary;
   /** 付款执行结果与授权决定分开。 */
   paymentStatus?: ConnectPaymentStatus;
+  /** 进入 confirming 的轮次；每次重新确认递增，决定提交必须绑定。 */
+  approvalRevision?: number;
+  /** 本次操作的实际授权依据与策略事实（决策关联审计）。 */
+  authorization?: ConnectAuthorizationAudit;
+  /** 付款审批卡展示的冻结预算事实（服务计算，界面不得自行推导自动资格）。 */
+  paymentBudget?: ConnectPaymentBudgetFacts;
+}
+
+/** 审批决定绑定的展示版本：轮次、额度修订与冻结计划摘要必须与当前一致。 */
+export interface ConnectApprovalBinding {
+  approvalRevision?: number;
+  settingsRevision?: number;
+  globalRevision?: number;
+  planDigest?: string;
+}
+
+/** 一次人工审批决定；普通同意绝不能被解释为累计重置。 */
+export type ConnectApprovalDecision = "approve" | "approve-reset-cumulative";
+
+/** 实际授权依据；历史与待办使用同一份解释。 */
+export type ConnectAuthorizationBasis =
+  | "fixed-auto"
+  | "permanent-intent"
+  | "payment-budget"
+  | "manual"
+  | "manual-reset";
+
+export interface ConnectAuthorizationAudit {
+  basis: ConnectAuthorizationBasis;
+  settingsRevision?: number;
+  globalRevision?: number;
+  singleLimitSource?: "override" | "global";
+  cumulativeLimitSource?: "override" | "global";
+  actualSpendSats?: string;
+  cumulativeBeforeSats?: string;
+  cumulativeAfterSats?: string;
+  singleLimitSats?: string;
+  cumulativeLimitSats?: string;
+  /** 签名信封或付款计划摘要（十六进制）。 */
+  envelopeDigest?: string;
+  planDigest?: string;
+  /** 交易/意图是否完整可识别。 */
+  known?: boolean;
+}
+
+export interface ConnectPaymentBudgetFacts {
+  actualSpendSats: string;
+  businessTotalSats: string;
+  feeSats: string;
+  changeSats: string;
+  singleLimitSats: string;
+  cumulativeLimitSats: string;
+  cumulativeBeforeSats: string;
+  /** 同意时（含重置并同意选项选中时）的预计累计后值。 */
+  cumulativeAfterApproveSats: string;
+  cumulativeAfterResetSats: string;
+  overSingle: boolean;
+  overCumulative: boolean;
+  allowReset: boolean;
+  known: boolean;
+  unknownReasons: string[];
+  summaryKind?: string;
+  /** 整笔业务组合类型（第二层匹配结果）。 */
+  businessType?: string;
+  /** MAP v1 业务字段（仅 map-publication 时存在），供审批卡生成业务说明。 */
+  mapPublication?: { type: string; format: string; content: string; father?: string };
+  settingsRevision: number;
+  /** 决策时依赖的全局设置修订与两项生效来源。 */
+  globalRevision?: number;
+  singleLimitSource?: "override" | "global";
+  cumulativeLimitSource?: "override" | "global";
+}
+
+/**
+ * 按网络、钱包公钥、已验证 App 公钥归属的外部应用授权设置。
+ * 金额为非负整数 sat 的十进制字符串；任一上限为 "0" 表示自动支付关闭。
+ */
+/**
+ * App 授权持久记录：额度字段只存显式覆盖（null = 跟随全局），
+ * 绝不把继承值固化为覆盖。累计金额与永久签名开关仍按 App 独立持久化。
+ */
+export interface ApplicationAuthorizationSettings {
+  key: string;
+  network: "main" | "test";
+  walletPublicKeyHex: string;
+  appPublicKeyHex: string;
+  singleLimitOverrideSats: string | null;
+  cumulativeLimitOverrideSats: string | null;
+  cumulativeUsedSats: string;
+  permanentIntentSignEnabled: boolean;
+  revision: number;
+  updatedAt: number;
+}
+
+/** 生效视图：原始记录 + 按字段解析的全局值/来源/全局修订（不持久化）。 */
+export interface EffectiveApplicationAuthorizationSettings {
+  settings: ApplicationAuthorizationSettings;
+  singleLimitSats: string;
+  cumulativeLimitSats: string;
+  singleLimitSource: "override" | "global";
+  cumulativeLimitSource: "override" | "global";
+  globalRevision: number;
+}
+
+/** 钱包全局自动支付额度生效视图（含覆盖存在性）。 */
+export interface GlobalPaymentBudgetSettings {
+  singleLimitSats: string;
+  cumulativeLimitSats: string;
+  singleHasOverride: boolean;
+  cumulativeHasOverride: boolean;
+  revision: number;
 }
 
 /**
@@ -1876,8 +1985,17 @@ export interface ConnectStorageRepository {
   listApplications?(): Promise<import("./applicationConnections.js").ConnectedApplication[]>;
   putApplication?(application: import("./applicationConnections.js").ConnectedApplication): Promise<void>;
   /** Connect 外部应用许可；独立于钱包内部审批和会话。 */
-  getApplicationPermissions?(key: string): Promise<{ key: string; methods: ProtocolMethod[]; updatedAt: number } | null>;
-  setApplicationPermission?(key: string, method: ProtocolMethod, enabled: boolean): Promise<void>;
+  /** 版本化授权设置（双额度、累计、永久签名开关）；缺失此能力时付款与永久签名必须 fail-closed。 */
+  getApplicationAuthorizationSettings?(key: string): Promise<ApplicationAuthorizationSettings | null>;
+  /** CAS 写入：expectedRevision 为读到的修订号（0 表示此前不存在）。冲突抛 storage_conflict。 */
+  putApplicationAuthorizationSettings?(settings: ApplicationAuthorizationSettings, expectedRevision: number): Promise<void>;
+  /** 在一个本地事务内同时写入累计变更与付款已计入标记；任一冲突则整笔不生效。 */
+  recordApplicationPaymentBudgetSpend?(input: {
+    settings: ApplicationAuthorizationSettings;
+    expectedSettingsRevision: number;
+    paymentRecord: ProtocolConnectPaymentRecord;
+    expectedPaymentRevision: number;
+  }): Promise<void>;
   /** 全量脱敏历史，用于应用中心跨重启索引。 */
   listCommands?(): Promise<ProtocolCommandRecord[]>;
   /* ----- commands ----- */
@@ -1885,6 +2003,22 @@ export interface ConnectStorageRepository {
   getCommand(id: string): Promise<ProtocolCommandRecord | null>;
   /** 按 exact origin 拉历史；按 `updatedAt desc` 排序。 */
   listCommandsByOrigin(origin: string): Promise<ProtocolCommandRecord[]>;
+  /* ----- application activity（永久活动记录；可选能力，缺失时 Connect 停用记录） ----- */
+  /** 会话主表写入/回填（同 ID 覆盖）。 */
+  putActivitySession?(record: import("./applicationActivity.js").ApplicationActivitySessionRecord): Promise<void>;
+  getActivitySession?(id: string): Promise<import("./applicationActivity.js").ApplicationActivitySessionRecord | null>;
+  getActivitySessionByBinding?(bindingId: string): Promise<import("./applicationActivity.js").ApplicationActivitySessionRecord | null>;
+  /** 钱包异常退出恢复：未结束会话标记中断，返回标记数量。 */
+  interruptOpenActivitySessions?(at: number): Promise<number>;
+  /** 操作子表写入/回填（同 ID 覆盖）。 */
+  putActivityOperation?(record: import("./applicationActivity.js").ApplicationActivityOperationRecord): Promise<void>;
+  getActivityOperation?(id: string): Promise<import("./applicationActivity.js").ApplicationActivityOperationRecord | null>;
+  /** 第一层：按已验证 App 分页查询会话摘要（开始时间倒序）。 */
+  listActivitySessions?(appPublicKeyHex: string, cursor: string | undefined, limit: number): Promise<import("./applicationActivity.js").ActivityPage<import("./applicationActivity.js").ApplicationActivitySessionSummary>>;
+  /** 第二层：按会话分页查询操作（接收时间正序）。 */
+  listActivityOperations?(sessionId: string, cursor: string | undefined, limit: number): Promise<import("./applicationActivity.js").ActivityPage<import("./applicationActivity.js").ApplicationActivityOperationRecord>>;
+  /** 启动校正：列出带有永久活动关联的付款记录。 */
+  listActivityLinkedPayments?(): Promise<ProtocolConnectPaymentRecord[]>;
 
   /* ----- origins ----- */
   getOrigin(origin: string): Promise<ProtocolOriginSettingsRecord | null>;
@@ -2074,7 +2208,6 @@ export interface P2pkhProtocolAdapter {
   /** 完整前序证据的链上读接口；缺失时费用池不能退回盲签摘要。 */
   getRawTransaction?(txid: string): Promise<string>;
   cancelTransfer?(previewId: string): Promise<boolean>;
-  commitPayment?(previewId: string, completion: import("./p2pkhConnectPayment.js").P2pkhConnectCompletion): ReturnType<P2pkhProtocolAdapter["submitTransfer"]>;
   retryPayment?(paymentId: string): Promise<Awaited<ReturnType<P2pkhProtocolAdapter["submitTransfer"]>> | undefined>;
   /** Local transaction outcome lookup only; never starts signing/broadcast/chain polling. */
   getPaymentStatus?(input: Pick<import("./p2pkhPaymentLookup.js").P2pkhPaymentLookupInput, "paymentId">): Promise<import("./p2pkhPaymentLookup.js").P2pkhPaymentLookupResult>;
@@ -2119,7 +2252,7 @@ export interface P2pkhProtocolAdapter {
     txid: string;
     rawTxHex: string;
     payment?: import("./p2pkhConnectPayment.js").P2pkhConnectPaymentPreview;
-  }): Promise<{
+  }, options?: { completion?: import("./p2pkhConnectPayment.js").P2pkhConnectCompletion }): Promise<{
     status: string;
     delivery?: "accepted" | "already-known";
     reason?: string;
@@ -2168,14 +2301,14 @@ export interface ConnectService {
    * 兼容旧 UI：未传 recordId 时取"当前最新一张 confirming 卡片"。新 UI
    * 应**始终**传 recordId。
    */
-  confirmByUser(recordId?: string, rememberApplicationPermission?: boolean): Promise<void>;
+  confirmByUser(recordId?: string, decision?: ConnectApprovalDecision, binding?: ConnectApprovalBinding): Promise<void>;
   /**
    * 用户在确认页或解锁页点击"取消"。service 立即向 opener 回
    * `user_rejected`；request 进入 `rejected` 终态。
    *
    * 兼容旧 UI：未传 recordId 时取"当前最新一张可取消的卡片"。
    */
-  rejectByUser(recordId?: string, expectedPhase?: ProtocolCommandPhase): Promise<void>;
+  rejectByUser(recordId?: string, expectedPhase?: ProtocolCommandPhase, approvalRevision?: number): Promise<void>;
   /**
    * 通知 service 钱包已解锁，service 把所有 `waiting_unlock_*` request
    * 批量推进到 `confirming` 或 `queued`，并尝试启动全局串行执行。

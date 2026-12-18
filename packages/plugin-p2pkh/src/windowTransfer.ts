@@ -34,7 +34,8 @@ export function createWindowTransferBinding(input: {
       if (result.status !== "ok") throw new Error(`P2PKH transfer prepare failed: ${result.status}`);
       return result.value;
     },
-    async submitTransfer(preview: unknown) {
+    async submitTransfer(preview: unknown, options?: { completion?: { signMapPublication?: unknown } }) {
+      if (options?.completion?.signMapPublication) throw new Error("MAP publication signing is unavailable in the window transfer path");
       wallet.assertActive();
       const record = preview as { previewId: string };
       const result = await coordinator.p2pkhTransferSubmit({ previewId: record.previewId, ownerPublicKeyHex: wallet.identity.publicKeyHex });

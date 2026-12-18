@@ -36,6 +36,8 @@ export type SettingsValueMap = GroupKeys<"msfile.readConcurrency"> &
   "chainFee.test": ChainFeePolicy;
   "woc.requestsPerSecond": number;
   "connect.applicationOpenMode": ApplicationOpenMode;
+  "connect.singleLimitSats": string;
+  "connect.cumulativeLimitSats": string;
   "display.appearance.mode": string;
   "display.appearance.accent": string;
   "display.advanced.visible": boolean;
@@ -60,6 +62,8 @@ function catalog(network: BsvNetwork): SettingsValueMap {
     "chainFee.test": { mode: getSettingsDefaults("test").chainFee.defaultPolicy },
     "woc.requestsPerSecond": d.woc.requestsPerSecond,
     "connect.applicationOpenMode": d.connect.applicationOpenMode,
+    "connect.singleLimitSats": d.connect.singleLimitSats,
+    "connect.cumulativeLimitSats": d.connect.cumulativeLimitSats,
     "display.appearance.mode": appearance.mode, "display.appearance.accent": appearance.accent,
     "display.advanced.visible": getDisplayDefaults().advanced.visible,
   } as SettingsValueMap;
@@ -76,7 +80,9 @@ export function validateSettingsValue<K extends SettingsKey>(key: K, value: unkn
   const sample = getSettingsDefault(key, "main");
   if (value == null || typeof value !== typeof sample || Array.isArray(value) !== Array.isArray(sample)
     || (typeof sample === "number" && !Number.isSafeInteger(value))
-    || (key.endsWith("Satoshis") && normalizeMsFileSatoshiAmount(value) === undefined)) {
+    || ((key === "connect.singleLimitSats" || key === "connect.cumulativeLimitSats")
+      ? typeof value !== "string" || !/^(0|[1-9][0-9]*)$/u.test(value)
+      : key.endsWith("Satoshis") && normalizeMsFileSatoshiAmount(value) === undefined)) {
     throw new Error("非法设置值：" + key);
   }
   return structuredClone(value) as SettingsValueMap[K];
@@ -229,6 +235,13 @@ export interface SettingsService {
   ): () => void;
   /** 仅钱包管理入口可用：清除普通覆盖，下次读取使用当时缺省。 */
   resetAll(): Promise<number>;
+  /**
+   * 预算租约：获取后，共享写入队列中的后续全局额度写入（patch/clear/总恢复）
+   * 等待释放；持有者在此期间复核全局额度并在调用方存储完成记账。
+   * 等待人工、签名、广播不得持有租约。
+   */
+  acquireBudgetLease(): Promise<string>;
+  releaseBudgetLease(leaseId: string): Promise<void>;
 }
 
 export const SETTINGS_SERVICE_CAPABILITY = defineCapability<SettingsService>({

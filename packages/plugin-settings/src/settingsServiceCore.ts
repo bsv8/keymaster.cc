@@ -59,6 +59,8 @@ export function createSettingsServiceCore(deps: SettingsServiceCoreDeps) {
   const subscribers = new Map<string, Subscriber<SettingsKey>>();
 
   let tail: Promise<void> = Promise.resolve();
+  const budgetLeases = new Map<string, () => void>();
+  let budgetLeaseSeq = 0;
   function enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const op = tail.then(fn);
     tail = op.then(() => undefined, () => undefined);
@@ -213,6 +215,22 @@ export function createSettingsServiceCore(deps: SettingsServiceCoreDeps) {
     async resetAll() {
       return clearOverrides();
     },
+    async acquireBudgetLease() {
+      await ensureLoaded();
+      const id = `budget-${++budgetLeaseSeq}-${Date.now().toString(36)}`;
+      let releaseGate!: () => void;
+      const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+      budgetLeases.set(id, releaseGate);
+      const acquired = tail.then(() => id);
+      tail = tail.then(() => gate);
+      return acquired;
+    },
+    async releaseBudgetLease(leaseId: string) {
+      const release = budgetLeases.get(leaseId);
+      if (!release) return;
+      budgetLeases.delete(leaseId);
+      release();
+    },
     clear: clearOverrides,
   };
 
@@ -236,6 +254,8 @@ export function createSettingsServiceCore(deps: SettingsServiceCoreDeps) {
       await ensureLoaded();
     },
     revoke() {
+      for (const release of budgetLeases.values()) release();
+      budgetLeases.clear();
       subscribers.clear();
       loading = undefined;
     },

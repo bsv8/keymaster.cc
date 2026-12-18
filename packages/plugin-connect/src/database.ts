@@ -13,10 +13,9 @@ export const PROTOCOL_DIRECTORY_META_KEY = "current";
 
 export const protocolSqliteDomain: SqliteDomainDefinition = {
   pluginId: "protocol",
-  version: 1,
+  version: 5,
   tables: [
     "protocol_applications",
-    "protocol_permission_methods",
     "protocol_events",
     "protocol_origins",
     "protocol_fee_pools",
@@ -32,15 +31,16 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
     "protocol_directory_deleted",
     "protocol_directory_favorites",
     "protocol_sessions",
+    "protocol_application_settings",
     "protocol_commands",
     "protocol_msfile_reads",
     "protocol_domain_services",
+    "protocol_activity_sessions",
+    "protocol_activity_operations",
   ],
   migrations: {
     1: [
       "CREATE TABLE IF NOT EXISTS protocol_applications(app_public_key_hex TEXT PRIMARY KEY, record_json TEXT NOT NULL)",
-      "CREATE TABLE IF NOT EXISTS protocol_permission_methods(app_public_key_hex TEXT NOT NULL, method TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(app_public_key_hex, method))",
-      "CREATE INDEX IF NOT EXISTS idx_protocol_permission_method ON protocol_permission_methods(method, app_public_key_hex)",
       "CREATE TABLE IF NOT EXISTS protocol_events(id TEXT PRIMARY KEY, application_key TEXT NOT NULL, at_ms INTEGER NOT NULL, kind TEXT, method TEXT, record_json TEXT NOT NULL)",
       "CREATE INDEX IF NOT EXISTS idx_protocol_events_application ON protocol_events(application_key, at_ms, id)",
       "CREATE TABLE IF NOT EXISTS protocol_origins(origin TEXT PRIMARY KEY, record_json TEXT NOT NULL)",
@@ -70,6 +70,35 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
       "CREATE TABLE IF NOT EXISTS protocol_publication_urls(app_public_key_hex TEXT NOT NULL, source_id TEXT NOT NULL, ord INTEGER NOT NULL, url TEXT NOT NULL, origin TEXT NOT NULL, display_name TEXT NOT NULL, display_description TEXT NOT NULL, display_icon TEXT NOT NULL, verified_at INTEGER, PRIMARY KEY(app_public_key_hex, source_id, ord), UNIQUE(app_public_key_hex, source_id, url), FOREIGN KEY(app_public_key_hex, source_id) REFERENCES protocol_publications(app_public_key_hex, source_id) ON DELETE CASCADE)",
       "CREATE TABLE IF NOT EXISTS protocol_publication_files(app_public_key_hex TEXT NOT NULL, source_id TEXT NOT NULL, ord INTEGER NOT NULL, indexseedhashhex TEXT NOT NULL, display_name TEXT NOT NULL, display_description TEXT NOT NULL, display_icon TEXT NOT NULL, verified_at INTEGER, PRIMARY KEY(app_public_key_hex, source_id, ord), UNIQUE(app_public_key_hex, source_id, indexseedhashhex), FOREIGN KEY(app_public_key_hex, source_id) REFERENCES protocol_publications(app_public_key_hex, source_id) ON DELETE CASCADE)",
     ],
+    3: [
+      // 应用活动永久记录：行存完整记录 JSON；恢复/查询按 App 与会话分页，不全量加载。
+      "CREATE TABLE IF NOT EXISTS protocol_activity(id TEXT PRIMARY KEY, app_key TEXT NOT NULL, origin TEXT NOT NULL, session_key TEXT NOT NULL, request_id TEXT NOT NULL, method TEXT NOT NULL, kind TEXT NOT NULL, at_ms INTEGER NOT NULL, record_json TEXT NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_activity_app ON protocol_activity(app_key, at_ms, id)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_activity_session ON protocol_activity(session_key, at_ms, id)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_activity_origin ON protocol_activity(origin, at_ms, id)",
+    ],
+    2: [
+      // 版本化授权设置按网络+钱包+App 公钥归属；旧开关表保留，不再参与决策。
+      "CREATE TABLE IF NOT EXISTS protocol_application_settings(settings_key TEXT PRIMARY KEY, app_public_key_hex TEXT NOT NULL, revision INTEGER NOT NULL, record_json TEXT NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_application_settings_app ON protocol_application_settings(app_public_key_hex, settings_key)",
+    ],
+    4: [
+      // 永久活动记录硬切换：会话主表 → 操作子表。旧 protocol_activity 扁平表
+      // 不迁移、不导入，本版本起不再读写；新表从零记录（见迁移说明）。
+      "CREATE TABLE IF NOT EXISTS protocol_activity_sessions(id TEXT PRIMARY KEY, app_key TEXT, origin TEXT NOT NULL, binding_id TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, status TEXT NOT NULL, record_json TEXT NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_activity_sessions_app ON protocol_activity_sessions(app_key, started_at, id)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_activity_sessions_binding ON protocol_activity_sessions(binding_id, started_at, id)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_activity_sessions_status ON protocol_activity_sessions(status, started_at, id)",
+      "CREATE TABLE IF NOT EXISTS protocol_activity_operations(id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES protocol_activity_sessions(id), request_id TEXT, method TEXT, kind TEXT NOT NULL, received_at INTEGER NOT NULL, finished_at INTEGER, spend_sats INTEGER NOT NULL DEFAULT 0, record_json TEXT NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_activity_operations_session ON protocol_activity_operations(session_id, received_at, id)",
+    ],
+    5: [
+      // 操作子表拆分列硬切换：摘要列（summary_json）与报文列分开，
+      // 第二层列表只读摘要，第三层详情才读报文。旧行不迁移。
+      "DROP TABLE IF EXISTS protocol_activity_operations",
+      "CREATE TABLE IF NOT EXISTS protocol_activity_operations(id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES protocol_activity_sessions(id), request_id TEXT, method TEXT, kind TEXT NOT NULL, received_at INTEGER NOT NULL, finished_at INTEGER, spend_sats INTEGER NOT NULL DEFAULT 0, pending_sats INTEGER NOT NULL DEFAULT 0, signature_count INTEGER NOT NULL DEFAULT 0, summary_json TEXT NOT NULL, request_message TEXT, result_message TEXT, event_message TEXT)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_activity_operations_session ON protocol_activity_operations(session_id, received_at, id)",
+    ],
   },
   statements: {
     // applications / origins
@@ -81,10 +110,12 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
     "protocol.listOrigins": { kind: "read", sql: "SELECT record_json FROM protocol_origins ORDER BY origin" },
 
     // permissions
-    "protocol.listPermissionsByApp": { kind: "read", sql: "SELECT method, updated_at FROM protocol_permission_methods WHERE app_public_key_hex = ? ORDER BY method" },
-    "protocol.upsertPermission": { kind: "write", sql: "INSERT INTO protocol_permission_methods(app_public_key_hex, method, updated_at) VALUES(?, ?, ?) ON CONFLICT(app_public_key_hex, method) DO UPDATE SET updated_at = excluded.updated_at" },
-    "protocol.deletePermission": { kind: "write", sql: "DELETE FROM protocol_permission_methods WHERE app_public_key_hex = ? AND method = ?" },
-    "protocol.deletePermissionsByApp": { kind: "write", sql: "DELETE FROM protocol_permission_methods WHERE app_public_key_hex = ?" },
+
+    // application authorization settings（双额度/累计/永久签名，CAS 修订）
+    "protocol.getApplicationSettings": { kind: "read", sql: "SELECT record_json, revision FROM protocol_application_settings WHERE settings_key = ?" },
+    "protocol.insertApplicationSettings": { kind: "write", sql: "INSERT INTO protocol_application_settings(settings_key, app_public_key_hex, revision, record_json) SELECT ?, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM protocol_application_settings WHERE settings_key = ?)" },
+    "protocol.updateApplicationSettingsIfRevision": { kind: "write", sql: "UPDATE protocol_application_settings SET revision = revision + 1, record_json = ? WHERE settings_key = ? AND revision = ?" },
+    "protocol.deleteApplicationSettingsByApp": { kind: "write", sql: "DELETE FROM protocol_application_settings WHERE app_public_key_hex = ?" },
 
     // events
     "protocol.listEvents": { kind: "read", sql: "SELECT record_json FROM protocol_events ORDER BY at_ms, id" },
@@ -126,6 +157,18 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
     "protocol.upsertCommand": { kind: "write", sql: "INSERT INTO protocol_commands(id, origin, created_at, updated_at, record_json) VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET origin = excluded.origin, created_at = excluded.created_at, updated_at = excluded.updated_at, record_json = excluded.record_json" },
     "protocol.getCommand": { kind: "read", sql: "SELECT record_json FROM protocol_commands WHERE id = ?" },
     "protocol.listCommandsByOrigin": { kind: "read", sql: "SELECT record_json FROM protocol_commands WHERE origin = ? ORDER BY updated_at DESC, id DESC" },
+
+    // application activity（永久记录；payload 正文不入库；会话主表 → 操作子表）
+    "protocol.upsertActivitySession": { kind: "write", sql: "INSERT INTO protocol_activity_sessions(id, app_key, origin, binding_id, started_at, ended_at, status, record_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET app_key = excluded.app_key, origin = excluded.origin, binding_id = excluded.binding_id, started_at = excluded.started_at, ended_at = excluded.ended_at, status = excluded.status, record_json = excluded.record_json" },
+    "protocol.getActivitySession": { kind: "read", sql: "SELECT record_json FROM protocol_activity_sessions WHERE id = ?" },
+    "protocol.getActivitySessionByBinding": { kind: "read", sql: "SELECT record_json FROM protocol_activity_sessions WHERE binding_id = ? ORDER BY CASE WHEN status IN ('establishing', 'connected') THEN 0 ELSE 1 END, started_at DESC, id DESC LIMIT 1" },
+    "protocol.listOpenActivitySessions": { kind: "read", sql: "SELECT record_json FROM protocol_activity_sessions WHERE status IN ('establishing', 'connected') ORDER BY started_at, id" },
+    "protocol.listActivitySessionsByApp": { kind: "read", sql: "SELECT record_json FROM protocol_activity_sessions WHERE app_key = ? AND (? IS NULL OR started_at < ? OR (started_at = ? AND id < ?)) ORDER BY started_at DESC, id DESC LIMIT ?" },
+    "protocol.upsertActivityOperation": { kind: "write", sql: "INSERT INTO protocol_activity_operations(id, session_id, request_id, method, kind, received_at, finished_at, spend_sats, pending_sats, signature_count, summary_json, request_message, result_message, event_message) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id, request_id = excluded.request_id, method = excluded.method, kind = excluded.kind, received_at = excluded.received_at, finished_at = excluded.finished_at, spend_sats = excluded.spend_sats, pending_sats = excluded.pending_sats, signature_count = excluded.signature_count, summary_json = excluded.summary_json, request_message = excluded.request_message, result_message = excluded.result_message, event_message = excluded.event_message" },
+    "protocol.getActivityOperation": { kind: "read", sql: "SELECT session_id, request_id, method, kind, received_at, finished_at, summary_json, request_message, result_message, event_message FROM protocol_activity_operations WHERE id = ?" },
+    "protocol.listActivityOperationsBySession": { kind: "read", sql: "SELECT session_id, request_id, method, kind, received_at, finished_at, summary_json FROM protocol_activity_operations WHERE session_id = ? AND (? IS NULL OR received_at > ? OR (received_at = ? AND id > ?)) ORDER BY received_at ASC, id ASC LIMIT ?" },
+    "protocol.activityOperationStats": { kind: "read", sql: "SELECT COUNT(*) AS n, COALESCE(SUM(signature_count), 0) AS signs, COALESCE(SUM(spend_sats), 0) AS spend, COALESCE(SUM(pending_sats), 0) AS pending FROM protocol_activity_operations WHERE session_id = ?" },
+    "protocol.listActivityLinkedPayments": { kind: "read", sql: "SELECT record_json FROM protocol_payments WHERE record_json LIKE '%\"activityOperationId\"%' ORDER BY payment_key" },
 
     // msfile reads
     "protocol.getConnectRead": { kind: "read", sql: "SELECT client_request_id, seed_hash_hex, record_json FROM protocol_msfile_reads WHERE key = ?" },

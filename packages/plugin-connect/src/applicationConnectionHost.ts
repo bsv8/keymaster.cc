@@ -1,4 +1,5 @@
 import type {
+  ApplicationAuthorizationSettings, EffectiveApplicationAuthorizationSettings, GlobalPaymentBudgetSettings, SettingsService,
   LaunchAppViewInput, ApplicationOpenMode, ApplicationView, AppBootstrapPayload, ApplicationConnection, ApplicationConnections, ApplicationConnectionsSnapshot,
   ApplicationConnectionEvent, ConnectedApplication, ProtocolCommandRecord, ProtocolMethod, ConnectStorageRepository, ApplicationAiTools, ConnectedAiTool, BsvNetwork,
 } from "@keymaster/contracts";
@@ -6,8 +7,8 @@ import { getConnectDefaults, traceDev } from "@keymaster/contracts";
 import { KeymasterAiToolReceiver } from "keymaster-connect/server";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { createConnectService, type ConnectServiceDeps, type ConnectServiceImpl } from "./connectService.js";
-import { applicationKey, permissionKeyFor, readApplicationPermissions, setApplicationPermission } from "./applicationPermissions.js";
+import { createConnectService, paymentPreviewHistorySummary, reconcileLinkedPaymentActivity, type ConnectServiceDeps, type ConnectServiceImpl } from "./connectService.js";
+import { applicationKey, authorizationSettingsKey, defaultAuthorizationSettings, parseAuthorizationSats, permissionKeyFor, resolveEffectiveLimits } from "./applicationPermissions.js";
 import { assertAppPublicKeyHex } from "@keymaster/contracts";
 
 type HostedConnection = ApplicationConnection & { launchUrl?: string; expectedAppPublicKeyHex?: string; origin?:string; source: Window; service: ConnectServiceImpl; tools: KeymasterAiToolReceiver; off: () => void; identifyingKey?: string };
@@ -32,7 +33,13 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   private generation: string;
   private loading?: { generation: string; promise: Promise<void> };
 
-  constructor(private deps: ConnectServiceDeps, private repo: ConnectStorageRepository) {
+  private activityRevisions = new Map<string, number>();
+  private lastActivityChange?: { applicationKey: string; sessionId: string; operationId?: string; revision: number };
+  private offSettings?: () => void;
+  constructor(private deps: ConnectServiceDeps, private repo: ConnectStorageRepository, private settings?: SettingsService) {
+    if (this.settings) {
+      this.offSettings = this.settings.subscribeMany(["connect.singleLimitSats", "connect.cumulativeLimitSats"], () => this.emit());
+    }
     this.generation = this.walletGeneration();
     this.offWallet = deps.walletState.subscribe(() => {
       const generation = this.walletGeneration();
@@ -82,6 +89,20 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         for (const command of commands) if (!this.history.has(command.id)) this.history.set(command.id, command);
         this.available = true;
         this.error = undefined;
+        // 钱包异常退出恢复：上一运行期遗留的未结束活动会话标记中断（不删除记录）。
+        try {
+          const interrupted = await this.repo.interruptOpenActivitySessions?.(Date.now());
+          if (interrupted) traceDev("connect.activity", "sessions.interrupted", () => ({ interrupted }));
+        } catch (error) {
+          traceDev("connect.activity", "sessions.interrupt.failed", () => ({ error }));
+        }
+        // 启动校正：付款记录已落盘而活动统计未更新（异常退出窗口）时按当前状态补齐。
+        try {
+          const synced = await reconcileLinkedPaymentActivity(this.repo);
+          if (synced) traceDev("connect.activity", "payment.stats.reconciled", () => ({ synced }));
+        } catch (error) {
+          traceDev("connect.activity", "payment.stats.reconcile.failed", () => ({ error }));
+        }
         traceDev("connect.applications", "storage.load.ready", () => ({ applications: apps.length, commands: commands.length, events: events.length }));
       } catch (error) {
         if (!current()) {
@@ -149,17 +170,23 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       this.emit();
     }
   }
+  publicationOrigins(key: string): readonly string[] | undefined {
+    const publication = this.applications.get(assertAppPublicKeyHex(key))?.publication;
+    if (!publication?.urls?.length) return undefined;
+    return publication.urls.map(entry => entry.origin);
+  }
   private createConnection(source: Window, bootMode: "connect" | "appView" = "connect"): HostedConnection {
     const id = crypto.randomUUID();
     const service = createConnectService({ ...this.deps, bootMode, hostedApplication: true, resolveOpener: () => source, storageRepository: this.repo,
+      onActivityChanged: (change) => { void this.noteActivityChanged(change); },
       applicationIdentified: (origin, key, url,display,publication) => this.verifyIncomingPublication(id, origin, key, publication),
+      getApplicationPublicationOrigins: async (key) => this.publicationOrigins(key),
       applicationSessionEstablished: (origin, key, url, display, publication) => {
         void this.registerIncomingSession(id, origin, key, url, display, publication).catch(error =>
           console.error("Connect application registration failed", error)
         );
       },
-      applicationLoggedOut: () => { const connection = this.connections.get(id); if (connection) { this.endConnection(connection); connection.closedAt = Date.now(); this.emit(); } },
-      applicationPermissionChanged: () => this.refreshEvents() });
+      applicationLoggedOut: () => { const connection = this.connections.get(id); if (connection) { this.endConnection(connection); connection.closedAt = Date.now(); this.emit(); } } });
     const tools = new KeymasterAiToolReceiver({
       isCurrent: bindingId => {
         const connection = this.connections.get(id);
@@ -295,7 +322,8 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       }
     }
 
-    if (message?.v === 1 && message.type === "request" && (message.method === "connect.login" || message.method === "connect.launch")
+    const packetHead = message?.message as { v?: unknown; type?: unknown; method?: unknown } | undefined;
+    if (packetHead?.v === 1 && packetHead.type === "request" && (packetHead.method === "connect.login" || packetHead.method === "connect.launch")
       && ![...this.connections.values()].some(connection => connection.source === sourceWindow && !connection.closedAt)) {
       this.createConnection(sourceWindow, view ? "appView" : "connect");
     }
@@ -347,17 +375,189 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       events: this.events,
       historyAvailable: this.available && [...this.connections.values()].every(c => c.service.feedSnapshot().historyAvailable),
       ...(this.error ? { error: this.error } : {}),
+      ...(this.activityRevisions.size ? { activityRevisions: Object.fromEntries(this.activityRevisions) } : {}),
+      ...(this.lastActivityChange ? { lastActivityChange: this.lastActivityChange } : {}),
     };
   }
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  /** 活动修订通知：仅递增每 App 修订号并记录最近变更标识（不含报文），详情页据此增量刷新。 */
+  private async noteActivityChanged(change: { applicationKey?: string; sessionId: string; operationId?: string }): Promise<void> {
+    if (this.disposed) return;
+    let appKey = change.applicationKey;
+    if (!appKey) {
+      try { appKey = (await this.repo.getActivitySession?.(change.sessionId))?.appPublicKeyHex; } catch { appKey = undefined; }
+    }
+    if (!appKey || this.disposed) return;
+    const revision = (this.activityRevisions.get(appKey) ?? 0) + 1;
+    this.activityRevisions.set(appKey, revision);
+    this.lastActivityChange = { applicationKey: appKey, sessionId: change.sessionId, operationId: change.operationId, revision };
+    this.emit();
+  }
   private emit(): void { if (!this.disposed) for (const listener of this.listeners) listener(); }
   /**
    * 许可主键解析：已验证发布身份的连接按 App 公钥归属；为兼容未验证传输，
    * 同时读取来源键与该来源各会话快照中的 App 公钥（过渡行为，见 permissionKeyFor）。
    * 展示取并集，撤销扇出到实际持有该方法的键，避免静默漏撤。
    */
-  async permissions(key: string): Promise<ProtocolMethod[]> {return readApplicationPermissions(this.repo,assertAppPublicKeyHex(key));}
-  async revokePermission(key: string, method: ProtocolMethod): Promise<void> {await setApplicationPermission(this.repo,assertAppPublicKeyHex(key),method,false);await this.refreshEvents();this.emit();}
+  private authorizationParts(key: string): { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string } {
+    if (this.disposed) throw new Error("Application host stopped");
+    const identity = this.deps.walletState.snapshot().activeKeyIdentity;
+    if (!identity) throw new Error("Application settings unavailable");
+    return { network: identity.bsvNetwork, walletPublicKeyHex: identity.publicKeyHex, appPublicKeyHex: assertAppPublicKeyHex(key) };
+  }
+  private async loadStoredAuthorization(key: string): Promise<ApplicationAuthorizationSettings> {
+    const parts = this.authorizationParts(key);
+    if (!this.repo.getApplicationAuthorizationSettings || !this.repo.putApplicationAuthorizationSettings) throw new Error("Application settings unavailable");
+    const settingsKey = authorizationSettingsKey(parts.network, parts.walletPublicKeyHex, parts.appPublicKeyHex);
+    const existing = await this.repo.getApplicationAuthorizationSettings(settingsKey);
+    if (existing) {
+      // 损坏值不得放行：覆盖与累计必须可解析（null 跟随除外）。
+      for (const value of [existing.singleLimitOverrideSats, existing.cumulativeLimitOverrideSats]) {
+        if (value !== null && value !== undefined && parseAuthorizationSats(value) === null) throw new Error("Application settings unavailable");
+      }
+      if (parseAuthorizationSats(existing.cumulativeUsedSats) === null) throw new Error("Application settings unavailable");
+      return {
+        ...existing,
+        singleLimitOverrideSats: existing.singleLimitOverrideSats ?? null,
+        cumulativeLimitOverrideSats: existing.cumulativeLimitOverrideSats ?? null,
+      };
+    }
+    const created = { ...defaultAuthorizationSettings(parts.network, parts.walletPublicKeyHex, parts.appPublicKeyHex), updatedAt: Date.now() };
+    try {
+      await this.repo.putApplicationAuthorizationSettings(created, 0);
+      return { ...created, revision: 1 };
+    } catch {
+      const raced = await this.repo.getApplicationAuthorizationSettings(settingsKey);
+      if (raced) return raced;
+      throw new Error("Application settings unavailable");
+    }
+  }
+  private async effectiveOf(stored: ApplicationAuthorizationSettings): Promise<EffectiveApplicationAuthorizationSettings> {
+    const global = await this.readGlobalBudget();
+    return resolveEffectiveLimits(stored, global, global.revision);
+  }
+  private async readGlobalBudget(): Promise<GlobalPaymentBudgetSettings> {
+    if (!this.settings) throw new Error("Application settings unavailable");
+    const [single, cumulative] = await Promise.all([
+      this.settings.inspect("connect.singleLimitSats"),
+      this.settings.inspect("connect.cumulativeLimitSats"),
+    ]);
+    return {
+      singleLimitSats: single.value,
+      cumulativeLimitSats: cumulative.value,
+      singleHasOverride: single.hasOverride,
+      cumulativeHasOverride: cumulative.hasOverride,
+      revision: single.revision,
+    };
+  }
+  async globalBudget(): Promise<GlobalPaymentBudgetSettings> {
+    if (this.disposed) throw new Error("Application host stopped");
+    return this.readGlobalBudget();
+  }
+  async updateGlobalBudget(patch: { singleLimitSats?: string; cumulativeLimitSats?: string }): Promise<GlobalPaymentBudgetSettings> {
+    if (this.disposed || !this.settings) throw new Error("Application settings unavailable");
+    const normalize = (value: string | undefined) => {
+      if (value === undefined) return undefined;
+      const parsed = parseAuthorizationSats(value);
+      if (parsed === null) throw new Error("Invalid amount");
+      return parsed.toString();
+    };
+    const changes: Record<string, string> = {};
+    const single = normalize(patch.singleLimitSats);
+    const cumulative = normalize(patch.cumulativeLimitSats);
+    if (single !== undefined) changes["connect.singleLimitSats"] = single;
+    if (cumulative !== undefined) changes["connect.cumulativeLimitSats"] = cumulative;
+    if (Object.keys(changes).length) await this.settings.patch(changes as never);
+    const result = await this.readGlobalBudget();
+    this.emit();
+    return result;
+  }
+  async resetGlobalBudget(): Promise<GlobalPaymentBudgetSettings> {
+    if (this.disposed || !this.settings) throw new Error("Application settings unavailable");
+    await this.settings.clear(["connect.singleLimitSats", "connect.cumulativeLimitSats"]);
+    const result = await this.readGlobalBudget();
+    this.emit();
+    return result;
+  }
+  async authorizationSettings(key: string): Promise<EffectiveApplicationAuthorizationSettings> {
+    return this.effectiveOf(await this.loadStoredAuthorization(key));
+  }
+  /** 第一层查询：仅返回会话摘要；钱包隔离由存储域承担，App 归属以已验证公钥为准。 */
+  async listActivitySessions(key: string, cursor?: string, limit?: number) {
+    assertAppPublicKeyHex(key);
+    if (this.disposed || !this.repo.listActivitySessions) throw new Error("Activity history unavailable");
+    return this.repo.listActivitySessions(key, cursor, limit ?? 20);
+  }
+  /** 第二/三层查询必须校验会话属于当前 App 后才可读取操作与完整报文。 */
+  private async requireActivitySession(key: string, sessionId: string) {
+    assertAppPublicKeyHex(key);
+    if (this.disposed || !this.repo.getActivitySession) throw new Error("Activity history unavailable");
+    const session = await this.repo.getActivitySession(sessionId);
+    if (!session || session.appPublicKeyHex !== key) throw new Error("Activity session not found");
+    return session;
+  }
+  async listActivityOperations(key: string, sessionId: string, cursor?: string, limit?: number) {
+    await this.requireActivitySession(key, sessionId);
+    if (!this.repo.listActivityOperations) throw new Error("Activity history unavailable");
+    return this.repo.listActivityOperations(sessionId, cursor, limit ?? 20);
+  }
+  async getActivityOperation(key: string, operationId: string) {
+    if (this.disposed || !this.repo.getActivityOperation) throw new Error("Activity history unavailable");
+    const operation = await this.repo.getActivityOperation(operationId);
+    if (!operation) return null;
+    await this.requireActivitySession(key, operation.sessionId);
+    return operation;
+  }
+  async updateAuthorizationSettings(key: string, patch: { singleLimitSats?: string | null; cumulativeLimitSats?: string | null; permanentIntentSignEnabled?: boolean }): Promise<EffectiveApplicationAuthorizationSettings> {
+    const normalize = (value: string | null | undefined) => {
+      if (value === undefined) return undefined;
+      if (value === null) return null;
+      const parsed = parseAuthorizationSats(value);
+      if (parsed === null) throw new Error("Invalid amount");
+      return parsed.toString();
+    };
+    const single = normalize(patch.singleLimitSats);
+    const cumulative = normalize(patch.cumulativeLimitSats);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const current = await this.loadStoredAuthorization(key);
+      const next: ApplicationAuthorizationSettings = {
+        ...current,
+        ...(single !== undefined ? { singleLimitOverrideSats: single } : {}),
+        ...(cumulative !== undefined ? { cumulativeLimitOverrideSats: cumulative } : {}),
+        ...(patch.permanentIntentSignEnabled !== undefined ? { permanentIntentSignEnabled: patch.permanentIntentSignEnabled } : {}),
+        updatedAt: Date.now(),
+      };
+      const unchanged = next.singleLimitOverrideSats === current.singleLimitOverrideSats
+        && next.cumulativeLimitOverrideSats === current.cumulativeLimitOverrideSats
+        && next.permanentIntentSignEnabled === current.permanentIntentSignEnabled;
+      if (unchanged) return this.effectiveOf(current);
+      try {
+        await this.repo.putApplicationAuthorizationSettings!(next, current.revision);
+        const saved = { ...next, revision: current.revision + 1 };
+        this.emit();
+        return this.effectiveOf(saved);
+      } catch {
+        continue;
+      }
+    }
+    throw new Error("Application settings conflict");
+  }
+  async resetAuthorizationCumulative(key: string): Promise<EffectiveApplicationAuthorizationSettings> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const current = await this.loadStoredAuthorization(key);
+      const next: ApplicationAuthorizationSettings = { ...current, cumulativeUsedSats: "0", updatedAt: Date.now() };
+      try {
+        await this.repo.putApplicationAuthorizationSettings!(next, current.revision);
+        const saved = { ...next, revision: current.revision + 1 };
+        this.emit();
+        return this.effectiveOf(saved);
+      } catch {
+        continue;
+      }
+    }
+    throw new Error("Application settings conflict");
+  }
+
   /** Connect settings only: revoke live authority before removing application management material. */
   async forgetApplication(key: string, commit: () => Promise<void>): Promise<void> {
     assertAppPublicKeyHex(key);
@@ -401,7 +601,12 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     connection.service.pageUnloading();
     for (const command of connection.service.feedSnapshot().commands) {
       const terminal = ["approved", "rejected", "failed", "timed_out"].includes(command.phase);
-      const archived: ProtocolCommandRecord = terminal ? command : { ...command, phase: "failed", decision: "failed", status: "connection_expired", errorCode: "connection_expired", errorMessage: "Connection closed", finishedAt: connection.closedAt, updatedAt: connection.closedAt,
+      // 归档落盘统一脱敏：活动卡中的完整付款预览只留摘要，脚本正文不入普通历史。
+      const { paymentPreview, ...withoutPreview } = command;
+      const previewFields = paymentPreview
+        ? { paymentPreviewSummary: paymentPreviewHistorySummary(paymentPreview) }
+        : (command.paymentPreviewSummary ? { paymentPreviewSummary: command.paymentPreviewSummary } : {});
+      const archived: ProtocolCommandRecord = terminal ? { ...withoutPreview, ...previewFields } : { ...withoutPreview, ...previewFields, phase: "failed", decision: "failed", status: "connection_expired", errorCode: "connection_expired", errorMessage: "Connection closed", finishedAt: connection.closedAt, updatedAt: connection.closedAt,
         ...(command.method === "payment.pay" ? { paymentStatus: command.phase === "executing" ? "unknown" : "not_signed" } : {}) };
       this.history.set(archived.id, archived);
       const generation = this.walletGeneration();
@@ -432,6 +637,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     if (this.disposed) return;
     this.disposed = true;
     clearInterval(this.timer);
+    this.offSettings?.();
     this.offWallet();
     for (const connection of this.connections.values()) { this.endConnection(connection); connection.off(); }
     for (const view of [...this.views.values()]) view.close();

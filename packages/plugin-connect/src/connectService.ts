@@ -1,9 +1,12 @@
 import type { BitfsConnectService, MsFileConnectFiles, MsFileFileService } from "@keymaster/contracts";
 import { planApplicationPayment } from "./applicationPayment.js";
 import { Transaction } from "@bsv/sdk";
-import { applicationPublicKey, applicationMessageDigest, paymentSigningObject } from "keymaster-connect/signing";
+import { applicationPublicKey, applicationMessageDigest } from "keymaster-connect/signing";
+import { buildMapPublicationScript, MAP_SIGNATURE_PLACEHOLDER } from "@keymaster/contracts/signing";
 import { DomainQueryError, queryDomain, type DomainDirectory, type DomainQuery } from "./domain.js";
-import { applicationKey, permissionKeyFor, requiresApplicationApproval, readApplicationPermissions, setApplicationPermission } from "./applicationPermissions.js";
+import { applicationKey, permissionKeyFor, authorizationSettingsKey, defaultAuthorizationSettings, evaluatePaymentBudget, parseAuthorizationSats, relevantBudgetFacts, resolveEffectiveLimits, sameRelevantBudgetFacts, shouldAutoApprove } from "./applicationPermissions.js";
+import { classifyDomainIntent, DOMAIN_INTENT_CONTENT_TYPE, parseDomainIntent } from "./domainIntent.js";
+import { identifyPayment } from "./paymentIdentification.js";
 import { verifyLoginPublicationProof, PublicationProofValidationError } from "./publicationProof.js";
 import { projectNetworkIdentity, sameNetworkIdentity, type NetworkIdentity } from "@keymaster/contracts";
 import { requireUnlockedWalletIdentity, traceDev, assertMsFileFileName, MsFileVolumeError } from "@keymaster/contracts";
@@ -145,12 +148,16 @@ import {
   type ConnectSessionSnapshot,
   type ConnectStorageRepository,
   type ConnectMsFileReadRecord,
+  type ApplicationActivityOperationRecord,
+  type ApplicationActivitySessionRecord,
   type MsFileService,
   type MsFileConnectAppContext,
   type MsFileStatResult,
   type MsFileReadResult,
   type VaultService
 } from "@keymaster/contracts";
+import { buildConnectEnvelope, decodeConnectEnvelope } from "@keymaster/contracts";
+import type { ApplicationAuthorizationSettings, ConnectApprovalBinding, ConnectApprovalDecision, ConnectAuthorizationAudit, ConnectPaymentBudgetFacts, EffectiveApplicationAuthorizationSettings, SettingsService, P2pkhConnectPaymentPreview, P2pkhConnectPaymentPreviewSummary } from "@keymaster/contracts";
 import { ProtocolValidationError, internalExecutionParams, validateExactChannel } from "./protocolValidation.js";
 import {
   aesGcmDecrypt,
@@ -160,7 +167,6 @@ import {
   signCompactSecp256k1
 } from "./protocolCrypto.js";
 import { cborDecode, cborEncode, type CborValue } from "./protocolCbor.js";
-import { buildClaimProjectionFromParams, resolveBuiltinClaim, resolveClaims } from "./protocolClaims.js";
 import { buildAppBootstrapPayload } from "./applicationLaunch.js";
 import { bindWalletIdentity } from "@keymaster/contracts";
 import type { FeepoolPendingOpsMap } from "./feepoolOperations.js";
@@ -286,7 +292,7 @@ export interface ConnectServiceDeps {
   /** 自定义 ready 发送目标（默认 `target.postMessage(msg, "*")`）。 */
   postReady?: (target: Window, msg: ProtocolReadyMessage) => void;
   /** 自定义 result 发送（默认 `target.postMessage(msg, origin)`）。 */
-  postResult?: (target: Window, origin: string, msg: ProtocolResultMessage) => void;
+  postResult?: (target: Window, origin: string, msg: unknown) => void;
   /**
    * 自定义 closing 发送（默认 `target.postMessage(msg, "*")`）。依赖中暴露
    * 这条通道是为了让 ProtocolPopupPage 在页面卸载路径上复用同一幂等门禁。
@@ -314,14 +320,19 @@ export interface ConnectServiceDeps {
   reserveApplicationView?: (input: { id: string; title: string; origin: string; mode: import("@keymaster/contracts").ApplicationOpenMode; onClose(): void }) => import("@keymaster/contracts").ApplicationView;
   acceptApplicationLaunch?: (payload: AppBootstrapPayload, source: Window, view: import("@keymaster/contracts").ApplicationView) => Promise<void>;
   closeApplicationView?: (source: Window) => void;
-  applicationPermissionChanged?: () => Promise<void>;
   applicationConnected?: (key: string, publication?:import("@keymaster/contracts").AppSourceEntry) => Promise<void>;
+  /** 全局额度设置服务（缺失时付款 fail-closed）；预算租约在此服务写入队列内串行。 */
+  settings?: SettingsService;
+  /** 已验证发布的服务 origin 列表（域名意图服务归属确认）；无从确认时返回 undefined。 */
+  getApplicationPublicationOrigins?: (appPublicKeyHex: string) => Promise<readonly string[] | undefined>;
   /** Shared main-wallet connection: App logout must not lock the whole wallet. */
   hostedApplication?: boolean;
   applicationLoggedOut?: () => void;
   /** 接收端确认应用身份后通知主钱包宿主；身份信息不从未验证消息直接展示。 */
   applicationIdentified?: (origin: string, appPublicKeyHex: string, verifiedUrl?: string,display?:{name:string;description:string;icon:string}, publication?:import("@keymaster/contracts").AppSourceEntry) => Promise<void>;
   applicationSessionEstablished?: (origin: string, appPublicKeyHex: string, verifiedUrl?: string, display?: { name: string; description: string; icon: string }, publication?: import("@keymaster/contracts").AppSourceEntry) => void;
+  /** 永久活动记录变更通知（仅标识与修订信号，不含报文正文），供详情页增量刷新。 */
+  onActivityChanged?: (change: { applicationKey?: string; sessionId: string; operationId?: string }) => void;
 
 }
 
@@ -336,6 +347,9 @@ interface RequestRecord {
   readonly walletGeneration: string;
   readonly runGeneration: string;
   readonly bindingId?: string;
+  /** 永久活动会话与操作关联（创建时固定，结果回填与事实合并直接使用）。 */
+  activitySessionId?: string;
+  activityOperationId?: string;
   applicationKey?: string;
   /** 建连时验证的 App 公钥快照；缺省表示未经验证的传输，不得继承已有许可。 */
   verifiedAppPublicKeyHex?: string;
@@ -345,7 +359,14 @@ interface RequestRecord {
   approvalSummary?: string;
   paymentPreview?: import("@keymaster/contracts").P2pkhConnectPaymentPreview;
   paymentStatus?: import("@keymaster/contracts").ConnectPaymentStatus;
-  paymentApproval?: (approved: boolean) => void;
+  paymentApproval?: (decision: ConnectApprovalDecision | "reject") => void;
+  approvalRevision?: number;
+  authorizationAudit?: ConnectAuthorizationAudit;
+  paymentBudgetFacts?: ConnectPaymentBudgetFacts;
+  /** 审批前由钱包生成的冻结业务解释；执行阶段复用同一份解释签发信封。 */
+  intentExplanation?: string;
+  intentReapproved?: boolean;
+  mapPublicationPlan?: { data: ConnectPublic.MapPublicationData; authorPublicKeyHex: string; scriptHex: string };
   networkIdentity: NetworkIdentity;
   /** service 内部稳定主键；与 transport requestId 解耦。 */
   recordId: string;
@@ -470,6 +491,46 @@ function requireVaultCommandAccepted(result: Awaited<ReturnType<import("@keymast
 }
 
 const activeMsfileReads = new Set<string>();
+
+/**
+ * 终止历史用的付款摘要：保留金额、计划摘要与脚本 SHA-256 摘要，
+ * 不保存任何脚本正文（OP_RETURN 数据不得借普通历史落盘）。
+ * 运行中的完整预览仍只存在于活动卡片内存；签名/恢复必需材料
+ * 由付款账本与交易记录保存，不在此处删除。
+ */
+export function paymentPreviewHistorySummary(preview: P2pkhConnectPaymentPreview): P2pkhConnectPaymentPreviewSummary {
+  const scriptSha256 = (scriptHex: string): string => {
+    try {
+      const bytes = Uint8Array.from((scriptHex.toLowerCase().match(/../g) || []).map((b) => parseInt(b, 16)));
+      return Array.from(sha256Bytes(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return "";
+    }
+  };
+  let totalSpendSats = preview.businessTotalSats;
+  try { totalSpendSats = (BigInt(preview.businessTotalSats) + BigInt(preview.feeSats)).toString(); } catch { /* 保持业务总额 */ }
+  return {
+    paymentId: preview.paymentId,
+    clientRequestId: preview.clientRequestId,
+    planDigest: preview.planDigest,
+    ...(preview.mapDigest ? { mapDigest: preview.mapDigest } : {}),
+    appId: preview.appId,
+    appName: preview.appName,
+    origin: preview.origin,
+    publisherPublicKeyHex: preview.publisherPublicKeyHex,
+    businessTotalSats: preview.businessTotalSats,
+    changeAmountSats: preview.changeAmountSats,
+    feeSats: preview.feeSats,
+    totalSpendSats,
+    ...(preview.changeScriptHex ? { changeScriptSha256: scriptSha256(preview.changeScriptHex) } : {}),
+    outputs: preview.outputs.map((output) => ({
+      vout: output.vout,
+      valueSats: output.valueSats,
+      role: output.role,
+      scriptSha256: scriptSha256(output.scriptHex),
+    })),
+  };
+}
 
 export class ConnectServiceImpl implements ConnectService {
   /** 会话级锁状态（施工单 2026-06-27 001 硬切换）。 */
@@ -648,6 +709,15 @@ export class ConnectServiceImpl implements ConnectService {
   private channelSessionEpoch = 0;
   /** 协议绑定/在途关联只由独立 Receiver 持有；本类只保存业务执行记录。 */
   private readonly receiver: KeymasterConnectReceiver;
+  /** 活动记录关联：Receiver 请求上下文 → 操作记录 ID（请求先落盘，结果按此回填）。 */
+  private readonly requestByContext = new WeakMap<ReceiverRequest, RequestRecord>();
+  private readonly activityByContext = new WeakMap<ReceiverRequest, string>();
+  private readonly activitySessionByContext = new WeakMap<ReceiverRequest, string>();
+  private readonly activityWriteChains = new Map<string, Promise<void>>();
+  /** 永久活动会话（主表）内存镜像：会话 ID → 记录；binding → 会话 ID。 */
+  private readonly activitySessions = new Map<string, ApplicationActivitySessionRecord>();
+  private readonly activitySessionByBinding = new Map<string, string>();
+  private readonly activityOpenSessions = new Set<string>();
   private readonly directRequests = new Set<ReceiverRequest>();
   private readonly streamFollows = new Map<string, { streamId: string; mode: "live" | "replay" }>();
 
@@ -703,6 +773,7 @@ export class ConnectServiceImpl implements ConnectService {
         return projectNetworkIdentity(key);
       },
       send: (target, origin, message) => this.postMessage(target as Window, origin, message),
+      onMessageSent: (info) => this.handleActivityMessageSent(info),
       control: (target, message) => {
         if (message.type === "ready" && deps.postReady) deps.postReady(target as Window, message);
         else if (message.type === "closing" && deps.postClosing) deps.postClosing(target as Window, message);
@@ -809,6 +880,7 @@ export class ConnectServiceImpl implements ConnectService {
    * origin 会残留到新会话里——违反 ConnectService.startSession 接口契约。
    */
   startSession(): void {
+    this.endOpenActivitySessions("session-reset");
     this.sessionRevision++;
     this.receiver.reset();
     this.releaseAllChannelSessions();
@@ -866,6 +938,7 @@ export class ConnectServiceImpl implements ConnectService {
    *   - 不发 `closing`（closing 由 pageUnloading 路径负责）。
    */
   endSession(): void {
+    this.endOpenActivitySessions("window-close");
     this.releaseStreamFollows();
     this.sessionRevision++;
     this.receiver.clear();
@@ -895,7 +968,7 @@ export class ConnectServiceImpl implements ConnectService {
       if (rec.phase === "approved" || rec.phase === "rejected" || rec.phase === "failed" || rec.phase === "timed_out") {
         continue;
       }
-      rec.paymentApproval?.(false);
+      rec.paymentApproval?.("reject");
       rec.paymentApproval = undefined;
       rec.phase = "rejected";
       rec.decision = "rejected";
@@ -1111,6 +1184,7 @@ export class ConnectServiceImpl implements ConnectService {
     const revision = this.sessionRevision;
     const context = await this.receiver.accept(event);
     if (!context || revision !== this.sessionRevision) return;
+    if (!(await this.recordActivityRequest(context))) return;
     if (context.method === "domain.profiles" || context.method === "domain.get_public_key") {
       await this.handleDomainRequest(context, context as DomainQuery);
       return;
@@ -1161,7 +1235,7 @@ export class ConnectServiceImpl implements ConnectService {
    * recordId 缺省时取"当前任意一张 confirming request"（兼容旧 UI）；
    * 新 UI 应始终传 recordId。
    */
-  async confirmByUser(recordId?: string, rememberApplicationPermission = false): Promise<void> {
+  async confirmByUser(recordId?: string, decision: ConnectApprovalDecision = "approve", binding?: ConnectApprovalBinding): Promise<void> {
     if (this.deps.walletState.snapshot().screenMasked) throw new Error("解除页面遮罩后才能审批应用请求");
     const rec = this.resolveRecordForConfirm(recordId);
     if (!rec || rec.phase !== "confirming") return;
@@ -1174,7 +1248,7 @@ export class ConnectServiceImpl implements ConnectService {
       const failure = toProtocolError(error);
       rec.errorCode = failure.code; rec.errorMessage = failure.message;
       rec.finishedAt = rec.updatedAt = Date.now();
-      rec.paymentApproval?.(false); rec.paymentApproval = undefined;
+      rec.paymentApproval?.("reject"); rec.paymentApproval = undefined;
       await this.persistFeedCommandFor(rec);
       await this.replyErrorToRec(rec, failure.code, failure.message);
       this.emit(); return;
@@ -1182,27 +1256,71 @@ export class ConnectServiceImpl implements ConnectService {
     if (this.confirmDeadlineMs(rec.recordId) !== null && this.confirmDeadlineMs(rec.recordId)! <= Date.now()) {
       await this.finalizeRequestByTimeout(rec.recordId); return;
     }
-    if (rememberApplicationPermission && rec.applicationKey && requiresApplicationApproval(rec.method)) {
-      await readApplicationPermissions(this.deps.storageRepository, this.permKey(rec));
-      this.assertWalletGeneration(rec);
-      if (rec.phase !== "confirming" || rec.cancelRequested) return;
-      await setApplicationPermission(this.deps.storageRepository, this.permKey(rec), rec.method, true);
-      await this.deps.applicationPermissionChanged?.();
-      this.assertWalletGeneration(rec);
-      if (rec.phase !== "confirming") return;
-      const deadline = this.confirmDeadlineMs(rec.recordId);
-      if (deadline !== null && deadline <= Date.now()) { await this.finalizeRequestByTimeout(rec.recordId); return; }
+    // 决定绑定：旧轮次/旧额度修订/旧计划摘要的决定不得作用于新一轮确认。
+    if (binding?.approvalRevision !== undefined && binding.approvalRevision !== (rec.approvalRevision ?? 0)) {
+      throw new Error("Stale approval decision");
     }
+    if (rec.paymentApproval) {
+      // 修订号仅作变化检测：相关授权事实未变时接受决定；已变时就地刷新展示事实并拒绝本次点击。
+      if (rec.paymentBudgetFacts && (binding?.settingsRevision !== undefined || binding?.globalRevision !== undefined)) {
+        const facts = rec.paymentBudgetFacts;
+        const revisionMoved = (binding.settingsRevision !== undefined && binding.settingsRevision !== facts.settingsRevision) ||
+          (binding.globalRevision !== undefined && binding.globalRevision !== facts.globalRevision);
+        if (revisionMoved) {
+          if (!rec.verifiedAppPublicKeyHex) throw new Error("Stale approval decision");
+          const fresh = await this.loadEffectiveAuthorizationSettings({
+            network: rec.networkIdentity.bsvNetwork,
+            walletPublicKeyHex: rec.networkIdentity.publicKeyHex,
+            appPublicKeyHex: rec.verifiedAppPublicKeyHex,
+          });
+          const relevantSame = fresh.singleLimitSats === facts.singleLimitSats &&
+            fresh.cumulativeLimitSats === facts.cumulativeLimitSats &&
+            fresh.settings.cumulativeUsedSats === facts.cumulativeBeforeSats &&
+            fresh.singleLimitSource === facts.singleLimitSource &&
+            fresh.cumulativeLimitSource === facts.cumulativeLimitSource;
+          if (!relevantSame) {
+            const actual = BigInt(facts.actualSpendSats);
+            const used = BigInt(fresh.settings.cumulativeUsedSats);
+            const overSingle = actual > BigInt(fresh.singleLimitSats);
+            const overCumulative = used + actual > BigInt(fresh.cumulativeLimitSats);
+            rec.paymentBudgetFacts = {
+              ...facts,
+              singleLimitSats: fresh.singleLimitSats,
+              cumulativeLimitSats: fresh.cumulativeLimitSats,
+              cumulativeBeforeSats: fresh.settings.cumulativeUsedSats,
+              cumulativeAfterApproveSats: (used + actual).toString(),
+              overSingle,
+              overCumulative,
+              allowReset: BigInt(fresh.cumulativeLimitSats) > 0n && overCumulative,
+              settingsRevision: fresh.settings.revision,
+              globalRevision: fresh.globalRevision,
+              singleLimitSource: fresh.singleLimitSource,
+              cumulativeLimitSource: fresh.cumulativeLimitSource,
+            };
+            this.emitFeed();
+            throw new Error("Stale approval decision");
+          }
+        }
+      }
+      if (binding?.planDigest !== undefined && rec.paymentPreview && binding.planDigest !== rec.paymentPreview.planDigest) {
+        throw new Error("Stale approval decision");
+      }
+      if (decision === "approve-reset-cumulative" && !rec.paymentBudgetFacts?.allowReset) {
+        throw new Error("Stale approval decision");
+      }
+    }
+    // 一次同意绝不修改长期权限；重置累计仅接受显式 approve-reset-cumulative。
     rec.manualApprovedAt = Date.now();
     if (rec.paymentApproval) {
       const resolve = rec.paymentApproval;
       rec.paymentApproval = undefined;
       this.clearConfirmTimeout(rec.recordId);
       this.setRecordPhase(rec.recordId, rec.executionLease ? "queued" : "executing");
-      resolve(true);
+      resolve(decision);
       this.emit(); this.emitFeed();
       return;
     }
+    rec.authorizationAudit ??= { basis: "manual" };
     // 清掉 timer；进入 queued。
     this.clearConfirmTimeout(rec.recordId);
     this.setRecordPhase(rec.recordId, "queued");
@@ -1219,10 +1337,11 @@ export class ConnectServiceImpl implements ConnectService {
    *
    * recordId 缺省时取"当前任意一张可取消 request"（兼容旧 UI）。
    */
-  async rejectByUser(recordId?: string, expectedPhase?: ProtocolCommandPhase): Promise<void> {
+  async rejectByUser(recordId?: string, expectedPhase?: ProtocolCommandPhase, approvalRevision?: number): Promise<void> {
     const rec = this.resolveRecordForCancel(recordId);
     if (!rec) return;
     if (expectedPhase !== undefined && rec.phase !== expectedPhase) return;
+    if (approvalRevision !== undefined && approvalRevision !== (rec.approvalRevision ?? 0)) return;
     if (!this.isRequestCancellable(rec)) return;
     await this.finalizeRequestByCancel(rec.recordId, "user_canceled");
   }
@@ -1332,6 +1451,7 @@ export class ConnectServiceImpl implements ConnectService {
    * ProtocolPopupPage 调用。
    */
   pageUnloading(): void {
+    this.endOpenActivitySessions("window-close");
     this.releaseStreamFollows();
     const sessionIds = new Set<string>();
     for (const rec of this.requestsByRecordId.values()) {
@@ -1657,10 +1777,8 @@ export class ConnectServiceImpl implements ConnectService {
     let stagedAppViewSessionId: string | undefined;
     try {
     wallet.assertActive();
-    // 6) 解析 claims 快照（与 connect.login 同语义）。
-    const resolvedClaims = resolveClaims(input.claims ?? [], (name) =>
-      resolveBuiltinClaim(name, { activeKeyLabel: key.label })
-    );
+    // 6) 身份声明固定字段：不披露用户自定义 label 等未许可 claim。
+    const resolvedClaims: Record<string, never> = {};
     // 7) 创建新 connect session：原子落库 + 吊销同 origin 旧 session。
     //    施工单 2026-06-30 002 硬切换：session 真值收口为三元组
     //    （sessionId + origin + ownerPublicKeyHex），不再写
@@ -1900,6 +2018,68 @@ export class ConnectServiceImpl implements ConnectService {
     return permissionKeyFor(rec.origin, rec.verifiedAppPublicKeyHex);
   }
 
+  private authorizationSettingsKeyFor(parts: { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string }): string {
+    return authorizationSettingsKey(parts.network, parts.walletPublicKeyHex, parts.appPublicKeyHex);
+  }
+
+  /**
+   * 读取版本化授权设置；无此能力或读取失败必须抛错（fail-closed），
+   * 不得视为已授权或已用为零。首次读取时按缺省值（双上限为 0、永久签名关）建行。
+   */
+  private async loadStoredAuthorizationSettings(parts: { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string }): Promise<ApplicationAuthorizationSettings> {
+    const repo = this.deps.storageRepository;
+    if (!repo?.getApplicationAuthorizationSettings || !repo.putApplicationAuthorizationSettings) {
+      throw protocolError("internal_error", "Application authorization storage is unavailable");
+    }
+    const key = this.authorizationSettingsKeyFor(parts);
+    const existing = await repo.getApplicationAuthorizationSettings(key);
+    if (existing) {
+      for (const value of [existing.singleLimitOverrideSats, existing.cumulativeLimitOverrideSats]) {
+        if (value !== null && value !== undefined && parseAuthorizationSats(value) === null) {
+          throw protocolError("internal_error", "Application authorization storage is unavailable");
+        }
+      }
+      if (parseAuthorizationSats(existing.cumulativeUsedSats) === null) {
+        throw protocolError("internal_error", "Application authorization storage is unavailable");
+      }
+      return {
+        ...existing,
+        singleLimitOverrideSats: existing.singleLimitOverrideSats ?? null,
+        cumulativeLimitOverrideSats: existing.cumulativeLimitOverrideSats ?? null,
+      };
+    }
+    const created = { ...defaultAuthorizationSettings(parts.network, parts.walletPublicKeyHex, parts.appPublicKeyHex), updatedAt: Date.now() };
+    try {
+      await repo.putApplicationAuthorizationSettings(created, 0);
+      return { ...created, revision: 1 };
+    } catch {
+      const raced = await repo.getApplicationAuthorizationSettings(key);
+      if (raced) return raced;
+      throw protocolError("internal_error", "Application authorization storage is unavailable");
+    }
+  }
+
+  /** 生效视图：原始记录 + 全局额度现算；全局读取失败 fail-closed，不放行付款。 */
+  private async loadEffectiveAuthorizationSettings(parts: { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string }): Promise<EffectiveApplicationAuthorizationSettings> {
+    const settingsService = this.deps.settings;
+    if (!settingsService) throw protocolError("internal_error", "Application authorization storage is unavailable");
+    const stored = await this.loadStoredAuthorizationSettings(parts);
+    const global = await settingsService.getMany(["connect.singleLimitSats", "connect.cumulativeLimitSats"]);
+    return resolveEffectiveLimits(stored, {
+      singleLimitSats: global.values["connect.singleLimitSats"],
+      cumulativeLimitSats: global.values["connect.cumulativeLimitSats"],
+    }, global.revision);
+  }
+
+  private authorizationPartsForSession(session: ConnectSessionRecord): { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string } {
+    if (!session.appPublicKeyHex) throw protocolError("identity_required", "Verified app identity is required");
+    return {
+      network: session.networkIdentity.bsvNetwork,
+      walletPublicKeyHex: session.networkIdentity.publicKeyHex,
+      appPublicKeyHex: session.appPublicKeyHex,
+    };
+  }
+
   private snapshotInternal(): ConnectSessionSnapshot {
     const rec = this.firstAliveRequest();
     return {
@@ -2044,6 +2224,8 @@ export class ConnectServiceImpl implements ConnectService {
       walletGeneration: parsed.walletGeneration,
       runGeneration: parsed.runGeneration,
       bindingId: parsed.bindingId,
+      activitySessionId: this.activitySessionByContext.get(parsed.protocol),
+      activityOperationId: this.activityByContext.get(parsed.protocol),
       networkIdentity: parsed.networkIdentity,
       source,
       origin,
@@ -2087,6 +2269,7 @@ export class ConnectServiceImpl implements ConnectService {
       }
       return;
     }
+    this.requestByContext.set(parsed.protocol, rec);
     this.requestsByRecordId.set(recordId, rec);
 
     // 决定初始 phase。`setRecordPhase` 只更新内存 feed 卡（施工单
@@ -2272,17 +2455,20 @@ export class ConnectServiceImpl implements ConnectService {
         }
       }
     }
-    if (method === "payment.cancel" && this.lockStateValue === "unlocked") {
-      // Reservation cancellation must work during another request's approval.
-      this.setRecordPhase(recordId, "executing");
-      await this.runRequest(rec);
-      return;
-    }
     // Payment must first obtain a real frozen preview; its external approval is requested before submit, not at the internal wallet signer.
-    if (method === "payment.pay" || method === "payment.commit" || method === "application.sign_payment" || method === "application.sign_message" || method === "msfile.import" || method === "bitfs.purchase" || method === "bitfs.purchase.open" || method === "bitfs.streamseed.follow") {
+    // 公开协议已移除 payment.prepare/commit/cancel：SDK 校验层拒绝未知方法，不会进入此处。
+    if (method === "payment.pay" || method === "application.sign_payment" || method === "application.sign_message" || method === "msfile.import" || method === "bitfs.purchase" || method === "bitfs.purchase.open" || method === "bitfs.streamseed.follow") {
       rec.autoExecuteAfterUnlock = true;
       this.applyManualPhaseDecision(recordId, origin, true);
       return;
+    }
+    if (method === "intent.sign") {
+      // 业务解释必须在首次进入 confirming 之前生成并冻结；参数非法直接拒绝。
+      if ((await this.prepareIntentApproval(rec)) !== null) {
+        await this.scheduleFailFastRequest(recordId, "invalid_request", "internal_error");
+        return;
+      }
+      if (this.isTerminalPhase(rec.phase)) return;
     }
     const autoApproved = await this.tryAutoApprove(parsed, origin, rec);
     if (this.isTerminalPhase(rec.phase)) return;
@@ -2552,18 +2738,81 @@ export class ConnectServiceImpl implements ConnectService {
    * Unknown grants never silently authorize execution. Payment obtains a frozen preview and checks its own grant before submission.
    * Connection, wallet-generation and real business-state checks remain in the execution path; no wallet-internal approval is installed here.
    */
+  /**
+   * 审批前准备：严格解析签名内容并生成钱包自己的业务解释，冻结到记录上。
+   * 已知协议但参数非法时返回错误原因（调用方直接拒绝，不进入审批）；
+   * 未知意图生成未知警告摘要。App 自述文本不参与解释生成。
+   */
+  private async trustedServiceOriginsFor(rec: RequestRecord): Promise<readonly string[] | undefined> {
+    if (rec.verifiedPublication?.urls?.length) {
+      return rec.verifiedPublication.urls.map(entry => entry.origin);
+    }
+    if (this.deps.getApplicationPublicationOrigins && rec.verifiedAppPublicKeyHex) {
+      try {
+        return await this.deps.getApplicationPublicationOrigins(rec.verifiedAppPublicKeyHex);
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  private formatUntrustedIntentSummary(rec: RequestRecord, business: { action: string; explanation: string; service: string }): string {
+    return `未知签名 · 目标服务未经验证。应用来源：${rec.origin}；实际目标：${business.service}；请求内容：${business.action}，${business.explanation}钱包能够解析请求内容，但无法确认目标服务与当前应用的关系。签署可能产生业务责任。`;
+  }
+
+  private async prepareIntentApproval(rec: RequestRecord): Promise<string | null> {
+    const params = rec.params as IntentSignParams;
+    const contentBytes = new Uint8Array(params.content.bytes);
+    if (params.contentType === DOMAIN_INTENT_CONTENT_TYPE) {
+      const intent = parseDomainIntent(contentBytes);
+      if (!intent) return "域名意图 JSON 非法";
+      const classification = classifyDomainIntent(intent, rec.networkIdentity.bsvNetwork, await this.trustedServiceOriginsFor(rec));
+      if (classification.kind === "invalid") return classification.reason;
+      if (classification.kind === "known") {
+        rec.approvalSummary = `${classification.action}：${classification.explanation} 目标服务：${intent.service}；应用来源：${rec.origin}。`;
+        rec.intentExplanation = classification.explanation;
+        return null;
+      }
+      if (classification.kind === "unknown" && classification.business) {
+        rec.approvalSummary = this.formatUntrustedIntentSummary(rec, classification.business);
+        rec.intentExplanation = "Keymaster intent signature";
+        return null;
+      }
+    }
+    rec.approvalSummary = `未知签名，钱包无法判断签署后的业务责任。内容类型 ${params.contentType}，${contentBytes.byteLength} 字节，摘要 ${bytesToHex(sha256Bytes(contentBytes))}。`;
+    rec.intentExplanation = "Keymaster intent signature";
+    return null;
+  }
+
   private async tryAutoApprove(
     parsed: { id: string; networkIdentity: NetworkIdentity; method: ProtocolMethod; params: MethodParams<ProtocolMethod> },
     origin: string,
     _rec: RequestRecord
   ): Promise<boolean> {
-    if (requiresApplicationApproval(parsed.method)) {
-      if (!_rec.applicationKey) return false;
-      try { return (await readApplicationPermissions(this.deps.storageRepository, this.permKey(_rec))).includes(parsed.method); }
-      catch { return false; } // unknown permission never silently authorizes execution
+    // 固定自动：身份固定声明与加解密不再逐项许可（执行仍复核校验/连接/解锁）。
+    if (parsed.method === "identity.get" || parsed.method === "cipher.encrypt" || parsed.method === "cipher.decrypt") return true;
+    if (parsed.method === "intent.sign") {
+      // 永久签名仅适用于钱包完整识别的已知域名服务指令；未知意图始终人工。
+      if (!_rec.applicationKey || !_rec.verifiedAppPublicKeyHex) return false;
+      const params = parsed.params as IntentSignParams;
+      if (params.contentType !== DOMAIN_INTENT_CONTENT_TYPE) return false;
+      const intent = parseDomainIntent(new Uint8Array(params.content.bytes));
+      if (!intent || classifyDomainIntent(intent, _rec.networkIdentity.bsvNetwork, await this.trustedServiceOriginsFor(_rec)).kind !== "known") return false;
+      try {
+        const effective = await this.loadEffectiveAuthorizationSettings({
+          network: _rec.networkIdentity.bsvNetwork,
+          walletPublicKeyHex: _rec.networkIdentity.publicKeyHex,
+          appPublicKeyHex: _rec.verifiedAppPublicKeyHex,
+        });
+        return effective.settings.permanentIntentSignEnabled;
+      } catch {
+        return false; // 配置不可用时转人工，不静默放行
+      }
     }
-    if (parsed.method.startsWith("chain.") || parsed.method.startsWith("application.") || parsed.method === "bitfs.seller.status") return true;
-    if (parsed.method === "payment.prepare" || parsed.method === "payment.cancel" || parsed.method === "payment.status" || parsed.method === "feepool.prepare" || parsed.method === "feepool.commit") return true;
+    if (parsed.method === "payment.pay") return false; // 取得冻结预览后按双额度与识别结果决定
+    if (parsed.method.startsWith("chain.") || parsed.method === "application.key" || parsed.method === "bitfs.seller.status") return true;
+    if (parsed.method === "payment.status" || parsed.method === "feepool.prepare" || parsed.method === "feepool.commit") return true;
     // connect.* 走 manual 路径（施工单 2026-06-28 001）：
     //   - connect.login：用户必须明确确认当前钱包；
     //   - connect.logout：unlocked 时直接入队执行（不需要额外确认 UI），
@@ -2610,6 +2859,8 @@ export class ConnectServiceImpl implements ConnectService {
     const next = this.computeLockState();
     if (this.lockStateValue === next) return;
     if (next === "locked") {
+      // 锁定时结束当前永久活动会话；解锁后同一绑定的后续调用另开续行会话。
+      this.endOpenActivitySessions("locked");
       // Vault 锁定会立即撤销所有 Session Window Channel caller；后续 App
       // 必须重新建立 session/订阅，不能复用锁前的授权上下文。
       this.releaseAllChannelSessions();
@@ -2812,7 +3063,7 @@ export class ConnectServiceImpl implements ConnectService {
     if (!rec) return;
     if (rec.phase !== "confirming") return;
     this.clearConfirmTimeout(recordId);
-    rec.paymentApproval?.(false);
+    rec.paymentApproval?.("reject");
     rec.paymentApproval = undefined;
     rec.phase = "timed_out";
     rec.errorCode = "user_rejected";
@@ -2842,7 +3093,7 @@ export class ConnectServiceImpl implements ConnectService {
     rec.cancelRequested = true;
     rec.abortController?.abort();
     this.clearConfirmTimeout(recordId);
-    rec.paymentApproval?.(false);
+    rec.paymentApproval?.("reject");
     rec.paymentApproval = undefined;
     rec.phase = "rejected";
     rec.errorCode = "user_rejected";
@@ -3140,9 +3391,6 @@ export class ConnectServiceImpl implements ConnectService {
     "cipher.decrypt": rec => this.executeCipherDecrypt(rec),
     "payment.pay": rec => this.executePaymentPay(rec),
     "payment.status": rec => this.executePaymentStatus(rec),
-    "payment.prepare": rec => this.executePaymentPrepare(rec),
-    "payment.commit": rec => this.executePaymentReservation(rec, true),
-    "payment.cancel": rec => this.executePaymentReservation(rec, false),
     "chain.get_height": rec => this.executeChainHeight(rec),
     "chain.list_script_history": rec => this.withChain(rec, (woc, options) => woc.listScriptHistory(rec.params as MethodParams<"chain.list_script_history">, options)),
     "chain.get_transaction": rec => this.executeChainTransaction(rec),
@@ -3770,38 +4018,32 @@ export class ConnectServiceImpl implements ConnectService {
     if (params.aud !== rec.origin) {
       throw protocolError("invalid_origin", "aud does not match event origin");
     }
-    // 施工单 2026-06-28 002 硬切换：subject 取自 session 绑定 owner，
-    // 不再读钱包全局 active key。session 真值在 accept 阶段已预校验
-    // 过一次；执行阶段再校验一次防"中段时间窗"内 session 注销 / 失效。
-    // 施工单 2026-06-30 002 硬切换：签名 / 公钥派生走统一 owner
-    // runtime resolver（`bootstrap_runtime` / `vault_runtime` 来源对外
     const session = await this.requireConnectSession(rec, params.walletPublicKeyHex);
+    if (!session.appPublicKeyHex) throw protocolError("identity_required", "Verified app identity is required");
     const publicKeyBytes = await this.fetchPublicKeyBytesWithSession(session);
-    const label = session.ownerLabel;
-
-    const { resolvedClaims, projection } = buildClaimProjectionFromParams(params, {
-      activeKeyLabel: label
+    // 固定身份声明：来源、主体、说明与时间范围全部由钱包可信上下文产生；
+    // App 自由文本与时间不进入信封，不披露未许可 claim（包括 key.label）。
+    const iat = Math.floor(Date.now() / 1000);
+    const envelopeCbor = buildConnectEnvelope({
+      purpose: "identity",
+      appPublicKeyHex: session.appPublicKeyHex,
+      origin: rec.origin,
+      walletPublicKeyHex: session.ownerPublicKeyHex,
+      network: session.networkIdentity.bsvNetwork,
+      requestId: rec.transportRequestId,
+      nonceHex: randomNonceHex(),
+      iat,
+      exp: iat + 300,
+      fields: ["Keymaster identity", []],
     });
-
-    const envelopeInput: CborValue[] = [
-      2,
-      rec.transportRequestId,
-      params.aud,
-      params.iat,
-      params.exp,
-      params.text,
-      publicKeyBytes,
-      projection.map(([name, val]) => [name, valToCbor(val)]),
-      session.networkIdentity.bsvNetwork
-    ];
-    const envelopeCbor = cborEncode(envelopeInput);
     const signature = await this.signWithSessionOwner(session, envelopeCbor, "identity");
+    rec.authorizationAudit = { basis: "fixed-auto", envelopeDigest: bytesToHex(sha256Bytes(envelopeCbor)) };
 
     return {
       identityEnvelope: toBinaryField(envelopeCbor, "application/cbor"),
       signature: toBinaryField(signature),
       subject: { publicKey: toBinaryField(publicKeyBytes) },
-      resolvedClaims
+      resolvedClaims: {}
     };
   }
 
@@ -3810,24 +4052,75 @@ export class ConnectServiceImpl implements ConnectService {
     if (params.aud !== rec.origin) {
       throw protocolError("invalid_origin", "aud does not match event origin");
     }
-    // 签名主体公钥取自 session 绑定 owner；走统一 `resolveOwnerRuntime`
-    // resolver，两条来源（`bootstrap_runtime` / `vault_runtime`）对外行为一致。
     const session = await this.requireConnectSession(rec, params.walletPublicKeyHex);
-    const publicKeyBytes = await this.fetchPublicKeyBytesWithSession(session);
-    const contentSha256 = sha256Bytes(new Uint8Array(params.content.bytes));
-    const envelopeCbor = cborEncode([
-      2,
-      rec.transportRequestId,
-      params.aud,
-      params.iat,
-      params.exp,
-      params.text,
-      params.contentType,
-      contentSha256,
-      publicKeyBytes,
-      session.networkIdentity.bsvNetwork
-    ]);
-    const signature = await this.signWithSessionOwner(session, envelopeCbor, "intent", new Uint8Array(params.content.bytes));
+    if (!session.appPublicKeyHex) throw protocolError("identity_required", "Verified app identity is required");
+    await this.fetchPublicKeyBytesWithSession(session);
+    const contentBytes = new Uint8Array(params.content.bytes);
+    const contentSha256 = sha256Bytes(contentBytes);
+    // 已知类型仅限域名服务指令：复核严格分类；解释优先复用审批前冻结文本。
+    const domainIntent = params.contentType === DOMAIN_INTENT_CONTENT_TYPE ? parseDomainIntent(contentBytes) : null;
+    const classification = domainIntent ? classifyDomainIntent(domainIntent, session.networkIdentity.bsvNetwork, await this.trustedServiceOriginsFor(rec)) : null;
+    if (classification?.kind === "invalid") throw protocolError("invalid_request", classification.reason);
+    const known = classification?.kind === "known" ? classification : null;
+    const explanationText = known ? known.explanation : "Keymaster intent signature";
+    if (classification?.kind === "unknown" && classification.business) {
+      // 服务归属无法确认（或执行前发生降级）：重新生成警告文案；
+      // 已人工批准过且文案已变化时必须重新审批，不沿用原来的可信说明。
+      const warning = this.formatUntrustedIntentSummary(rec, classification.business);
+      if (rec.approvalSummary !== warning) {
+        const wasManual = !!rec.manualApprovedAt;
+        rec.approvalSummary = warning;
+        rec.intentExplanation = "Keymaster intent signature";
+        if (wasManual && !rec.intentReapproved) {
+          rec.intentReapproved = true;
+          await this.askForExecutionApproval(rec);
+        }
+      }
+    } else if (!rec.approvalSummary) {
+      rec.approvalSummary = known
+        ? `${known.action}：${known.explanation}`
+        : `未知签名，钱包无法判断签署后的业务责任。内容类型 ${params.contentType}，${contentBytes.byteLength} 字节，摘要 ${bytesToHex(contentSha256)}。`;
+    }
+    // 执行前复核最新永久签名策略：已开启且已知才自动，其余转人工。
+    let basis: ConnectAuthorizationAudit["basis"] = "manual";
+    let settingsRevision: number | undefined;
+    if (rec.autoApproved && known) {
+      let permanent = false;
+      try {
+        const effective = await this.loadEffectiveAuthorizationSettings(this.authorizationPartsForSession(session));
+        permanent = effective.settings.permanentIntentSignEnabled;
+        settingsRevision = effective.settings.revision;
+      } catch {
+        permanent = false;
+      }
+      if (permanent) {
+        basis = "permanent-intent";
+      } else {
+        await this.askForExecutionApproval(rec);
+      }
+    } else if (!rec.manualApprovedAt) {
+      await this.askForExecutionApproval(rec);
+    }
+    const iat = Math.floor(Date.now() / 1000);
+    const envelopeCbor = buildConnectEnvelope({
+      purpose: "intent",
+      appPublicKeyHex: session.appPublicKeyHex,
+      origin: rec.origin,
+      walletPublicKeyHex: session.ownerPublicKeyHex,
+      network: session.networkIdentity.bsvNetwork,
+      requestId: rec.transportRequestId,
+      nonceHex: randomNonceHex(),
+      iat,
+      exp: iat + 300,
+      fields: [params.contentType, contentSha256, explanationText],
+    });
+    const signature = await this.signWithSessionOwner(session, envelopeCbor, "intent", contentBytes);
+    rec.authorizationAudit = {
+      basis,
+      ...(settingsRevision !== undefined ? { settingsRevision } : {}),
+      envelopeDigest: bytesToHex(sha256Bytes(envelopeCbor)),
+      known: known !== null,
+    };
     return {
       signedEnvelope: toBinaryField(envelopeCbor, "application/cbor"),
       signature: toBinaryField(signature)
@@ -3844,6 +4137,7 @@ export class ConnectServiceImpl implements ConnectService {
       new Uint8Array(params.content.bytes)
     ]);
     const { nonce, cipherbytes } = aesGcmEncrypt(siteKey, inner);
+    rec.authorizationAudit = { basis: "fixed-auto" };
     await this.touchConnectSession(session);
     return {
       nonce: toBinaryField(nonce),
@@ -3887,6 +4181,7 @@ export class ConnectServiceImpl implements ConnectService {
     ) {
       throw protocolError("decrypt_failed", "Decrypt failed");
     }
+    rec.authorizationAudit = { basis: "fixed-auto" };
     await this.touchConnectSession(session);
     return {
       contentType,
@@ -4164,6 +4459,26 @@ export class ConnectServiceImpl implements ConnectService {
     kind: "identity" | "intent",
     content?: Uint8Array
   ): Promise<Uint8Array> {
+    // 签名前严格验证域、版本、用途、主体、会话绑定与内容承诺；只签钱包构造的冻结信封。
+    const envelope = decodeConnectEnvelope(bytes);
+    if (!envelope) throw protocolError("internal_error", "Invalid Connect envelope");
+    const purposeMatches = kind === "intent"
+      ? envelope.purpose === "intent"
+      : envelope.purpose === "identity" || envelope.purpose === "login-proof";
+    if (!purposeMatches
+      || envelope.walletPublicKeyHex.toLowerCase() !== session.ownerPublicKeyHex.toLowerCase()
+      || envelope.network !== session.networkIdentity.bsvNetwork
+      || envelope.origin !== session.origin
+      || !session.appPublicKeyHex
+      || envelope.appPublicKeyHex.toLowerCase() !== session.appPublicKeyHex.toLowerCase()) {
+      throw protocolError("internal_error", "Connect envelope binding mismatch");
+    }
+    if (envelope.purpose === "intent" && content) {
+      const hash = envelope.fields[1];
+      if (!(hash instanceof Uint8Array) || bytesToHex(hash) !== bytesToHex(sha256Bytes(content))) {
+        throw protocolError("internal_error", "Connect envelope content commitment mismatch");
+      }
+    }
     const resolution = await this.resolveOwnerRuntime(session);
     if(resolution.crypto.signConnectEnvelope) {
       resolution.crypto.getIdentity();
@@ -4220,12 +4535,22 @@ export class ConnectServiceImpl implements ConnectService {
    *   - owner key 必须在 walletState 内可查，且 identityStatus === "ready"；
    *   - 业务文档 不可用时直接拒掉（fail-closed）。
    */
-  private async createLoginProof(session: ConnectSessionRecord, challenge: string | undefined) {
+  private async createLoginProof(session: ConnectSessionRecord, challenge: string | undefined, requestId: string) {
     if (challenge === undefined) return {};
-    const envelope = cborEncode([
-      "keymaster.connect.login-proof.v1", session.origin,
-      hexToBytes(session.ownerPublicKeyHex), session.networkIdentity.bsvNetwork, hexToBytes(challenge),
-    ]);
+    if (!session.appPublicKeyHex) throw protocolError("identity_required", "Verified app identity is required");
+    const iat = Math.floor(Date.now() / 1000);
+    const envelope = buildConnectEnvelope({
+      purpose: "login-proof",
+      appPublicKeyHex: session.appPublicKeyHex,
+      origin: session.origin,
+      walletPublicKeyHex: session.ownerPublicKeyHex,
+      network: session.networkIdentity.bsvNetwork,
+      requestId,
+      nonceHex: randomNonceHex(),
+      iat,
+      exp: iat + 300,
+      fields: [challenge.toLowerCase()],
+    });
     const signature = await this.signWithSessionOwner(session, envelope, "identity");
     return { loginProof: { envelope: toBinaryField(envelope, "application/cbor"), signature: toBinaryField(signature) } };
   }
@@ -4244,16 +4569,8 @@ export class ConnectServiceImpl implements ConnectService {
     if (!this.deps.storageRepository) {
       throw localFailure("internal_error", "connect.login: session storage unavailable");
     }
-    // 一次解析 claims 真值快照（与 identity.get 同语义，但不构造
-    // envelope / signature）。仅 user-provided claim 不在 builtin claim
-    // 里时落 "unresolved"，与现有 claim projection 行为一致。
-    //
-    // 不直接复用 buildClaimProjectionFromParams：它要求 params 是
-    // IdentityGetParams 类型；connect.login 没有 aud/iat/exp 语义，
-    // 只用 `claims` 列表走 builtin claim 解析。
-    const resolvedClaims = resolveClaims(params.claims, (name) =>
-      resolveBuiltinClaim(name, { activeKeyLabel: key.label })
-    );
+    // 登录回执只返回固定身份字段；请求索要的自定义 claim（如 key.label）不披露。
+    const resolvedClaims: Record<string, never> = {};
     // 可信来源属于 Receiver 上下文；login 只需文本及实际 claims，不做 proof/requirements 门禁。
     const now = Date.now();
     const sessionId = await this.connectBindingKey(key, rec.origin);
@@ -4278,7 +4595,7 @@ export class ConnectServiceImpl implements ConnectService {
     // 目录身份与版本检查先于授权提交：applicationIdentified 只做发布验证与目录
     // 归并，抛错时不创建会话、不设置当前授权，也不登记连接。
     await this.deps.applicationIdentified?.(rec.origin,permissionKeyFor(rec.origin,record.appPublicKeyHex),undefined,record.appDisplay,rec.verifiedPublication);
-    const loginProof = await this.createLoginProof(record, params.loginChallenge);
+    const loginProof = await this.createLoginProof(record, params.loginChallenge, rec.transportRequestId);
     this.assertWalletGeneration(rec);
     this.receiver.assertCurrent(rec.protocol);
     await this.deps.storageRepository.putConnectSession(record);
@@ -4477,7 +4794,7 @@ export class ConnectServiceImpl implements ConnectService {
     // 也不登记连接。
     await this.deps.applicationIdentified?.(rec.origin,verifiedAppHex,record.directoryUrl,rec.verifiedDisplay,rec.verifiedPublication);
     const now = Date.now();
-    const loginProof = await this.createLoginProof(session, params.loginChallenge);
+    const loginProof = await this.createLoginProof(session, params.loginChallenge, rec.transportRequestId);
     this.assertWalletGeneration(rec);
     this.receiver.assertCurrent(rec.protocol);
     const next: ConnectSessionRecord = { ...session, lastUsedAt: now };
@@ -4703,12 +5020,7 @@ export class ConnectServiceImpl implements ConnectService {
     return this.executeNewPayment(rec, rec.params as PaymentPayParams);
   }
 
-  private async executePaymentPrepare(rec: RequestRecord): Promise<ConnectPublic.PaymentPrepareResult> {
-    const { clientRequestId, walletPublicKeyHex, outputs, dataSignature } = rec.params as MethodParams<"payment.prepare">;
-    return this.executeNewPayment(rec, { clientRequestId, walletPublicKeyHex, outputs }, dataSignature);
-  }
-
-  private async executeNewPayment(rec: RequestRecord, params: PaymentPayParams, dataSignature?: ConnectPublic.PaymentDataSignature): Promise<ConnectPublic.PaymentPrepareResult> {
+  private async executeNewPayment(rec: RequestRecord, params: PaymentPayParams): Promise<PaymentPayResult> {
     const p2pkhService = this.currentP2pkhService();
     if (!p2pkhService?.prepareTransfer) throw protocolError("internal_error", "p2pkh service not available");
     const session = await this.requireConnectSession(rec, params.walletPublicKeyHex);
@@ -4731,7 +5043,7 @@ export class ConnectServiceImpl implements ConnectService {
       this.receiver.assertCurrent(rec.protocol);
       this.assertSessionOwnerIsActive(session);
     };
-    const requestDigest = paymentRequestDigest(identity, normalized, dataSignature);
+    const requestDigest = paymentRequestDigest(identity, normalized);
     const key = paymentRequestKey(identity, params.clientRequestId);
     const now = Date.now();
     const record: ProtocolConnectPaymentRecord = {
@@ -4745,6 +5057,7 @@ export class ConnectServiceImpl implements ConnectService {
       requestDigest,
       params: normalized,
       status: "pending",
+      ...(rec.activityOperationId ? { activityOperationId: rec.activityOperationId } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -4761,19 +5074,35 @@ export class ConnectServiceImpl implements ConnectService {
       if (claimed.record.requestDigest !== requestDigest) throw protocolError("id_conflict", "clientRequestId was already used with different payment facts");
       const existing = await this.refreshConnectPaymentFromSubmission(rec, claimed.record);
       rec.paymentStatus = existing.status;
-      return preparedPaymentResult(existing);
+      return paymentResultFromRecord(existing);
     }
     let current = claimed.record;
     let reservedPreviewId: string | undefined;
     let submissionStarted = false;
     try {
       assertBoundPayment();
+      // MAP v1：钱包按会话作者独立构造占位脚本并冻结计划；App 不传摘要/位置/签名。
+      const firstOutput = normalized.outputs[0];
+      const mapOutput = normalized.outputs.length === 1 && firstOutput && "protocol" in firstOutput
+        ? firstOutput as ConnectPublic.MapPublicationOutput
+        : undefined;
+      const authorHex = session.ownerPublicKeyHex.toLowerCase();
+      let mapPlan: { data: ConnectPublic.MapPublicationData; authorPublicKeyHex: string; scriptHex: string } | undefined;
+      let scriptOutputs: { amount: number; script: string }[];
+      if (mapOutput) {
+        const scriptHex = bytesToHex(buildMapPublicationScript(mapOutput.data, authorHex, MAP_SIGNATURE_PLACEHOLDER));
+        mapPlan = { data: mapOutput.data, authorPublicKeyHex: authorHex, scriptHex };
+        rec.mapPublicationPlan = mapPlan;
+        scriptOutputs = [{ amount: 0, script: scriptHex }];
+      } else {
+        scriptOutputs = (normalized.outputs as ConnectPublic.ScriptOutput[]).map(output => ({ amount: output.amount, script: output.script }));
+      }
       const preview = await p2pkhService.prepareTransfer({
         payment: {
-          dataSignature,
+          ...(mapPlan ? { mapPublication: { data: mapPlan.data, authorPublicKeyHex: authorHex } } : {}),
           paymentId: current.paymentId,
           clientRequestId: params.clientRequestId,
-          outputs: normalized.outputs.map(output => ({ amount: output.amount, script: output.script })),
+          outputs: scriptOutputs,
           appId: identity.appPublicKeyHex,
           appName: session.origin,
           origin: identity.origin,
@@ -4784,30 +5113,61 @@ export class ConnectServiceImpl implements ConnectService {
       assertBoundPayment();
       const payment = (preview as { payment?: import("@keymaster/contracts").P2pkhConnectPaymentPreview }).payment;
       if (!payment) throw new Error("Connect payment preview is missing its frozen plan");
-      let reservation: ProtocolConnectPaymentRecord["reservation"];
-      if (dataSignature) {
-        if (!preview.previewId || !preview.expiresAt) throw new Error("Staged payment reservation missing expiration");
-        // Use the serialized transaction's order, independent of allocation representation.
-        const inputs = Transaction.fromHex(preview.rawTxHex).inputs.map(input => ({
-          txid: input.sourceTXID!, vout: input.sourceOutputIndex,
-        }));
-        reservation = { dataSignature, expiresAt: preview.expiresAt, inputs, paymentPreview: payment };
-      }
       current = {
         ...current,
         allocationId: preview.managerAllocationId,
         previewId: preview.previewId,
-        ...(reservation ? { reservation } : {}),
         feeSatoshis: Number(payment.feeSats),
         changeSatoshis: Number(payment.changeAmountSats),
+        activityTotalSats: (() => { try { return (BigInt(payment.businessTotalSats) + BigInt(payment.feeSats)).toString(); } catch { return current.activityTotalSats; } })(),
         updatedAt: Date.now(),
       };
-      current = await storeConnectPaymentRecord(repo, current);
+      current = await this.storePayment(repo, current);
       assertBoundPayment();
-      if (reservation) return preparedPaymentResult(current);
-      await this.approvePayment(rec, payment, assertBoundPayment, true);
+      await this.approvePayment(rec, payment, assertBoundPayment, session, current.key);
       submissionStarted = true;
-      const submitted = await p2pkhService.submitTransfer(preview);
+      const completion = mapPlan ? {
+        signMapPublication: async (digestHex: string): Promise<string> => {
+          assertBoundPayment();
+          if (payment.mapDigest && payment.mapDigest.toLowerCase() !== digestHex.toLowerCase()) {
+            throw protocolError("internal_error", "MAP template digest mismatch");
+          }
+          if (!/^[0-9a-f]{64}$/iu.test(digestHex)) throw protocolError("internal_error", "Invalid MAP template digest");
+          const signer = await this.deps.vault.createActiveKeyCrypto();
+          try {
+            if (signer.getIdentity().publicKeyHex.toLowerCase() !== authorHex) {
+              throw protocolError("internal_error", "MAP signer identity mismatch");
+            }
+            const result = await signer.signDigest({ digest: hexToBytes(digestHex).buffer as ArrayBuffer, format: "compact" });
+            if (result.format !== "compact") throw protocolError("internal_error", "Invalid MAP signature format");
+            let signature = new Uint8Array(result.signature);
+            if (signature.length !== 64) throw protocolError("internal_error", "Invalid MAP signature");
+            // 规范为 low-S：(r, n-s) 与原签名对同一摘要同样有效。
+            const curveOrder = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+            let s = BigInt("0x" + bytesToHex(signature.subarray(32)));
+            if (s > curveOrder / 2n) {
+              s = curveOrder - s;
+              const sBytes = new Uint8Array(32);
+              let remaining = s;
+              for (let index = 31; index >= 0; index--) { sBytes[index] = Number(remaining & 0xffn); remaining >>= 8n; }
+              signature = new Uint8Array([...signature.subarray(0, 32), ...sBytes]);
+            }
+            assertBoundPayment();
+            return bytesToHex(signature);
+          } finally {
+            signer.dispose();
+          }
+        },
+        persistSigned: async (txid: string): Promise<void> => {
+          assertBoundPayment();
+          current = await this.storePayment(repo, {
+            ...current, txid, status: "signed_not_dispatched", updatedAt: Date.now(),
+          });
+          if (current.txid !== txid) throw new Error("Unable to persist the signed payment");
+          assertBoundPayment();
+        },
+      } : undefined;
+      const submitted = await p2pkhService.submitTransfer(preview, completion ? { completion } : undefined);
       return this.recordPaymentSubmission(rec, current, submitted);
     } catch (error) {
       if (!submissionStarted && reservedPreviewId) {
@@ -4817,23 +5177,233 @@ export class ConnectServiceImpl implements ConnectService {
     }
   }
 
+  /**
+   * 付款授权（唯一计数位置）：冻结预览金额校验 + 全输出识别 + 双额度判断。
+   * 自动或人工同意后，先在同一本地事务写入累计与已计入标记，再允许调用方签名；
+   * 任何必要写入失败都不产生签名。策略在等待期间变化时刷新人工确认。
+   */
   private async approvePayment(rec: RequestRecord, payment: import("@keymaster/contracts").P2pkhConnectPaymentPreview,
-    assertBoundPayment: () => void, allowAutomatic: boolean): Promise<void> {
+    assertBoundPayment: () => void, session: ConnectSessionRecord, paymentKey: string): Promise<void> {
     rec.paymentPreview = payment;
-    rec.autoApproved = allowAutomatic && (await readApplicationPermissions(this.deps.storageRepository, this.permKey(rec))).includes("payment.pay");
-    assertBoundPayment();
-    if (!rec.autoApproved) {
-      await this.askForExecutionApproval(rec);
+    const parseSats = (value: string): bigint => {
+      if (!/^(0|[1-9][0-9]*)$/u.test(value)) throw protocolError("internal_error", "Connect payment preview amounts are invalid");
+      return BigInt(value);
+    };
+    const businessTotal = parseSats(payment.businessTotalSats);
+    const feeSats = parseSats(payment.feeSats);
+    const changeSats = parseSats(payment.changeAmountSats);
+    void changeSats;
+    const businessOutputs = payment.outputs.filter(output => output.role === "business");
+    const businessSum = businessOutputs.reduce((sum, output) => sum + parseSats(output.valueSats), 0n);
+    if (businessSum !== businessTotal) throw protocolError("internal_error", "Connect payment preview amounts are inconsistent");
+    const actualSpend = businessTotal + feeSats;
+    const identification = identifyPayment(payment, {
+      network: session.networkIdentity.bsvNetwork,
+      walletPublicKeyHex: session.ownerPublicKeyHex,
+      origin: rec.origin,
+    }, rec.mapPublicationPlan ? { mapPlan: rec.mapPublicationPlan } : undefined);
+    const repo = this.deps.storageRepository;
+    if (!repo?.getConnectPaymentEntry || !repo.recordApplicationPaymentBudgetSpend || !repo.getApplicationAuthorizationSettings) {
+      throw protocolError("internal_error", "Connect payment budget storage is unavailable");
     }
-    assertBoundPayment();
+    const getPaymentEntry = repo.getConnectPaymentEntry!;
+    const parts = this.authorizationPartsForSession(session);
+    const serial = async <T>(fn: () => Promise<T>): Promise<T> => {
+      const settingsService = this.deps.settings;
+      if (!settingsService) return fn();
+      const leaseId = await settingsService.acquireBudgetLease();
+      try {
+        return await fn();
+      } finally {
+        await settingsService.releaseBudgetLease(leaseId);
+      }
+    };
+    const recordSpend = async (
+      effective: EffectiveApplicationAuthorizationSettings,
+      entry: { record: ProtocolConnectPaymentRecord; revision: number },
+      reset: boolean,
+      automatic: boolean,
+    ): Promise<void> => {
+      const stored = effective.settings;
+      const before = BigInt(stored.cumulativeUsedSats);
+      const after = reset ? actualSpend : before + actualSpend;
+      // 只从原始记录构造下一版本：额度覆盖保持原样（null 跟随不固化），仅更新累计与元数据。
+      const nextSettings: ApplicationAuthorizationSettings = {
+        ...stored,
+        cumulativeUsedSats: after.toString(),
+        updatedAt: Date.now(),
+      };
+      const counted: ProtocolConnectPaymentRecord = {
+        ...entry.record,
+        budgetCounted: true,
+        budgetActualSpendSats: actualSpend.toString(),
+        approval: automatic ? "automatic" : "manual",
+        updatedAt: Date.now(),
+      };
+      await repo.recordApplicationPaymentBudgetSpend!({
+        settings: nextSettings,
+        expectedSettingsRevision: stored.revision,
+        paymentRecord: counted,
+        expectedPaymentRevision: entry.revision,
+      });
+      rec.authorizationAudit = {
+        basis: automatic ? "payment-budget" : reset ? "manual-reset" : "manual",
+        settingsRevision: stored.revision + 1,
+        globalRevision: effective.globalRevision,
+        singleLimitSource: effective.singleLimitSource,
+        cumulativeLimitSource: effective.cumulativeLimitSource,
+        actualSpendSats: actualSpend.toString(),
+        cumulativeBeforeSats: before.toString(),
+        cumulativeAfterSats: after.toString(),
+        singleLimitSats: effective.singleLimitSats,
+        cumulativeLimitSats: effective.cumulativeLimitSats,
+        planDigest: payment.planDigest,
+        known: identification.known,
+      };
+    };
+    const applyCounted = (record: ProtocolConnectPaymentRecord) => {
+      rec.authorizationAudit = {
+        basis: record.approval === "automatic" ? "payment-budget" : "manual",
+        actualSpendSats: record.budgetActualSpendSats ?? actualSpend.toString(),
+        planDigest: payment.planDigest,
+        known: identification.known,
+      };
+      rec.autoApproved = record.approval === "automatic";
+    };
+    const isConflict = (error: unknown) => (error as { code?: string })?.code === "storage_conflict";
+    // 只比较与本决定相关的授权事实；修订号变化本身（无关设置推进）不重复审批。
+    const compositeOf = relevantBudgetFacts;
+    const sameComposite = sameRelevantBudgetFacts;
+    const evaluateFor = (effective: EffectiveApplicationAuthorizationSettings) => evaluatePaymentBudget({
+      actualSpendSats: actualSpend,
+      singleLimitSats: parseSats(effective.singleLimitSats),
+      cumulativeLimitSats: parseSats(effective.cumulativeLimitSats),
+      cumulativeUsedSats: parseSats(effective.settings.cumulativeUsedSats),
+      known: identification.known,
+    });
+    let chosen: ConnectApprovalDecision | undefined;
+    let displayed: ReturnType<typeof compositeOf> | undefined;
+    // 本付款一旦进入人工审批就不再回到自动分支：失效重审只能再人工确认。
+    let manualReviewStarted = false;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      assertBoundPayment();
+      let effective = await this.loadEffectiveAuthorizationSettings(parts);
+      assertBoundPayment();
+      let entry = await getPaymentEntry(paymentKey);
+      if (!entry) throw protocolError("internal_error", "Connect payment record is missing");
+      if (entry.record.budgetCounted) {
+        applyCounted(entry.record);
+        return;
+      }
+      if (chosen === undefined && shouldAutoApprove(manualReviewStarted, evaluateFor(effective).canAuto)) {
+        // 自动记账在串行边界内复读两层状态后判定；全局变化使不再自动时转人工。
+        const outcome = await serial(async (): Promise<
+          | { kind: "recorded" }
+          | { kind: "counted"; record: ProtocolConnectPaymentRecord }
+          | { kind: "manual"; effective: EffectiveApplicationAuthorizationSettings }
+          | { kind: "conflict" }
+        > => {
+          const fresh = await this.loadEffectiveAuthorizationSettings(parts);
+          assertBoundPayment();
+          const freshEntry = await getPaymentEntry(paymentKey);
+          if (!freshEntry) throw protocolError("internal_error", "Connect payment record is missing");
+          if (freshEntry.record.budgetCounted) return { kind: "counted", record: freshEntry.record };
+          if (!evaluateFor(fresh).canAuto) return { kind: "manual", effective: fresh };
+          await recordSpend(fresh, freshEntry, false, true);
+          return { kind: "recorded" };
+        }).catch((error: unknown) => {
+          if (isConflict(error)) return { kind: "conflict" } as const;
+          throw error;
+        });
+        if (outcome.kind === "recorded") {
+          rec.autoApproved = true;
+          assertBoundPayment();
+          return;
+        }
+        if (outcome.kind === "counted") {
+          applyCounted(outcome.record);
+          return;
+        }
+        if (outcome.kind === "manual") {
+          effective = outcome.effective;
+        } else {
+          continue;
+        }
+      }
+      if (chosen === undefined) {
+        const evaluation = evaluateFor(effective);
+        const used = BigInt(effective.settings.cumulativeUsedSats);
+        rec.paymentBudgetFacts = {
+          actualSpendSats: actualSpend.toString(),
+          businessTotalSats: businessTotal.toString(),
+          feeSats: feeSats.toString(),
+          changeSats: changeSats.toString(),
+          singleLimitSats: effective.singleLimitSats,
+          cumulativeLimitSats: effective.cumulativeLimitSats,
+          cumulativeBeforeSats: used.toString(),
+          cumulativeAfterApproveSats: (used + actualSpend).toString(),
+          cumulativeAfterResetSats: actualSpend.toString(),
+          overSingle: evaluation.overSingle,
+          overCumulative: evaluation.overCumulative,
+          allowReset: evaluation.allowReset,
+          known: identification.known,
+          unknownReasons: identification.unknownReasons,
+          ...(identification.summaryKind ? { summaryKind: identification.summaryKind } : {}),
+          businessType: identification.businessType,
+          ...(identification.mapData ? { mapPublication: identification.mapData } : {}),
+          settingsRevision: effective.settings.revision,
+          globalRevision: effective.globalRevision,
+          singleLimitSource: effective.singleLimitSource,
+          cumulativeLimitSource: effective.cumulativeLimitSource,
+        };
+        displayed = compositeOf(effective);
+        manualReviewStarted = true;
+        chosen = await this.askForExecutionApproval(rec);
+        assertBoundPayment();
+        continue;
+      }
+      // 人工决定记账同样在串行边界内复读：展示版本变化则废弃旧决定重新展示。
+      const outcome = await serial(async (): Promise<
+        | { kind: "recorded" }
+        | { kind: "counted"; record: ProtocolConnectPaymentRecord }
+        | { kind: "stale" }
+        | { kind: "conflict" }
+      > => {
+        const fresh = await this.loadEffectiveAuthorizationSettings(parts);
+        assertBoundPayment();
+        const freshEntry = await getPaymentEntry(paymentKey);
+        if (!freshEntry) throw protocolError("internal_error", "Connect payment record is missing");
+        if (freshEntry.record.budgetCounted) return { kind: "counted", record: freshEntry.record };
+        if (!displayed || !sameComposite(compositeOf(fresh), displayed)) return { kind: "stale" };
+        await recordSpend(fresh, freshEntry, chosen === "approve-reset-cumulative", false);
+        return { kind: "recorded" };
+      }).catch((error: unknown) => {
+        if (isConflict(error)) return { kind: "conflict" } as const;
+        throw error;
+      });
+      if (outcome.kind === "recorded") {
+        rec.autoApproved = false;
+        assertBoundPayment();
+        return;
+      }
+      if (outcome.kind === "counted") {
+        applyCounted(outcome.record);
+        return;
+      }
+      if (outcome.kind === "stale") {
+        chosen = undefined;
+        continue;
+      }
+    }
+    throw protocolError("internal_error", "Connect payment budget recording conflict");
   }
 
-  private async askForExecutionApproval(rec: RequestRecord, onApproved?: () => void): Promise<void> {
+  private async askForExecutionApproval(rec: RequestRecord, onApproved?: (decision: ConnectApprovalDecision) => void): Promise<ConnectApprovalDecision> {
     this.receiver.assertCurrent(rec.protocol);
     rec.autoApproved = false;
-    const ask = () => new Promise<boolean>(resolve => {
+    const ask = () => new Promise<ConnectApprovalDecision | "reject">(resolve => {
       rec.paymentApproval = approved => {
-        if (approved) onApproved?.();
+        if (approved !== "reject") onApproved?.(approved);
         resolve(approved);
       };
       this.setRecordPhase(rec.recordId, "confirming");
@@ -4841,9 +5411,10 @@ export class ConnectServiceImpl implements ConnectService {
       this.startConfirmTimeout(rec.recordId, timeout.initialSeconds, timeout.startedFromFallback);
       this.emit(); this.emitFeed();
     });
-    const approved = await (rec.executionLease ? rec.executionLease.waitForUser(ask) : ask());
-    if (!approved) throw protocolError("user_rejected", "Operation was not approved");
+    const decision = await (rec.executionLease ? rec.executionLease.waitForUser(ask) : ask());
+    if (decision === "reject") throw protocolError("user_rejected", "Operation was not approved");
     this.setRecordPhase(rec.recordId, "executing");
+    return decision;
   }
 
   private async executeChainHeight(rec: RequestRecord): Promise<MethodResult<"chain.get_height">> {
@@ -4960,92 +5531,6 @@ export class ConnectServiceImpl implements ConnectService {
     });
   }
 
-  private readonly committingPayments = new Map<string, RequestRecord>();
-
-  private async executePaymentReservation(rec: RequestRecord, commit: boolean): Promise<ConnectPublic.PaymentPayResult> {
-    const params = rec.params as MethodParams<"payment.commit">;
-    const session = await this.requireConnectSession(rec, params.walletPublicKeyHex);
-    const assertBound = () => {
-      this.assertWalletGeneration(rec);
-      this.receiver.assertCurrent(rec.protocol);
-      this.assertSessionOwnerIsActive(session);
-    };
-    const repo = this.deps.storageRepository;
-    const service = this.currentP2pkhService();
-    if (!repo?.getConnectPayment || !service?.cancelTransfer || !service.commitPayment) throw protocolError("internal_error", "Payment reservations unavailable");
-    const key = paymentRequestKey({
-      origin: rec.origin, ownerPublicKeyHex: session.ownerPublicKeyHex.toLowerCase(),
-      network: session.networkIdentity.bsvNetwork, appPublicKeyHex: permissionKeyFor(rec.origin, session.appPublicKeyHex),
-    }, params.clientRequestId);
-    const found = await repo.getConnectPayment(key);
-    assertBound();
-    if (!found?.reservation || found.previewId !== params.reservationId) {
-      throw protocolError("payment_not_found", "Payment reservation was not found for this identity");
-    }
-    let current = found;
-    const planned = found.reservation;
-    const previewId = params.reservationId;
-    const signingObjectHex = commit ? bytesToHex(new Uint8Array(params.signingObject.bytes)) : undefined;
-    current = await this.refreshConnectPaymentFromSubmission(rec, current);
-    if (commit && current.status === "pending" && planned.dataSignature &&
-        signingObjectHex !== bytesToHex(paymentSigningObject(planned.dataSignature, planned.inputs))) {
-      throw protocolError("invalid_request", "Payment signing object does not match the reserved plan");
-    }
-    if (commit && (current.status === "unknown" || current.status === "signed_not_dispatched")) {
-      assertBound();
-      const retried = await service.retryPayment?.(current.paymentId);
-      return retried ? this.recordPaymentSubmission(rec, current, retried) : paymentResultFromRecord(current);
-    }
-    if (!commit || !planned.dataSignature || planned.expiresAt <= Date.now()) {
-      assertBound();
-      if (current.status === "pending" && await service.cancelTransfer(previewId)) {
-        current = await storeConnectPaymentRecord(repo, { ...current, status: "not_signed", reason: "cancelled", updatedAt: Date.now() });
-        const inReview = this.committingPayments.get(key);
-        if (inReview?.paymentApproval) {
-          this.clearConfirmTimeout(inReview.recordId);
-          const complete = inReview.paymentApproval;
-          inReview.paymentApproval = undefined;
-          complete(false);
-        }
-      }
-      return paymentResultFromRecord(await this.refreshConnectPaymentFromSubmission(rec, current));
-    }
-    if (current.status !== "pending" || this.committingPayments.has(key)) return paymentResultFromRecord(current);
-    this.committingPayments.set(key, rec);
-    let submissionStarted = false;
-    try {
-      await this.approvePayment(rec, planned.paymentPreview, assertBound, false);
-      await this.requireConnectSession(rec, rec.walletPublicKeyHex);
-      current = await this.refreshConnectPaymentFromSubmission(rec, current);
-      assertBound();
-      if (current.status !== "pending") return paymentResultFromRecord(current);
-      submissionStarted = true;
-      const submitted = await service.commitPayment(previewId, {
-        signingObjectHex: signingObjectHex!,
-        persistSigned: async txid => {
-          await this.requireConnectSession(rec, rec.walletPublicKeyHex);
-          assertBound();
-          current = await storeConnectPaymentRecord(repo, {
-            ...current, txid, status: "signed_not_dispatched", updatedAt: Date.now(),
-          });
-          if (current.txid !== txid) throw new Error("Unable to persist the signed payment");
-          assertBound();
-        },
-      });
-      return this.recordPaymentSubmission(rec, current, submitted);
-    } catch (error) {
-      if (!submissionStarted) {
-        await service.cancelTransfer(previewId).catch(error => console.warn("Connect reservation cleanup failed", error));
-      } else {
-        const actual = await this.refreshConnectPaymentFromSubmission(rec, current).catch(() => current);
-        if (actual.status !== "pending") return paymentResultFromRecord(actual);
-      }
-      return this.recordPaymentFailure(rec, current, submissionStarted, error);
-    } finally {
-      this.committingPayments.delete(key);
-    }
-  }
-
   private async recordPaymentSubmission(rec: RequestRecord, current: ProtocolConnectPaymentRecord,
     submitted: Awaited<ReturnType<P2pkhProtocolAdapter["submitTransfer"]>>): Promise<PaymentPayResult> {
     const repo = this.deps.storageRepository!;
@@ -5065,7 +5550,7 @@ export class ConnectServiceImpl implements ConnectService {
       ...(reason ? { reason: reason.slice(0, 256) } : {}),
       updatedAt: Date.now(),
     };
-    current = await storeConnectPaymentRecord(repo, current);
+    current = await this.storePayment(repo, current);
     rec.paymentStatus = current.status;
     if (this.isTerminalPhase(rec.phase)) await this.persistFeedCommandFor(rec);
     return paymentResultFromRecord(current);
@@ -5078,7 +5563,7 @@ export class ConnectServiceImpl implements ConnectService {
       reason: (error instanceof Error ? error.message : String(error)).slice(0, 256),
       updatedAt: Date.now(),
     };
-    current = await storeConnectPaymentRecord(this.deps.storageRepository!, current);
+    current = await this.storePayment(this.deps.storageRepository!, current);
     rec.paymentStatus = current.status;
     if (this.isTerminalPhase(rec.phase)) await this.persistFeedCommandFor(rec);
     return paymentResultFromRecord(current);
@@ -5099,15 +5584,12 @@ export class ConnectServiceImpl implements ConnectService {
     await assertAuthorized();
     const manager = value;
     if (manager.status === "not_found") {
-      if (record.status === "pending" && record.reservation && record.reservation.expiresAt <= Date.now() && !record.txid) {
-        return storeConnectPaymentRecord(this.deps.storageRepository!, { ...record, status: "not_signed", reason: "cancelled", updatedAt: Date.now() });
-      }
       return record;
     }
     if (manager.status === "pending" && record.txid) throw protocolError("id_conflict", "Signed payment lost its transaction exact");
     if (manager.status === "not_signed" && (record.txid || record.status === "signed_not_dispatched" || record.release)) throw protocolError("id_conflict", "Unsigned release contradicts signed payment facts");
     if ((record.allocationId && manager.allocationId && manager.allocationId !== record.allocationId) || (record.txid && manager.txid && manager.txid !== record.txid.toLowerCase())) throw protocolError("id_conflict", "Payment transaction identity/exact mismatch");
-    if (record.reservation && manager.txid && (manager.status === "unknown" || manager.status === "signed_not_dispatched")) {
+    if (manager.txid && (manager.status === "unknown" || manager.status === "signed_not_dispatched")) {
       const woc = this.deps.getChain?.();
       if (woc && sameNetworkIdentity(woc.identity, record.networkIdentity)) {
         try {
@@ -5115,7 +5597,7 @@ export class ConnectServiceImpl implements ConnectService {
           const seen = await woc.getTransactionObservation(manager.txid, opts);
           if (seen.observation && calcTxidFromRawTxHex(await woc.getRawTransaction(manager.txid, opts)) === manager.txid) {
             await assertAuthorized();
-            return storeConnectPaymentRecord(this.deps.storageRepository!, {
+            return this.storePayment(this.deps.storageRepository!, {
               ...record, txid: manager.txid, status: "accepted", reason: undefined, updatedAt: Date.now(),
             });
           }
@@ -5125,7 +5607,7 @@ export class ConnectServiceImpl implements ConnectService {
         }
       }
     }
-    const updated = await storeConnectPaymentRecord(this.deps.storageRepository!, {
+    const updated = await this.storePayment(this.deps.storageRepository!, {
       ...record, status: manager.status,
       allocationId: manager.allocationId ?? record.allocationId,
       ...(manager.txid ? { txid: manager.txid } : {}),
@@ -5176,7 +5658,7 @@ export class ConnectServiceImpl implements ConnectService {
       try {
         const raw = await this.currentP2pkhService()!.getRawTransaction!(record.txid);
         if (calcTxidFromRawTxHex(raw).toLowerCase() === record.txid.toLowerCase()) {
-          record = await storeConnectPaymentRecord(repo, { ...record, status: "accepted" as const, updatedAt: Date.now() });
+          record = await this.storePayment(repo, { ...record, status: "accepted" as const, updatedAt: Date.now() });
         }
       } catch {
         // Not observed yet (or WoC unavailable): keep the existing state.
@@ -5978,7 +6460,7 @@ export class ConnectServiceImpl implements ConnectService {
     this.receiver.sendEvent(target, origin, message);
   }
 
-  private postMessage(target: Window, origin: string, message: ProtocolResultMessage): void {
+  private postMessage(target: Window, origin: string, message: unknown): void {
     if (this.deps.postResult) {
       this.deps.postResult(target, origin, message);
       return;
@@ -6149,8 +6631,14 @@ export class ConnectServiceImpl implements ConnectService {
       id: rec.recordId,
       ...(rec.applicationKey ? { applicationKey: rec.applicationKey } : {}),
       ...(rec.manualApprovedAt ? { manualApprovedAt: rec.manualApprovedAt } : {}),
-      ...(rec.paymentPreview ? { paymentPreview: rec.paymentPreview } : {}),
+      // 活动卡片持有完整预览；终止态（即将落盘的历史）只保留摘要，脚本正文不入普通历史。
+      ...(rec.paymentPreview ? (isTerminal
+        ? { paymentPreviewSummary: paymentPreviewHistorySummary(rec.paymentPreview) }
+        : { paymentPreview: rec.paymentPreview }) : {}),
       ...(rec.paymentStatus ? { paymentStatus: rec.paymentStatus } : {}),
+      ...((rec.approvalRevision ?? 0) > 0 ? { approvalRevision: rec.approvalRevision } : {}),
+      ...(rec.authorizationAudit ? { authorization: rec.authorizationAudit } : {}),
+      ...(rec.paymentBudgetFacts ? { paymentBudget: rec.paymentBudgetFacts } : {}),
       origin: rec.origin,
       requestId: rec.transportRequestId,
       method: rec.method,
@@ -6194,9 +6682,459 @@ export class ConnectServiceImpl implements ConnectService {
   private setRecordPhase(recordId: string, phase: ProtocolCommandPhase): void {
     const rec = this.requestsByRecordId.get(recordId);
     if (!rec) return;
+    if (phase === "confirming" && rec.phase !== "confirming") {
+      rec.approvalRevision = (rec.approvalRevision ?? 0) + 1;
+    }
     rec.phase = phase;
     rec.updatedAt = Date.now();
     this.writeFeedCommandFor(rec);
+  }
+
+  /* ============== 应用活动永久记录（报文与负载分离） ============== */
+
+  /** 活动快照只允许 JSON 值；意外的二进制按大小占位，绝不写入正文或编码副本。 */
+  private sanitizeActivityMessage(value: unknown): unknown {
+    if (value instanceof ArrayBuffer) return { $binaryOmitted: true, size: value.byteLength };
+    if (value instanceof Uint8Array) return { $binaryOmitted: true, size: value.byteLength };
+    if (Array.isArray(value)) return value.map((item) => this.sanitizeActivityMessage(item));
+    if (value !== null && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+        .map(([key, item]) => [key, this.sanitizeActivityMessage(item)]));
+    }
+    return value;
+  }
+
+  private activitySnapshot(message: Record<string, unknown>): Record<string, unknown> {
+    return this.sanitizeActivityMessage(structuredClone(message)) as Record<string, unknown>;
+  }
+
+  private activityNewId(prefix: string): string {
+    return `${prefix}-${this.deps.generateId?.() ?? crypto.randomUUID()}`;
+  }
+
+  private activityNetworkIdentity(value: unknown): NetworkIdentity | undefined {
+    if (value === null || typeof value !== "object") return undefined;
+    const candidate = value as { bsvNetwork?: unknown; publicKeyHex?: unknown };
+    return candidate.bsvNetwork === "main" || candidate.bsvNetwork === "test"
+      ? (value as NetworkIdentity)
+      : undefined;
+  }
+
+  private async queueActivityWrite(sessionId: string, write: () => Promise<void>): Promise<void> {
+    const prior = this.activityWriteChains.get(sessionId) ?? Promise.resolve();
+    const next = prior.then(write, write);
+    this.activityWriteChains.set(sessionId, next);
+    try {
+      await next;
+    } finally {
+      if (this.activityWriteChains.get(sessionId) === next) this.activityWriteChains.delete(sessionId);
+    }
+  }
+
+  private storePayment(repo: NonNullable<ConnectServiceDeps["storageRepository"]>, record: ProtocolConnectPaymentRecord) {
+    return storeConnectPaymentRecord(repo, record, async (storage, stored) => {
+      if (!stored.activityOperationId) return;
+      const op = await storage.getActivityOperation?.(stored.activityOperationId);
+      if (!op) return;
+      await this.queueActivityWrite(op.sessionId, async () => {
+        // 同一付款可由另一会话查询，排队后重读最终落盘状态。
+        const latest = await storage.getConnectPayment?.(stored.key) ?? stored;
+        if (!await syncPaymentActivityStats(storage, latest)) return;
+        const session = this.activitySessions.get(op.sessionId) ?? await storage.getActivitySession?.(op.sessionId);
+        this.emitActivityChanged(session ?? undefined, op.id);
+      });
+    });
+  }
+
+  /** 活动记录修订通知（仅标识）：Nowait，宿主侧据此增量刷新详情页，禁止广播正文。 */
+  private emitActivityChanged(session: ApplicationActivitySessionRecord | undefined, operationId?: string): void {
+    if (!session || !this.deps.onActivityChanged) return;
+    try {
+      this.deps.onActivityChanged({ applicationKey: session.appPublicKeyHex, sessionId: session.id, operationId });
+    } catch { /* 通知失败不影响业务与记录本身 */ }
+  }
+
+  /** 创建永久活动会话（主表）并写入内存镜像；ID 独立于 bindingId/authorizationId。 */
+  private async createActivitySession(input: {
+    origin: string;
+    network?: "main" | "test";
+    bindingId?: string;
+    appPublicKeyHex?: string;
+    appName?: string;
+    appVersion?: string;
+    walletPublicKeyHex?: string;
+    status?: ApplicationActivitySessionRecord["status"];
+    endedAt?: number;
+    endReason?: string;
+  }): Promise<ApplicationActivitySessionRecord> {
+    const repository = this.deps.storageRepository!;
+    const record: ApplicationActivitySessionRecord = {
+      id: this.activityNewId("activity-session"),
+      origin: input.origin,
+      ...(input.network ? { network: input.network } : {}),
+      ...(input.bindingId ? { bindingId: input.bindingId } : {}),
+      ...(input.appPublicKeyHex ? { appPublicKeyHex: input.appPublicKeyHex } : {}),
+      ...(input.appName ? { appName: input.appName } : {}),
+      ...(input.appVersion ? { appVersion: input.appVersion } : {}),
+      ...(input.walletPublicKeyHex ? { walletPublicKeyHex: input.walletPublicKeyHex } : {}),
+      startedAt: Date.now(),
+      ...(input.endedAt !== undefined ? { endedAt: input.endedAt } : {}),
+      status: input.status ?? "establishing",
+      ...(input.endReason ? { endReason: input.endReason } : {}),
+    };
+    await repository.putActivitySession!(record);
+    this.activitySessions.set(record.id, record);
+    if (record.bindingId) this.activitySessionByBinding.set(record.bindingId, record.id);
+    if (record.status === "establishing" || record.status === "connected") this.activityOpenSessions.add(record.id);
+    this.emitActivityChanged(record);
+    return record;
+  }
+
+  /** 回填/结束会话（主表）；已终态会话不覆盖其结束状态与原因。 */
+  private async updateActivitySession(id: string, patch: Partial<ApplicationActivitySessionRecord>): Promise<ApplicationActivitySessionRecord | null> {
+    const repository = this.deps.storageRepository;
+    if (!repository?.putActivitySession) return this.activitySessions.get(id) ?? null;
+    const current = this.activitySessions.get(id) ?? (repository.getActivitySession ? await repository.getActivitySession(id) : null);
+    if (!current) return null;
+    if (current.status === "ended" || current.status === "failed" || current.status === "interrupted") {
+      this.activitySessions.set(id, current);
+      return current;
+    }
+    const next: ApplicationActivitySessionRecord = { ...current, ...patch, id: current.id };
+    await repository.putActivitySession(next);
+    this.emitActivityChanged(next);
+    this.activitySessions.set(id, next);
+    if (next.bindingId) this.activitySessionByBinding.set(next.bindingId, id);
+    if (next.status === "establishing" || next.status === "connected") this.activityOpenSessions.add(id);
+    else this.activityOpenSessions.delete(id);
+    return next;
+  }
+
+  /** 窗口关闭/重置/锁定：结束本服务内全部未结束活动会话（尽力写入，不阻塞生命周期）。 */
+  private endOpenActivitySessions(reason: string): void {
+    const repository = this.deps.storageRepository;
+    if (!repository?.putActivitySession) return;
+    const at = Date.now();
+    for (const id of [...this.activityOpenSessions]) {
+      const session = this.activitySessions.get(id);
+      this.activityOpenSessions.delete(id);
+      if (session?.bindingId && this.activitySessionByBinding.get(session.bindingId) === id) {
+        this.activitySessionByBinding.delete(session.bindingId);
+      }
+      if (!session) continue;
+      const next: ApplicationActivitySessionRecord = { ...session, status: "ended", endedAt: at, endReason: reason };
+      this.activitySessions.set(id, next);
+      void repository.putActivitySession(next).catch((err) => {
+        console.error("[protocol.activity] session end record failed", {
+          id, reason, error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+  }
+
+  /**
+   * 解析本次调用所属的永久活动会话：
+   * login/launch 新建独立会话（登录本身是第一条操作）；
+   * 后续调用按 Receiver bindingId 继承已建连会话（内存映射 → 仓按绑定查）；
+   * 锁定后续行等无活动会话但绑定仍有效时，以运行时已验证会话为据新建续行会话。
+   */
+  private async resolveActivitySession(context: ReceiverRequest): Promise<ApplicationActivitySessionRecord> {
+    const repository = this.deps.storageRepository!;
+    const network = context.networkIdentity?.bsvNetwork === "main" || context.networkIdentity?.bsvNetwork === "test"
+      ? context.networkIdentity.bsvNetwork : undefined;
+    if (context.method === "connect.login" || context.method === "connect.launch") {
+      return this.createActivitySession({ origin: context.origin, network });
+    }
+    const bindingId = typeof context.bindingId === "string" && context.bindingId ? context.bindingId : undefined;
+    if (bindingId) {
+      const mappedId = this.activitySessionByBinding.get(bindingId);
+      const mapped = mappedId ? this.activitySessions.get(mappedId) : undefined;
+      if (mapped && (mapped.status === "establishing" || mapped.status === "connected")) return mapped;
+      const stored = repository.getActivitySessionByBinding ? await repository.getActivitySessionByBinding(bindingId) : null;
+      if (stored && (stored.status === "establishing" || stored.status === "connected")) {
+        this.activitySessions.set(stored.id, stored);
+        this.activitySessionByBinding.set(bindingId, stored.id);
+        this.activityOpenSessions.add(stored.id);
+        return stored;
+      }
+      // 绑定仍有效但无打开的活动会话（锁定后续行/服务重启）：以运行时会话已验证身份新建。
+      let runtime: ConnectSessionRecord | null = null;
+      try {
+        runtime = context.networkIdentity ? await this.fetchSessionForBinding(context.networkIdentity, context.origin) : null;
+      } catch { runtime = null; }
+      return this.createActivitySession({
+        origin: context.origin,
+        network,
+        bindingId,
+        status: runtime ? "connected" : "establishing",
+        ...(runtime?.appPublicKeyHex ? { appPublicKeyHex: runtime.appPublicKeyHex } : {}),
+        ...(runtime?.appDisplay?.name ? { appName: runtime.appDisplay.name } : {}),
+        ...(runtime?.ownerPublicKeyHex ? { walletPublicKeyHex: runtime.ownerPublicKeyHex } : {}),
+        ...(runtime?.networkIdentity?.bsvNetwork ? { network: runtime.networkIdentity.bsvNetwork } : {}),
+      });
+    }
+    return this.createActivitySession({ origin: context.origin, network });
+  }
+
+  /**
+   * 接收验证后的请求在授权与执行前先落盘（只存封包报文快照，不含 payload 正文）。
+   * 仓不可用时跳过记录（无处可写）；仓可用而写入失败则停止执行并显式报错。
+   * 所有调用（含 domain.* 直通路径）直接从永久活动会话取得归属，不再依赖请求对象反查。
+   */
+  private async recordActivityRequest(context: ReceiverRequest): Promise<boolean> {
+    const repository = this.deps.storageRepository;
+    if (!repository?.putActivitySession || !repository?.putActivityOperation) return true;
+    try {
+      const session = await this.resolveActivitySession(context);
+      const record: ApplicationActivityOperationRecord = {
+        id: this.activityNewId("activity-op"),
+        sessionId: session.id,
+        kind: "call",
+        requestId: context.id,
+        method: context.method,
+        networkIdentity: context.networkIdentity,
+        receivedAt: Date.now(),
+        requestMessage: this.activitySnapshot(context.messageSnapshot)
+      };
+      this.activityByContext.set(context, record.id);
+      this.activitySessionByContext.set(context, session.id);
+      await repository.putActivityOperation(record);
+      this.emitActivityChanged(session, record.id);
+      return true;
+    } catch (err) {
+      console.error("[protocol.activity] request record failed; execution stopped", {
+        origin: context.origin,
+        method: context.method,
+        error: err instanceof Error ? err.message : String(err)
+      });
+      try { this.receiver.replyError(context, { code: "internal_error", message: "Activity recording unavailable" }); } catch { /* 通道已关闭时无回复目标。 */ }
+      return false;
+    }
+  }
+
+  /**
+   * Receiver 实际发出的结果/错误/事件报文回填同一活动记录。
+   * 记录失败只留诊断日志，不回滚已发生的业务（结果未知由后续终态合并核实）。
+   */
+  private handleActivityMessageSent(info: {
+    kind: "result" | "event";
+    context: ReceiverRequest | null;
+    target: unknown;
+    origin: string;
+    message: Record<string, unknown>;
+  }): void {
+    // 登录/启动成功签发 bindingId 时同步登记「绑定 → 永久会话」，再进入异步回填：
+    // 紧随其后的首条事件（高度推送）按绑定即可解析会话，不因回填的数据库读取等待丢失。
+    let sessionId: string | undefined;
+    if (info.kind === "result" && info.context &&
+      (info.context.method === "connect.login" || info.context.method === "connect.launch") &&
+      info.message.ok === true && typeof info.message.bindingId === "string" && info.message.bindingId) {
+      sessionId = this.activitySessionByContext.get(info.context);
+      if (sessionId) {
+        this.activitySessionByBinding.set(info.message.bindingId, sessionId);
+        const cached = this.activitySessions.get(sessionId);
+        if (cached && (cached.status === "establishing" || cached.status === "connected")) {
+          this.activitySessions.set(sessionId, { ...cached, bindingId: info.message.bindingId, status: "connected" });
+          this.activityOpenSessions.add(sessionId);
+        }
+      }
+    }
+    sessionId ??= info.context ? this.activitySessionByContext.get(info.context) : undefined;
+    if (info.kind === "event" && typeof info.message.bindingId === "string" && info.message.bindingId) {
+      sessionId ??= this.activitySessionByBinding.get(info.message.bindingId);
+    }
+    const run = () => this.recordActivitySent(info).catch((err) => {
+      console.error("[protocol.activity] sent message record failed", {
+        kind: info.kind,
+        origin: info.origin,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    });
+    if (sessionId) {
+      // 同一会话的结果回填、事件记录与结束处理串行执行，避免并发覆盖活动事实。
+      void this.queueActivityWrite(sessionId, run);
+    } else {
+      void run();
+    }
+  }
+
+  private async recordActivitySent(info: {
+    kind: "result" | "event";
+    context: ReceiverRequest | null;
+    origin: string;
+    message: Record<string, unknown>;
+  }): Promise<void> {
+    const repository = this.deps.storageRepository;
+    if (!repository?.putActivityOperation || !repository?.putActivitySession) return;
+    const message = info.message;
+    if (info.kind === "event") {
+      const eventName = typeof message.event === "string" ? message.event : undefined;
+      if (eventName !== "channel.message_received" && eventName !== "chain.height_changed") return;
+      const bindingId = typeof message.bindingId === "string" && message.bindingId ? message.bindingId : undefined;
+      if (!bindingId) return;
+      // 事件只发往当前有效绑定；按绑定解析其永久活动会话（不反查请求对象猜归属）。
+      let session = this.activitySessions.get(this.activitySessionByBinding.get(bindingId) ?? "");
+      if (!session || (session.status !== "establishing" && session.status !== "connected")) {
+        const stored = repository.getActivitySessionByBinding ? await repository.getActivitySessionByBinding(bindingId) : null;
+        session = stored && (stored.status === "establishing" || stored.status === "connected") ? stored : undefined;
+        if (session) {
+          this.activitySessions.set(session.id, session);
+          this.activitySessionByBinding.set(bindingId, session.id);
+          this.activityOpenSessions.add(session.id);
+        }
+      }
+      if (!session) return;
+      const eventOpId = this.activityNewId("activity-event");
+      await repository.putActivityOperation({
+        id: eventOpId,
+        sessionId: session.id,
+        kind: "event",
+        method: eventName,
+        networkIdentity: this.activityNetworkIdentity(message.networkIdentity),
+        receivedAt: Date.now(),
+        eventMessage: this.activitySnapshot(message),
+        outcome: "succeeded"
+      });
+      this.emitActivityChanged(session, eventOpId);
+      return;
+    }
+    // 无已验证上下文的结果来自 Receiver 接受阶段拒绝：只记安全上下文与错误码，不挂自报 App。
+    if (!info.context) {
+      if (message.ok !== false) return;
+      const errorCode = (message.error as { code?: unknown } | undefined)?.code;
+      const at = Date.now();
+      const session = await this.createActivitySession({
+        origin: info.origin,
+        status: "failed",
+        endedAt: at,
+        endReason: typeof errorCode === "string" ? errorCode : "receiver_reject",
+      });
+      const rejectOpId = this.activityNewId("activity-op");
+      await repository.putActivityOperation({
+        id: rejectOpId,
+        sessionId: session.id,
+        kind: "call",
+        ...(typeof message.id === "string" ? { requestId: message.id } : {}),
+        receivedAt: at,
+        finishedAt: at,
+        resultMessage: this.activitySnapshot(message),
+        outcome: "failed",
+        facts: { source: "receiver_reject", ...(typeof errorCode === "string" ? { errorCode } : {}) }
+      });
+      this.emitActivityChanged(session, rejectOpId);
+      return;
+    }
+    const context = info.context;
+    const rec = this.requestByContext.get(context);
+    const activityId = this.activityByContext.get(context);
+    if (!activityId || !repository.getActivityOperation) return;
+    const existing = await repository.getActivityOperation(activityId);
+    if (!existing) return;
+    const errorCode = (message.error as { code?: unknown } | undefined)?.code;
+    const outcome: ApplicationActivityOperationRecord["outcome"] = message.ok === true
+      ? "succeeded"
+      : errorCode === "user_rejected" ? "rejected"
+      : typeof errorCode === "string" && errorCode.includes("cancel") ? "canceled"
+      : "failed";
+    const at = Date.now();
+    // 登录/启动完成或失败时回填会话：验证过的 App 身份、钱包与绑定；
+    // 未经验证（无发布证明验证结果）的失败登录不归属任何 App。
+    const replyBindingId = typeof message.bindingId === "string" && message.bindingId ? message.bindingId : undefined;
+    if (context.method === "connect.login" || context.method === "connect.launch") {
+      const succeeded = message.ok === true;
+      await this.updateActivitySession(existing.sessionId, {
+        ...(replyBindingId ? { bindingId: replyBindingId } : {}),
+        ...(rec?.verifiedAppPublicKeyHex ? { appPublicKeyHex: rec.verifiedAppPublicKeyHex } : {}),
+        ...(rec?.verifiedDisplay?.name ? { appName: rec.verifiedDisplay.name } : {}),
+        ...(rec?.verifiedPublication?.appVersion ? { appVersion: rec.verifiedPublication.appVersion } : {}),
+        ...(rec?.ownerPublicKeyHex ? { walletPublicKeyHex: rec.ownerPublicKeyHex } : {}),
+        ...(context.networkIdentity?.bsvNetwork ? { network: context.networkIdentity.bsvNetwork } : {}),
+        ...(succeeded ? { status: "connected" as const } : { status: "failed" as const, endedAt: at, endReason: typeof errorCode === "string" ? errorCode : "login_failed" }),
+      });
+    } else if (context.method === "connect.logout" && message.ok === true) {
+      await this.updateActivitySession(existing.sessionId, { status: "ended", endedAt: at, endReason: "logout" });
+    } else {
+      // 已验证会话上的后续调用：会话仍在建立中且无绑定（未登录调用）随结果失败收口，
+      // 不留可被下次重启误标中断、也不与同源其他窗口串组。
+      const session = this.activitySessions.get(existing.sessionId);
+      if (session?.status === "establishing" && !session.bindingId && !replyBindingId) {
+        await this.updateActivitySession(existing.sessionId, {
+          status: "failed", endedAt: at,
+          endReason: typeof errorCode === "string" ? errorCode : outcome,
+        });
+      }
+    }
+    const facts = { ...(existing.facts ?? {}) };
+    // 实际支出/待核实金额不在回执到达时猜测：由终态命令的 paymentStatus 在合并事实时定级。
+    await repository.putActivityOperation({
+      ...existing,
+      resultMessage: this.activitySnapshot(message),
+      finishedAt: at,
+      outcome,
+      facts,
+    });
+    this.emitActivityChanged(this.activitySessions.get(existing.sessionId), existing.id);
+  }
+
+  /** 终态命令记录的决定事实合并进同一活动操作（不覆盖已回填的双向报文）；与同会话结果回填串行。 */
+  private async mergeActivityFacts(record: ProtocolCommandRecord): Promise<void> {
+    const sessionId = this.requestsByRecordId.get(record.id)?.activitySessionId;
+    if (sessionId) {
+      return this.queueActivityWrite(sessionId, () => this.mergeActivityFactsNow(record));
+    }
+    await this.mergeActivityFactsNow(record);
+  }
+
+  private async mergeActivityFactsNow(record: ProtocolCommandRecord): Promise<void> {
+    const repository = this.deps.storageRepository;
+    if (!repository?.putActivityOperation || !repository.getActivityOperation) return;
+    const rec = this.requestsByRecordId.get(record.id);
+    const activityId = rec?.activityOperationId;
+    if (!activityId) return;
+    const existing = await repository.getActivityOperation(activityId);
+    if (!existing) return;
+    const source = record as unknown as Record<string, unknown>;
+    const picked = ["phase", "decision", "status", "autoApproved", "manualApprovedAt", "paymentStatus",
+      "paymentBudget", "authorization", "approvalRevision", "errorCode", "walletPublicKeyHex",
+      "ownerPublicKeyHex", "applicationKey", "amountSatoshis", "assetId"];
+    const facts: Record<string, unknown> = { ...(existing.facts ?? {}) };
+    for (const key of picked) if (source[key] !== undefined) facts[key] = source[key];
+    // 金额三口径分开：实际支出只计有可靠付款结果证明的金额（accepted/already_known）；
+    // 广播未知（unknown/signed_not_dispatched）单列待核实；拒绝/取消/未签名/失败均不计。
+    // 付款状态后续变化时按当前终态改写（先删旧值再按新状态写），保持幂等。
+    delete facts.paymentTotalSats;
+    delete facts.paymentPendingSats;
+    if (rec?.paymentPreview) {
+      const paymentStatus = typeof facts.paymentStatus === "string" ? facts.paymentStatus : undefined;
+      try {
+        const total = (BigInt(rec.paymentPreview.businessTotalSats) + BigInt(rec.paymentPreview.feeSats)).toString();
+        if (paymentStatus === "accepted" || paymentStatus === "already_known") {
+          facts.paymentTotalSats = total;
+        } else if (paymentStatus === "unknown" || paymentStatus === "signed_not_dispatched") {
+          facts.paymentPendingSats = total;
+        }
+      } catch { /* 金额不可解析时不写支出统计 */ }
+      if (rec.paymentPreview.mapDigest || rec.paymentPreview.mapPublication) {
+        facts.mapPublication = true;
+      }
+    }
+    await repository.putActivityOperation({
+      ...existing,
+      facts,
+      finishedAt: existing.finishedAt ?? (record.finishedAt || undefined),
+    });
+    this.emitActivityChanged(this.activitySessions.get(existing.sessionId), existing.id);
+    // 已验证 App 身份如尚未回填到会话（老路径），在此补齐；会话状态不因此改变。
+    if (rec?.verifiedAppPublicKeyHex && repository.putActivitySession) {
+      const session = this.activitySessions.get(existing.sessionId);
+      if (session && !session.appPublicKeyHex && session.status !== "failed") {
+        await this.updateActivitySession(existing.sessionId, {
+          appPublicKeyHex: rec.verifiedAppPublicKeyHex,
+          ...(rec.verifiedDisplay?.name ? { appName: rec.verifiedDisplay.name } : {}),
+          ...(rec.verifiedPublication?.appVersion ? { appVersion: rec.verifiedPublication.appVersion } : {}),
+        }).catch(() => undefined);
+      }
+    }
   }
 
   private async persistRecord(record: ProtocolCommandRecord): Promise<void> {
@@ -6211,6 +7149,15 @@ export class ConnectServiceImpl implements ConnectService {
     }
     try {
       await storageRepository.putCommand(record);
+      // 终态决定事实合并进同一活动记录；合并失败不回滚命令历史（活动记录标记缺失，
+      // 结果回填仍按原请求关联续写，最终可由命令记录核实）。
+      await this.mergeActivityFacts(record).catch((activityError) => {
+        console.error("[protocol.activity] facts merge failed", {
+          id: record.id,
+          origin: record.origin,
+          error: activityError instanceof Error ? activityError.message : String(activityError)
+        });
+      });
     } catch (err) {
       console.error("[protocol.storageRepository] persistRecord failed", {
         id: record.id,
@@ -6571,47 +7518,117 @@ function mergeConnectPaymentRecord(existing: ProtocolConnectPaymentRecord, next:
     txid: existing.txid ?? next.txid,
     allocationId: existing.allocationId ?? next.allocationId,
     previewId: existing.previewId ?? next.previewId,
-    reservation: existing.reservation ?? next.reservation,
     ...(next.release === undefined && existing.release ? { release: existing.release, reason: existing.reason } : {}),
+    // 计入标记一旦写入不可被后续状态合并丢弃；重复请求跨重置仍不得再次记账。
+    ...(existing.budgetCounted ? { budgetCounted: true, budgetActualSpendSats: existing.budgetActualSpendSats } : {}),
+    // 活动关联一旦写入不可丢失；冻结总额在预览产生后以新值为准。
+    ...(existing.activityOperationId || next.activityOperationId ? { activityOperationId: existing.activityOperationId ?? next.activityOperationId } : {}),
+    ...(next.activityTotalSats ?? existing.activityTotalSats ? { activityTotalSats: next.activityTotalSats ?? existing.activityTotalSats } : {}),
+    ...(next.approval !== undefined ? { approval: next.approval } : existing.approval !== undefined ? { approval: existing.approval } : {}),
     createdAt: existing.createdAt,
   };
+}
+
+/**
+ * 按付款记录的当前状态同步原活动操作的派生金额（实际支出/待核实互斥），
+ * 只更新派生统计、不改原始报文。付款记录持久化成功后调用；同步幂等，
+ * 失败只记录日志，由启动校正补齐。
+ */
+export async function syncPaymentActivityStats(
+  repo: NonNullable<ConnectServiceDeps["storageRepository"]>,
+  record: ProtocolConnectPaymentRecord,
+): Promise<boolean> {
+  const operationId = record.activityOperationId;
+  const total = record.activityTotalSats;
+  if (!operationId || !total || !/^[0-9]+$/u.test(total) || !repo.getActivityOperation || !repo.putActivityOperation) return false;
+  const op = await repo.getActivityOperation(operationId);
+  if (!op) return false;
+  const facts: Record<string, unknown> = { ...(op.facts ?? {}) };
+  delete facts.paymentTotalSats;
+  delete facts.paymentPendingSats;
+  if (record.status === "accepted" || record.status === "already_known") facts.paymentTotalSats = total;
+  else if (record.status === "unknown" || record.status === "signed_not_dispatched") facts.paymentPendingSats = total;
+  if (JSON.stringify(facts) === JSON.stringify(op.facts ?? {})) return false;
+  await repo.putActivityOperation({ ...op, facts });
+  return true;
+}
+
+/** 启动校正：付款记录已落盘而活动统计未更新时（进程异常退出）按当前状态补齐。 */
+export async function reconcileLinkedPaymentActivity(
+  repo: NonNullable<ConnectServiceDeps["storageRepository"]>,
+): Promise<number> {
+  if (!repo.listActivityLinkedPayments) return 0;
+  const records = await repo.listActivityLinkedPayments();
+  let synced = 0;
+  for (const record of records) {
+    try {
+      await syncPaymentActivityStats(repo, record);
+      synced += 1;
+    } catch (error) {
+      console.error("[protocol.activity] payment stats reconcile failed", {
+        paymentId: record.paymentId, error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return synced;
 }
 
 /** Atomic compare-and-set status update; retries re-read and re-evaluate. */
 export async function storeConnectPaymentRecord(
   repo: NonNullable<ConnectServiceDeps["storageRepository"]>,
   record: ProtocolConnectPaymentRecord,
+  sync: (repo: NonNullable<ConnectServiceDeps["storageRepository"]>, record: ProtocolConnectPaymentRecord) => Promise<unknown> = syncPaymentActivityStats,
 ): Promise<ProtocolConnectPaymentRecord> {
+  const finish = async (stored: ProtocolConnectPaymentRecord): Promise<ProtocolConnectPaymentRecord> => {
+    try {
+      await sync(repo, stored);
+    } catch (error) {
+      console.error("[protocol.activity] payment stats sync failed", {
+        paymentId: stored.paymentId, error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return stored;
+  };
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const entry = repo.getConnectPaymentEntry
       ? await repo.getConnectPaymentEntry(record.key)
       : await repo.getConnectPayment?.(record.key).then((value) => value ? { record: value, revision: undefined } : null);
     if (!entry) {
       await repo.putConnectPayment!(record);
-      return record;
+      return finish(record);
     }
     const merged = mergeConnectPaymentRecord(entry.record, record);
-    if (merged === entry.record || JSON.stringify(merged) === JSON.stringify(entry.record)) return entry.record;
+    if (merged === entry.record || JSON.stringify(merged) === JSON.stringify(entry.record)) return finish(entry.record);
     if (repo.putConnectPaymentIfRevision && entry.revision !== undefined) {
       try {
         await repo.putConnectPaymentIfRevision(merged, entry.revision);
-        return merged;
+        return finish(merged);
       } catch {
         continue;
       }
     }
     await repo.putConnectPayment!(merged);
-    return merged;
+    return finish(merged);
   }
   throw protocolError("internal_error", "Connect payment status update retry exhausted");
 }
 
 function normalizePaymentPayParams(params: PaymentPayParams, assetId: P2pkhTransferAssetId): PaymentPayParams {
+  const first = params.outputs[0];
+  if (params.outputs.length === 1 && first && "protocol" in first) {
+    const map = first as ConnectPublic.MapPublicationOutput;
+    return {
+      ...params,
+      assetId,
+      clientRequestId: params.clientRequestId,
+      outputs: [{ amount: 0, protocol: "keymaster.map.publication", version: 1, data: { ...map.data } }],
+    };
+  }
   return {
     ...params,
     assetId,
     clientRequestId: params.clientRequestId,
-    outputs: params.outputs.map(output => ({ amount: output.amount, script: output.script.toLowerCase() })),
+    outputs: (params.outputs as ConnectPublic.ScriptOutput[]).map(output => ({ amount: output.amount, script: output.script.toLowerCase() })),
   };
 }
 
@@ -6633,21 +7650,16 @@ function paymentRequestKey(identity: Parameters<typeof paymentIdentityKey>[0], c
   return bytesToHex(sha256Bytes(new TextEncoder().encode(JSON.stringify([paymentIdentityKey(identity), clientRequestId]))));
 }
 
-function paymentRequestDigest(identity: Parameters<typeof paymentIdentityKey>[0], params: PaymentPayParams, dataSignature?: ConnectPublic.PaymentDataSignature): string {
+function paymentRequestDigest(identity: Parameters<typeof paymentIdentityKey>[0], params: PaymentPayParams): string {
   return bytesToHex(sha256Bytes(new TextEncoder().encode(JSON.stringify([
     "keymaster.connect-payment-request.v1",
     paymentIdentityKey(identity),
     params.clientRequestId,
-    params.outputs.map(output => [output.amount, output.script.toLowerCase()]),
+    params.outputs.map(output => "protocol" in output
+      ? ["map", 1, output.data.type, output.data.format, output.data.content, "father" in output.data ? output.data.father : ""]
+      : [output.amount, (output as ConnectPublic.ScriptOutput).script.toLowerCase()]),
     params.assetId ?? "",
-    ...(dataSignature ? [[dataSignature.outputIndex, dataSignature.offset, dataSignature.prefixHex, dataSignature.suffixHex]] : []),
   ]))));
-}
-
-function preparedPaymentResult(record: ProtocolConnectPaymentRecord): ConnectPublic.PaymentPrepareResult {
-  const result = paymentResultFromRecord(record);
-  if (record.status !== "pending" || !record.reservation || !record.previewId || record.reservation.expiresAt <= Date.now()) return result;
-  return { ...result, reservation: { reservationId: record.previewId, inputs: record.reservation.inputs, expiresAt: record.reservation.expiresAt } };
 }
 
 function paymentResultFromRecord(record: ProtocolConnectPaymentRecord): PaymentPayResult {
@@ -6718,6 +7730,12 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function randomNonceHex(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
 function bytesToBinaryField(bytes: Uint8Array): BinaryField {
   const ab = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(ab).set(bytes);
@@ -6767,23 +7785,6 @@ function toBinaryField(bytes: Uint8Array, mime?: string): BinaryField {
     ? { $type: "binary" as const, bytes: ab, mime }
     : { $type: "binary" as const, bytes: ab };
 }
-function valToCbor(v: unknown): CborValue {
-  if (v === null || v === undefined) return null;
-  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v;
-  if (v instanceof Uint8Array) return v;
-  if (Array.isArray(v)) return v.map(valToCbor);
-  if (Array.isArray(v) && v.length === 3 && v[0] === "binary" && typeof v[1] === "string" && v[2] instanceof Uint8Array) {
-    return ["binary", v[1] as string, v[2] as Uint8Array];
-  }
-  if (typeof v === "object" && v && "$type" in v) {
-    const f = v as { $type?: unknown; bytes?: unknown; mime?: unknown };
-    if (f.$type === "binary" && f.bytes instanceof ArrayBuffer) {
-      return new Uint8Array(f.bytes);
-    }
-  }
-  return null;
-}
-
 function hexToBytes(hex: string): Uint8Array {
   const clean = hex.replace(/^0x/, "").trim();
   if (clean.length % 2 !== 0) {

@@ -698,29 +698,23 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
       assertWalletSession();
       return transfer.cancel(previewId);
     },
-    async commitPayment(previewId, completion) {
-      assertWalletSession();
-      const result = await transfer.submitPrepared(previewId, { completion });
-      assertWalletSession();
-      return result;
-    },
     async retryPayment(paymentId) {
       assertWalletSession();
       return transfer.retryPayment(walletIdentity.publicKeyHex, walletIdentity.bsvNetwork, paymentId);
     },
-    async submitTransfer(preview) {
+    async submitTransfer(preview, options) {
       assertWalletSession();
       if (preview.ownerPublicKeyHex !== walletIdentity.publicKeyHex || preview.network !== walletIdentity.bsvNetwork
         || assetIdToNetwork(preview.assetId) !== walletIdentity.bsvNetwork) throw new Error("Transfer preview wallet identity mismatch");
       if (deps.workerTransfer) {
         const worker = await deps.workerTransfer.getService(); assertWalletSession();
-        const result = await worker.submitTransfer(preview); assertWalletSession(); return result;
+        const result = await worker.submitTransfer(preview, options?.completion ? { completion: options.completion } : undefined); assertWalletSession(); return result;
       }
       const controller = new AbortController();
       transferRetryControllers.add(controller);
       try {
         assertWalletSession();
-        const result = await transfer.submit(preview, { signal: controller.signal });
+        const result = await transfer.submit(preview, { signal: controller.signal, ...(options?.completion ? { completion: options.completion } : {}) });
         assertWalletSession();
         return result;
       } finally { transferRetryControllers.delete(controller); }

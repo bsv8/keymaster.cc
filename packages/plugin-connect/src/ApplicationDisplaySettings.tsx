@@ -1,5 +1,5 @@
 import { useAppsModel } from "./useAppsModel.js";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePluginI18n } from "@keymaster/runtime";
 import { type ApplicationOpenMode } from "@keymaster/contracts";
 import { useApplicationReminders } from "./applicationReminders.js";
@@ -8,11 +8,62 @@ import { Button, PageHeader, Select } from "@keymaster/ui";
 /** 钱包统一的打开方式；落盘成功后才更新界面，不迁移已打开应用。 */
 export function ApplicationDisplaySettings() {
   const { controller: reminders, sound, notification } = useApplicationReminders();
-  const { host, directory, entries } = useAppsModel();
+  const { host, directory, entries, applications } = useAppsModel();
   const { t } = usePluginI18n();
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [budgetBusy, setBudgetBusy] = useState(false);
+  const [budgetError, setBudgetError] = useState("");
+  const [budgetSingle, setBudgetSingle] = useState("");
+  const [budgetCumulative, setBudgetCumulative] = useState("");
+  const [budgetDirtySingle, setBudgetDirtySingle] = useState(false);
+  const [budgetDirtyCumulative, setBudgetDirtyCumulative] = useState(false);
+  const [budgetSources, setBudgetSources] = useState<{ single: boolean; cumulative: boolean }>({ single: false, cumulative: false });
+  useEffect(() => {
+    let active = true;
+    void host.globalBudget().then(value => {
+      if (!active) return;
+      if (!budgetDirtySingle) setBudgetSingle(value.singleLimitSats);
+      if (!budgetDirtyCumulative) setBudgetCumulative(value.cumulativeLimitSats);
+      setBudgetSources({ single: value.singleHasOverride, cumulative: value.cumulativeHasOverride });
+    }, () => { if (active) setBudgetError(t("connect.display.loadFailed")); });
+    return () => { active = false; };
+    // 全局设置变化经宿主订阅推送后刷新；已编辑字段不覆盖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host, applications]);
+  const SATS = /^(0|[1-9][0-9]*)$/u;
+  async function saveBudget() {
+    if (budgetBusy) return;
+    if ((budgetDirtySingle && !SATS.test(budgetSingle)) || (budgetDirtyCumulative && !SATS.test(budgetCumulative))) {
+      setBudgetError(t("connect.details.invalidAmount"));
+      return;
+    }
+    setBudgetBusy(true); setBudgetError("");
+    try {
+      const saved = await host.updateGlobalBudget({
+        ...(budgetDirtySingle ? { singleLimitSats: budgetSingle } : {}),
+        ...(budgetDirtyCumulative ? { cumulativeLimitSats: budgetCumulative } : {}),
+      });
+      setBudgetSingle(saved.singleLimitSats);
+      setBudgetCumulative(saved.cumulativeLimitSats);
+      setBudgetSources({ single: saved.singleHasOverride, cumulative: saved.cumulativeHasOverride });
+      setBudgetDirtySingle(false); setBudgetDirtyCumulative(false);
+    } catch (failure) { setBudgetError(failure instanceof Error ? failure.message : t("connect.display.saveFailed")); }
+    finally { setBudgetBusy(false); }
+  }
+  async function resetBudget() {
+    if (budgetBusy) return;
+    setBudgetBusy(true); setBudgetError("");
+    try {
+      const saved = await host.resetGlobalBudget();
+      setBudgetSingle(saved.singleLimitSats);
+      setBudgetCumulative(saved.cumulativeLimitSats);
+      setBudgetSources({ single: saved.singleHasOverride, cumulative: saved.cumulativeHasOverride });
+      setBudgetDirtySingle(false); setBudgetDirtyCumulative(false);
+    } catch (failure) { setBudgetError(failure instanceof Error ? failure.message : t("connect.display.saveFailed")); }
+    finally { setBudgetBusy(false); }
+  }
   // useAppsModel 已订阅 host，保存和重置都在落盘后通知它。
   let mode: ApplicationOpenMode | undefined;
   let loadError = "";
@@ -46,6 +97,23 @@ export function ApplicationDisplaySettings() {
     <Button type="button" variant="secondary" onClick={() => void reminders.enableNotifications()}>{t("connect.display.notificationsEnable")}</Button>
     <p role="status">{t("connect.display.notificationStatus", { status: t(`connect.display.notification.${notification}`) })}</p>
     <p>{t("connect.display.browserLimits")}</p>
+    </section>
+    <section className="application-display-settings__group" aria-labelledby="app-display-budget-title">
+      <h2 id="app-display-budget-title">{t("connect.globalBudget.title")}</h2>
+      <p>{t("connect.globalBudget.note")}</p>
+      <label className="app-details__field">{t("connect.details.singleLimit")}
+        <input inputMode="numeric" value={budgetSingle} disabled={budgetBusy} onChange={event => { setBudgetSingle(event.target.value); setBudgetDirtySingle(true); }} />
+        <span className="apps-muted">{budgetSources.single ? t("connect.details.limitSourceOverride") : t("connect.details.limitSourceGlobal")}</span>
+      </label>
+      <label className="app-details__field">{t("connect.details.cumulativeLimit")}
+        <input inputMode="numeric" value={budgetCumulative} disabled={budgetBusy} onChange={event => { setBudgetCumulative(event.target.value); setBudgetDirtyCumulative(true); }} />
+        <span className="apps-muted">{budgetSources.cumulative ? t("connect.details.limitSourceOverride") : t("connect.details.limitSourceGlobal")}</span>
+      </label>
+      {budgetError && <p role="alert">{budgetError}</p>}
+      <div className="app-details__row">
+        <Button type="button" variant="secondary" disabled={budgetBusy} onClick={() => void saveBudget()}>{t("connect.details.saveLimits")}</Button>
+        <Button type="button" variant="ghost" disabled={budgetBusy} onClick={() => void resetBudget()}>{t("connect.globalBudget.resetDefaults")}</Button>
+      </div>
     </section>
     <section className="application-display-settings__group" aria-labelledby="app-display-manage-title">
       <h2 id="app-display-manage-title">{t("connect.display.manage")}</h2>

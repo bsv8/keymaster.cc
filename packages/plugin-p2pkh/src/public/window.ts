@@ -34,9 +34,6 @@ export default definePluginContract({
   connect: { providerMethods: [
     "payment.pay",
     "payment.status",
-    "payment.prepare",
-    "payment.commit",
-    "payment.cancel",
     "feepool.prepare",
     "feepool.commit",
   ] },

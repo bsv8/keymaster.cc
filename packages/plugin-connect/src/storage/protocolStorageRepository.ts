@@ -2,6 +2,7 @@ import { DomainSettingsError, validateDomainDirectory, type DomainDirectory, typ
 import type { AppDirectoryDocument, AppDirectoryRepository } from "../appDirectoryTypes.js";
 import { sameNetworkIdentity, type AppSourceEntry, type SqliteDomainClient, type SqliteStep, type SqliteValue, type SettingsService } from "@keymaster/contracts";
 import type {
+  ApplicationAuthorizationSettings, ApplicationActivityOperationRecord, ApplicationActivitySessionRecord, ApplicationActivitySessionSummary,
   ConnectSessionRecord, ProtocolCommandRecord, ProtocolFeePoolDeliveryRecord,
   ProtocolFeePoolRecord, ProtocolConnectPaymentRecord, ProtocolOriginSettingsRecord, ConnectStorageRepository,
   ApplicationConnectionEvent, ConnectedApplication, ProtocolMethod, ConnectMsFileReadRecord,
@@ -145,29 +146,50 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
         JSON.stringify(application),
       ]);
     },
-    async getApplicationPermissions(key) {
-      const rows = await client.query(DOMAIN, "protocol.listPermissionsByApp", [key]);
-      if (!rows.length) return null;
-      return {
-        key,
-        methods: rows.map((row) => String(row.method)) as ProtocolMethod[],
-        updatedAt: Math.max(...rows.map((row) => Number(row.updated_at))),
-      };
+    async getApplicationAuthorizationSettings(key) {
+      const rows = await client.query(DOMAIN, "protocol.getApplicationSettings", [key]);
+      return rows[0] ? parseRecord<ApplicationAuthorizationSettings>(rows[0].record_json) : null;
     },
-    async setApplicationPermission(key, method, enabled) {
-      const at = Date.now();
-      const event: ApplicationConnectionEvent = enabled
-        ? { id: crypto.randomUUID(), applicationKey: key, at, kind: "permission-granted", method }
-        : { id: crypto.randomUUID(), applicationKey: key, at, kind: "permission-revoked", method };
-      await client.transact(DOMAIN, [
-        enabled
-          ? { statementId: "protocol.upsertPermission", params: [key, method, at] }
-          : { statementId: "protocol.deletePermission", params: [key, method] },
-        {
-          statementId: "protocol.insertEvent",
-          params: [event.id, event.applicationKey, event.at, event.kind ?? null, event.method ?? null, JSON.stringify(event)],
-        },
-      ]);
+    async putApplicationAuthorizationSettings(settings, expectedRevision) {
+      const stored: ApplicationAuthorizationSettings = { ...settings, revision: expectedRevision + 1 };
+      try {
+        if (expectedRevision === 0) {
+          await client.transact(DOMAIN, [{
+            statementId: "protocol.insertApplicationSettings",
+            params: [stored.key, stored.appPublicKeyHex, JSON.stringify(stored), stored.key],
+            expectChanges: 1,
+          }]);
+        } else {
+          await client.transact(DOMAIN, [{
+            statementId: "protocol.updateApplicationSettingsIfRevision",
+            params: [JSON.stringify(stored), stored.key, expectedRevision],
+            expectChanges: 1,
+          }]);
+        }
+      } catch (error) {
+        if ((error as { code?: string })?.code === "storage_conflict") throw conflict();
+        throw error;
+      }
+    },
+    async recordApplicationPaymentBudgetSpend(input) {
+      const stored: ApplicationAuthorizationSettings = { ...input.settings, revision: input.expectedSettingsRevision + 1 };
+      try {
+        await client.transact(DOMAIN, [
+          {
+            statementId: "protocol.updateApplicationSettingsIfRevision",
+            params: [JSON.stringify(stored), stored.key, input.expectedSettingsRevision],
+            expectChanges: 1,
+          },
+          {
+            statementId: "protocol.updatePaymentIfRevision",
+            params: [input.paymentRecord.status, JSON.stringify(input.paymentRecord), input.paymentRecord.key, input.expectedPaymentRevision],
+            expectChanges: 1,
+          },
+        ]);
+      } catch (error) {
+        if ((error as { code?: string })?.code === "storage_conflict") throw conflict();
+        throw error;
+      }
     },
     async listCommands() {
       const rows = await client.query(DOMAIN, "protocol.listCommands");
@@ -189,6 +211,135 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
     async listCommandsByOrigin(origin) {
       const rows = await client.query(DOMAIN, "protocol.listCommandsByOrigin", [origin]);
       return rows.map((row) => parseRecord<ProtocolCommandRecord>(row.record_json));
+    },
+    async putActivitySession(record: ApplicationActivitySessionRecord) {
+      await client.execute(DOMAIN, "protocol.upsertActivitySession", [
+        record.id,
+        record.appPublicKeyHex ?? null,
+        record.origin,
+        record.bindingId ?? null,
+        record.startedAt,
+        record.endedAt ?? null,
+        record.status,
+        JSON.stringify(record),
+      ]);
+    },
+    async getActivitySession(id: string) {
+      const rows = await client.query(DOMAIN, "protocol.getActivitySession", [id]);
+      return rows[0] ? parseRecord<ApplicationActivitySessionRecord>(rows[0].record_json) : null;
+    },
+    async getActivitySessionByBinding(bindingId: string) {
+      const rows = await client.query(DOMAIN, "protocol.getActivitySessionByBinding", [bindingId]);
+      return rows[0] ? parseRecord<ApplicationActivitySessionRecord>(rows[0].record_json) : null;
+    },
+    async interruptOpenActivitySessions(at: number) {
+      const rows = await client.query(DOMAIN, "protocol.listOpenActivitySessions");
+      let interrupted = 0;
+      for (const row of rows) {
+        const record = parseRecord<ApplicationActivitySessionRecord>(row.record_json);
+        const next: ApplicationActivitySessionRecord = { ...record, status: "interrupted", endedAt: at, endReason: "interrupted" };
+        await client.execute(DOMAIN, "protocol.upsertActivitySession", [
+          next.id, next.appPublicKeyHex ?? null, next.origin, next.bindingId ?? null,
+          next.startedAt, next.endedAt ?? null, next.status, JSON.stringify(next),
+        ]);
+        interrupted += 1;
+      }
+      return interrupted;
+    },
+    async putActivityOperation(record: ApplicationActivityOperationRecord) {
+      const facts = record.facts ?? {};
+      const amountOf = (key: string): number => {
+        const raw = facts[key];
+        return typeof raw === "string" && /^[0-9]+$/.test(raw) ? Number(BigInt(raw)) : 0;
+      };
+      const spend = amountOf("paymentTotalSats");
+      const pending = amountOf("paymentPendingSats");
+      // 已完成签名计数：成功的结果才计数；MAP 附签与 loginProof 均为业务签名，
+      // 普通付款的 UTXO 输入签名不计。
+      const loginProof = (record.resultMessage?.result as { loginProof?: unknown } | undefined)?.loginProof;
+      const signatureCount = record.outcome === "succeeded" && (
+        record.method === "intent.sign" ||
+        record.method === "identity.get" ||
+        record.method === "application.sign_message" ||
+        record.method === "application.sign_payment" ||
+        (record.method === "payment.pay" && facts.mapPublication === true) ||
+        ((record.method === "connect.login" || record.method === "connect.launch") && loginProof !== undefined)
+      ) ? 1 : 0;
+      const { requestMessage, resultMessage, eventMessage, ...summary } = record;
+      await client.execute(DOMAIN, "protocol.upsertActivityOperation", [
+        record.id,
+        record.sessionId,
+        record.requestId ?? null,
+        record.method ?? null,
+        record.kind,
+        record.receivedAt,
+        record.finishedAt ?? null,
+        spend,
+        pending,
+        signatureCount,
+        JSON.stringify(summary),
+        requestMessage ? JSON.stringify(requestMessage) : null,
+        resultMessage ? JSON.stringify(resultMessage) : null,
+        eventMessage ? JSON.stringify(eventMessage) : null,
+      ]);
+    },
+    async getActivityOperation(id: string) {
+      const rows = await client.query(DOMAIN, "protocol.getActivityOperation", [id]);
+      const row = rows[0] as Record<string, unknown> | undefined;
+      if (!row) return null;
+      const record = parseRecord<ApplicationActivityOperationRecord>(row.summary_json);
+      const parseMessage = (key: string): Record<string, unknown> | undefined => {
+        const raw = row[key];
+        return typeof raw === "string" && raw !== "" ? JSON.parse(raw) as Record<string, unknown> : undefined;
+      };
+      return {
+        ...record,
+        ...(parseMessage("request_message") ? { requestMessage: parseMessage("request_message") } : {}),
+        ...(parseMessage("result_message") ? { resultMessage: parseMessage("result_message") } : {}),
+        ...(parseMessage("event_message") ? { eventMessage: parseMessage("event_message") } : {}),
+      };
+    },
+    async listActivitySessions(appPublicKeyHex: string, cursor: string | undefined, limit: number) {
+      const pageSize = Math.max(1, Math.min(limit || 20, 50));
+      const [cursorAtRaw, cursorId] = cursor ? cursor.split("\n", 2) : [undefined, undefined];
+      const cursorAt = cursorAtRaw !== undefined && /^[0-9]+$/.test(cursorAtRaw) ? Number(cursorAtRaw) : null;
+      const rows = await client.query(DOMAIN, "protocol.listActivitySessionsByApp", [
+        appPublicKeyHex, cursorAt, cursorAt, cursorAt, cursorId ?? null, pageSize + 1,
+      ]);
+      const sessions = rows.map((row) => parseRecord<ApplicationActivitySessionRecord>(row.record_json));
+      const items: ApplicationActivitySessionSummary[] = [];
+      for (const session of sessions.slice(0, pageSize)) {
+        const stats = await client.query(DOMAIN, "protocol.activityOperationStats", [session.id]);
+        const row = stats[0] ?? {};
+        items.push({
+          ...session,
+          operationCount: Number(row.n ?? 0),
+          signCount: Number(row.signs ?? 0),
+          spendSats: String(BigInt(Math.trunc(Number(row.spend ?? 0)))),
+          pendingSats: String(BigInt(Math.trunc(Number(row.pending ?? 0)))),
+        });
+      }
+      const last = sessions[pageSize - 1];
+      const nextCursor = sessions.length > pageSize && last ? `${last.startedAt}\n${last.id}` : undefined;
+      return { items, ...(nextCursor ? { nextCursor } : {}) };
+    },
+    async listActivityLinkedPayments() {
+      const rows = await client.query(DOMAIN, "protocol.listActivityLinkedPayments");
+      return rows.map((row) => parseRecord<ProtocolConnectPaymentRecord>(row.record_json));
+    },
+    async listActivityOperations(sessionId: string, cursor: string | undefined, limit: number) {
+      const pageSize = Math.max(1, Math.min(limit || 20, 100));
+      const [cursorAtRaw, cursorId] = cursor ? cursor.split("\n", 2) : [undefined, undefined];
+      const cursorAt = cursorAtRaw !== undefined && /^[0-9]+$/.test(cursorAtRaw) ? Number(cursorAtRaw) : null;
+      const rows = await client.query(DOMAIN, "protocol.listActivityOperationsBySession", [
+        sessionId, cursorAt, cursorAt, cursorAt, cursorId ?? null, pageSize + 1,
+      ]);
+      // 第二层只 SELECT 摘要列（summary_json），完整请求/响应报文在展开单条操作时按需读取。
+      const all = rows.map((row) => parseRecord<ApplicationActivityOperationRecord>(row.summary_json));
+      const items = all.slice(0, pageSize);
+      const last = items[items.length - 1];
+      const nextCursor = all.length > pageSize && last ? `${last.receivedAt}\n${last.id}` : undefined;
+      return { items, ...(nextCursor ? { nextCursor } : {}) };
     },
     async getOrigin(origin) {
       const rows = await client.query(DOMAIN, "protocol.getOrigin", [origin]);
@@ -554,7 +705,7 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
 
       if (forgetKey) {
         steps.push({ statementId: "protocol.deleteApplication", params: [forgetKey] });
-        steps.push({ statementId: "protocol.deletePermissionsByApp", params: [forgetKey] });
+        steps.push({ statementId: "protocol.deleteApplicationSettingsByApp", params: [forgetKey] });
       }
 
       await client.transact(DOMAIN, steps).catch((error: unknown) => {

@@ -387,11 +387,10 @@ export interface P2pkhService {
 
   /** 转移：prepare / preview。 */
   cancelTransfer?(previewId: string): Promise<boolean>;
-  commitPayment?(previewId: string, completion: import("@keymaster/contracts").P2pkhConnectCompletion): Promise<P2pkhTransferResult>;
   retryPayment?(paymentId: string): Promise<P2pkhTransferResult | undefined>;
   prepareTransfer(input: P2pkhTransferRequest, context?: { diagnostic?: import("@keymaster/contracts").LogContext }): Promise<P2pkhTransferPreview>;
   /** 转移：广播 preview 中已经生成好的最终交易。 */
-  submitTransfer(preview: P2pkhTransferPreview): Promise<P2pkhTransferResult>;
+  submitTransfer(preview: P2pkhTransferPreview, options?: { signal?: AbortSignal; completion?: import("@keymaster/contracts").P2pkhConnectCompletion }): Promise<P2pkhTransferResult>;
   /**
    * 按预览 ID 提交 Worker 自己记住的那份预览（跨 Runtime 路径）。
    *

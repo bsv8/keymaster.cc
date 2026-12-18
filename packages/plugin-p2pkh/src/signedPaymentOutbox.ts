@@ -29,7 +29,7 @@ export function createSignedPaymentOutbox(connection: SqliteDomainClient) {
 
   return {
     async putSigned(plan: SubmissionPlan, rawTxHex: string, txid: string) {
-      if (!plan.paymentId || !plan.allocationId || !plan.dataSignature) throw new Error("Incomplete signed staged payment plan");
+      if (!plan.paymentId || !plan.allocationId || !plan.mapPublication) throw new Error("Incomplete signed staged payment plan");
       if (calcTxidFromRawTxHex(rawTxHex) !== txid) throw new Error("Invalid signed staged payment record");
       const row: SignedPaymentExact = { version: 1, plan: { ...plan, paymentId: plan.paymentId, allocationId: plan.allocationId },
         rawTxHex, txid, status: "unknown" };

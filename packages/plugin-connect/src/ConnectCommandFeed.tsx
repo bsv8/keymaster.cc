@@ -1,6 +1,5 @@
 import { operationText } from "./applicationText.js";
 import { usePluginI18n, usePluginLocale } from "@keymaster/runtime";
-import { requiresApplicationApproval } from "./applicationPermissions.js";
 // packages/plugin-connect/src/ConnectCommandFeed.tsx
 // popup 命令流 feed 组件（活请求区 + 历史区 两段渲染）。
 //
@@ -463,11 +462,22 @@ function ConfirmCardBody({
   now: number;
 }) {
   const { t: translate } = usePluginI18n();
-  const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const deadline = service.confirmDeadlineMs(command.id);
   const remainingSeconds = deadline === null ? null : Math.max(0, Math.ceil((deadline - now) / 1000));
+  const budget = command.paymentBudget;
+  const decide = async (decision: "approve" | "approve-reset-cumulative") => {
+    setBusy(true); setError(undefined);
+    try {
+      await service.confirmByUser(command.id, decision, {
+        approvalRevision: command.approvalRevision,
+        settingsRevision: command.paymentBudget?.settingsRevision,
+        globalRevision: command.paymentBudget?.globalRevision,
+        planDigest: command.paymentPreview?.planDigest,
+      });
+    } catch { setError(t("connect.command.confirmSaveFailed")); } finally { setBusy(false); }
+  };
   return (
     <>
       <PageHeader
@@ -475,18 +485,34 @@ function ConfirmCardBody({
         description={t(`connect.confirm.method.${command.method}`, { defaultValue: command.method })}
       />
       <ConfirmDetails t={t} command={command} />
+      {budget?.businessType === "map-publication" && budget.mapPublication ? <MapPublicationExplanation command={command} /> : null}
       {command.paymentPreview ? <PaymentPreviewDetails command={command} /> : null}
-      {command.applicationKey && requiresApplicationApproval(command.method) ? <label className="application-remember"><input type="checkbox" checked={remember} disabled={busy} onChange={event => setRemember(event.target.checked)} />{translate("connect.command.remember", { method: command.method })}</label> : null}
-      {remember && command.method === "payment.pay" ? <p className="application-warning">{translate("connect.command.paymentAlwaysAllow")}</p> : null}
+      {budget ? <section className="application-payment-budget"><h3>{translate("connect.payment.budget.title")}</h3><dl>
+        <dt>{translate("connect.payment.budget.actualSpend")}</dt><dd>{budget.actualSpendSats} sat</dd>
+        <dt>{translate("connect.payment.budget.singleLimit")}</dt><dd>{budget.singleLimitSats} sat</dd>
+        <dt>{translate("connect.payment.budget.cumulativeLimit")}</dt><dd>{budget.cumulativeLimitSats} sat</dd>
+        <dt>{translate("connect.payment.budget.cumulativeBefore")}</dt><dd>{budget.cumulativeBeforeSats} sat</dd>
+        <dt>{translate("connect.payment.budget.cumulativeAfter")}</dt><dd>{budget.cumulativeAfterApproveSats} sat</dd>
+        {budget.allowReset ? <><dt>{translate("connect.payment.budget.cumulativeAfterReset")}</dt><dd>{budget.cumulativeAfterResetSats} sat</dd></> : null}
+      </dl>
+        {budget.overSingle ? <p className="application-warning">{translate("connect.payment.budget.overSingle")}</p> : null}
+        {budget.overCumulative ? <p className="application-warning">{translate("connect.payment.budget.overCumulative")}</p> : null}
+      </section> : null}
+      {budget && !budget.known ? <section className="application-payment-unknown"><h3>{translate("connect.payment.budget.unknownTitle")}</h3>
+        {budget.unknownReasons.map(reason => <p className="application-warning" key={reason}>{reason}</p>)}
+      </section> : null}
       {error ? <p role="alert">{error}</p> : null}
       <div className="protocol-popup__actions">
-        <Button disabled={busy || remainingSeconds === 0} onClick={async () => { setBusy(true); setError(undefined); try { await service.confirmByUser(command.id, remember); } catch { setError(t("connect.command.confirmSaveFailed")); } finally { setBusy(false); } }}>
-          {t("connect.confirm.confirm", { defaultValue: "确认" })}
+        <Button disabled={busy || remainingSeconds === 0} onClick={() => void decide("approve")}>
+          {budget?.businessType === "map-publication" ? translate("connect.command.approvePublish") : t("connect.confirm.confirm", { defaultValue: "确认" })}
         </Button>
+        {budget?.allowReset ? <Button disabled={busy || remainingSeconds === 0} onClick={() => void decide("approve-reset-cumulative")}>
+          {translate("connect.command.approveReset")}
+        </Button> : null}
         <Button
           variant="ghost"
           disabled={busy}
-          onClick={async () => { try { await service.rejectByUser(command.id, command.phase); } catch { setError(translate("connect.command.rejectionSaveFailed")); } }}
+          onClick={async () => { try { await service.rejectByUser(command.id, command.phase, command.approvalRevision); } catch { setError(translate("connect.command.rejectionSaveFailed")); } }}
         >
           {t("connect.confirm.cancel", { defaultValue: "取消" })}
         </Button>
@@ -494,6 +520,35 @@ function ConfirmCardBody({
       </div>
     </>
   );
+}
+
+function shortenHex(value: string): string {
+  return value.length > 16 ? `${value.slice(0, 6)}…${value.slice(-4)}` : value;
+}
+
+/** MAP v1 业务说明（Worker 结构化事实，页面只负责本地化展示）。 */
+function MapPublicationExplanation({ command }: { command: ProtocolCommandRecord }) {
+  const { t: translate } = usePluginI18n();
+  const budget = command.paymentBudget;
+  const map = budget?.mapPublication;
+  if (!map || !budget) return null;
+  const title = map.type === "reply"
+    ? translate("connect.map.titleReply")
+    : map.format.startsWith("application/") ? translate("connect.map.titleData") : translate("connect.map.titlePost");
+  const formatLabel = map.format === "text/markdown" ? translate("connect.map.formatMarkdown")
+    : map.format === "text/plain" ? translate("connect.map.formatPlain")
+    : map.format === "application/json" ? translate("connect.map.formatJson")
+    : map.format === "application/cbor" ? translate("connect.map.formatCbor") : map.format;
+  return <section className="application-payment-map"><h3>{title}</h3><dl>
+    <dt>{translate("connect.map.app")}</dt><dd>{command.paymentPreview?.appName ?? ""}<br /><code>{command.paymentPreview?.origin ?? command.origin}</code></dd>
+    <dt>{translate("connect.map.format")}</dt><dd>{formatLabel}</dd>
+    <dt>{translate("connect.map.author")}</dt><dd>{translate("connect.map.authorSelf")}</dd>
+    <dt>{translate("connect.map.contentRef")}</dt><dd><code>{shortenHex(map.content)}</code></dd>
+    {map.father ? <><dt>{translate("connect.map.father")}</dt><dd><code>{shortenHex(map.father)}</code></dd></> : null}
+  </dl>
+    <p>{translate("connect.map.consequence")}</p>
+    <p><strong>{budget.actualSpendSats} sat</strong>（{translate("connect.payment.budget.actualSpend")}，含矿工费 {budget.feeSats} sat）</p>
+  </section>;
 }
 
 export function ApplicationRequestDetails({ command }: { command: ProtocolCommandRecord }) {
@@ -516,7 +571,24 @@ function FileSeedHashDetails({ seedHashHex }: { seedHashHex?: string }) {
 function PaymentPreviewDetails({ command, readOnly = false }: { command: ProtocolCommandRecord; readOnly?: boolean }) {
   const { t: translate } = usePluginI18n();
   const payment = command.paymentPreview;
-  if (!payment) return null;
+  if (!payment) {
+    // 终止历史只保留脱敏摘要：展示金额与脚本摘要，不再展示脚本正文。
+    const summary = command.paymentPreviewSummary;
+    if (!summary) return null;
+    return <section className="application-payment-preview"><h3>{translate("connect.payment.preview.title")}</h3><dl>
+      <dt>{translate("connect.payment.preview.origin")}</dt><dd>{summary.appName}<br /><code>{summary.origin}</code></dd>
+      <dt>{translate("connect.payment.preview.amount")}</dt><dd>{summary.businessTotalSats} sat</dd>
+      <dt>{translate("connect.payment.preview.fee")}</dt><dd>{summary.feeSats} sat</dd>
+      <dt>{translate("connect.payment.preview.spend")}</dt><dd>{summary.totalSpendSats} {translate("connect.payment.preview.includingFees")}</dd>
+      <dt>{translate("connect.payment.preview.digest")}</dt><dd><code>{summary.planDigest}</code></dd>
+    </dl>
+      <div className="application-payment-outputs"><h4>{translate("connect.payment.preview.outputs")}</h4><ol>
+        {summary.outputs.map((output, index) => <li key={output.vout ?? index} data-output-role={output.role} data-output-index={output.vout ?? index}>
+          <div><strong>#{output.vout}</strong> [{output.role}] {output.valueSats} sat · <code>{output.scriptSha256}</code></div>
+        </li>)}
+      </ol></div>
+    </section>;
+  }
   const businessTotal = (() => {
     try { return BigInt((payment as { businessTotalSats?: string }).businessTotalSats ?? "0").toString(); }
     catch { return "0"; }
@@ -545,7 +617,7 @@ function PaymentPreviewDetails({ command, readOnly = false }: { command: Protoco
       <ol>
         {outputs.map((output, index) => (
           <li key={output.vout ?? index} data-output-role={output.role} data-output-index={output.vout ?? index}>
-            <PaymentOutputExplanation output={output} />
+            <PaymentOutputExplanation output={output} assetId={command.assetId} />
           </li>
         ))}
       </ol>
@@ -554,11 +626,11 @@ function PaymentPreviewDetails({ command, readOnly = false }: { command: Protoco
   </section>;
 }
 
-function PaymentOutputExplanation({ output }: { output: { vout: number; scriptHex: string; valueSats: string; role: string } }) {
+function PaymentOutputExplanation({ output, assetId }: { output: { vout: number; scriptHex: string; valueSats: string; role: string }; assetId?: P2pkhTransferAssetId }) {
   const { t: translate } = usePluginI18n();
   const scriptHex = (output.scriptHex ?? "").toLowerCase();
   const amountText = `${output.valueSats} sat`;
-  const interpreted = interpretOutputScript(scriptHex, output.valueSats, translate);
+  const interpreted = interpretOutputScript(scriptHex, output.valueSats, translate, assetId);
   return <div className="application-payment-output">
     <div><strong>#{output.vout}</strong> [{output.role}] [{interpreted.kindLabel}] {amountText}</div>
     <div>{interpreted.detail}</div>
@@ -566,14 +638,14 @@ function PaymentOutputExplanation({ output }: { output: { vout: number; scriptHe
   </div>;
 }
 
-function interpretOutputScript(scriptHex: string, valueSats: string, t: ReturnType<typeof usePluginI18n>["t"]): { kindLabel: string; detail: React.ReactNode } {
+function interpretOutputScript(scriptHex: string, valueSats: string, t: ReturnType<typeof usePluginI18n>["t"], assetId?: P2pkhTransferAssetId): { kindLabel: string; detail: React.ReactNode } {
   const amountText = t("connect.payment.output.amount", { amount: `${valueSats} sat` });
   const amountSats = Number(valueSats);
   const amount = Number.isSafeInteger(amountSats) ? amountSats : 0;
   try {
     const interpreted = interpretLockingScript(scriptHex, amount);
     if (interpreted.kind === "p2pkh") {
-      return { kindLabel: "P2PKH", detail: <>{t("connect.payment.output.address")} <code>{interpreted.addressMainnet}</code> / <code>{interpreted.addressTestnet}</code> · {amountText}</> };
+      return { kindLabel: "P2PKH", detail: <>{t("connect.payment.output.address")} <code>{assetId === "bsv-testnet" ? interpreted.addressTestnet : interpreted.addressMainnet}</code> · {amountText}</> };
     }
     if (interpreted.kind === "p2pk") {
       return { kindLabel: "P2PK", detail: <>{t("connect.payment.output.publicKey")} <code>{interpreted.publicKeyHex}</code> · {amountText}</> };
@@ -856,8 +928,6 @@ function ConfirmDetails({
   const claims = Array.isArray(p.claims)
     ? (p.claims as unknown[]).filter((c): c is string => typeof c === "string")
     : [];
-  const iat = (p.iat as number | undefined) ?? undefined;
-  const exp = (p.exp as number | undefined) ?? undefined;
   const contentType = (p.contentType as string | undefined) ?? undefined;
   const contentField = p.content as { bytes?: { byteLength?: number } } | undefined;
   const cipherField = p.cipherbytes as { bytes?: { byteLength?: number } } | undefined;
@@ -881,7 +951,7 @@ function ConfirmDetails({
         ) : null}
         {text ? (
           <>
-            <dt>{t("connect.confirm.text", { defaultValue: "提示文案" })}</dt>
+            <dt>{t("connect.confirm.appText", { defaultValue: "应用自述（未经钱包核验）" })}</dt>
             <dd>{text}</dd>
           </>
         ) : null}
@@ -907,16 +977,10 @@ function ConfirmDetails({
             </dd>
           </>
         ) : null}
-        {iat !== undefined && exp !== undefined ? (
-          <>
-            <dt>{t("connect.confirm.window", { defaultValue: "有效期" })}</dt>
-            <dd>
-              <code>
-                {iat} → {exp}
-              </code>
-            </dd>
-          </>
-        ) : null}
+        {command.method === "intent.sign" || command.method === "identity.get" ? <>
+          <dt>{t("connect.confirm.window", { defaultValue: "有效期" })}</dt>
+          <dd>{t("connect.confirm.envelopeLifetime", { defaultValue: "自钱包签发时起 5 分钟" })}</dd>
+        </> : null}
         {command.assetId ? (
           <>
             <dt>{t("connect.confirm.p2pkh.asset", { defaultValue: "资产" })}</dt>

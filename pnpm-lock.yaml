@@ -188,8 +188,8 @@ importers:
         specifier: ^5.1.6
         version: 5.1.6
       keymaster-connect:
-        specifier: 0.7.0
-        version: 0.7.0
+        specifier: 0.8.0
+        version: 0.8.0
       webloom-framework:
         specifier: 0.7.1
         version: 0.7.1(react@18.3.1)
@@ -287,8 +287,8 @@ importers:
         specifier: ^2.2.0
         version: 2.4.0
       keymaster-connect:
-        specifier: 0.7.0
-        version: 0.7.0
+        specifier: 0.8.0
+        version: 0.8.0
       keymaster-multisig-pool:
         specifier: 1.5.0
         version: 1.5.0
@@ -2171,8 +2171,8 @@ packages:
     resolution: {integrity: sha512-fFsjV/29kTqa6J2Ve9dsfzS3cWUL6/5+cJUedp0YqwVkAGk/sOVVGIi6jUH+UhJ1EzTC2KH2L/asTQNmU/BMew==}
     hasBin: true
 
-  keymaster-connect@0.7.0:
-    resolution: {integrity: sha512-Xwa/ZwKIBBBa81QwTLZAWz4e/lvyyQkiBCBe0PIHiok0STT+fr6DUvTfI+3OB8AM8Rg/tPpsD897zOCRoKqnyA==}
+  keymaster-connect@0.8.0:
+    resolution: {integrity: sha512-ekTCIneqnfP9CmcoGzuot2MKd6u4Xz4jTHEajp5CIcQtBxRBR5/pqe+Z0wVZbT/w1LkirN+sVOdiRi7nbyyjnQ==}
     engines: {node: '>=20.19'}
 
   keymaster-market-protocol@0.1.1:
@@ -4951,10 +4951,11 @@ snapshots:
       - react-native-webrtc
       - utf-8-validate
 
-  keymaster-connect@0.7.0:
+  keymaster-connect@0.8.0:
     dependencies:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
+      cborg: 5.1.6
 
   keymaster-market-protocol@0.1.1: {}
 

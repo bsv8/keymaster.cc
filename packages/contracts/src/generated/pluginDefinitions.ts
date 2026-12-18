@@ -1904,9 +1904,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           "providerMethods": [
             "payment.pay",
             "payment.status",
-            "payment.prepare",
-            "payment.commit",
-            "payment.cancel",
             "feepool.prepare",
             "feepool.commit"
           ]

@@ -1,7 +1,7 @@
 import type { DomainService, DomainServiceInput } from "./domain.js";
 import { PROTOCOL_VERSION, type ProtocolClosingMessage } from "keymaster-connect/protocol";
 import { PAGE_UI_RENDERER_CAPABILITY, traceDev, type PluginContext, type ApplicationConnections, type ApplicationConnectionsSnapshot, type ApplicationAiTools, type ApplicationView, type ConnectService, type LaunchAppViewInput } from "@keymaster/contracts";
-import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, type ConnectWorkerSnapshot, type ConnectWorkerCommand, type WorkerConnectionView } from "./connectWorkerContract.js";
+import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, shouldApplyWorkerSnapshot, type ConnectWorkerSnapshot, type ConnectWorkerCommand, type WorkerConnectionView } from "./connectWorkerContract.js";
 import type { WindowAppDirectory, AppDirectorySnapshot } from "./catalog.js";
 /** A Window has browser handles and read-only projections. Decisions and mutations go to the Worker. */
 export function createWindowConnect(ctx: PluginContext) {
@@ -29,7 +29,7 @@ export function createWindowConnect(ctx: PluginContext) {
  let current:ApplicationConnectionsSnapshot={applications:[],connections:[],commands:[],events:[],historyAvailable:false};
  let stopped=false;
  function apply(next:ConnectWorkerSnapshot) {
-  if(stopped||state&&next.revision<state.revision)return;
+  if(stopped||!shouldApplyWorkerSnapshot(state.revision,next.revision))return;
   state=next;
   current={...next.applications,connections:next.applications.connections.map(c=>({...c,service:service(c.id)}))};
   listeners.forEach(listener=>listener());directoryListeners.forEach(listener=>listener());
@@ -52,8 +52,8 @@ export function createWindowConnect(ctx: PluginContext) {
   const result={
    feedSnapshot:()=>connection(id).feed,connectAuthSnapshot:()=>connection(id).auth,
    confirmDeadlineMs:(recordId?:string)=>recordId?connection(id).deadlines[recordId]??null:null,
-   confirmByUser:(recordId?:string,remember=false)=>call({type:"decide",connectionId:id,recordId:recordId??"",decision:"approve",expectedPhase:"confirming",remember}).then(()=>{}),
-   rejectByUser:(recordId?:string,expectedPhase:import("@keymaster/contracts").ProtocolCommandPhase="confirming")=>call({type:"decide",connectionId:id,recordId:recordId??"",decision:"reject",expectedPhase}).then(()=>{}),
+   confirmByUser:(recordId?:string,approval: import("@keymaster/contracts").ConnectApprovalDecision="approve",binding?: import("@keymaster/contracts").ConnectApprovalBinding)=>call({type:"decide",connectionId:id,recordId:recordId??"",decision:"approve",expectedPhase:"confirming",approval,approvalRevision:binding?.approvalRevision,settingsRevision:binding?.settingsRevision,globalRevision:binding?.globalRevision,planDigest:binding?.planDigest}).then(()=>{}),
+   rejectByUser:(recordId?:string,expectedPhase:import("@keymaster/contracts").ProtocolCommandPhase="confirming",approvalRevision?:number)=>call({type:"decide",connectionId:id,recordId:recordId??"",decision:"reject",expectedPhase,approvalRevision}).then(()=>{}),
    confirmConnectLogin:(recordId:string)=>call({type:"decide",connectionId:id,recordId,decision:"login",expectedPhase:"confirming"}).then(()=>{}),
    rejectConnectRequest:(recordId:string)=>call({type:"decide",connectionId:id,recordId,decision:"reject",expectedPhase:"confirming"}).then(()=>{}),
   } as Pick<ConnectService,"feedSnapshot"|"connectAuthSnapshot"|"confirmDeadlineMs"|"confirmByUser"|"rejectByUser"|"confirmConnectLogin"|"rejectConnectRequest">;
@@ -108,10 +108,17 @@ export function createWindowConnect(ctx: PluginContext) {
   setApplicationOpenMode:mode=>call({type:"opening",mode}).then(()=>{}),
   resetApplicationOpenMode:()=>call({type:"opening-reset"}).then(()=>{}),
   acceptOpener(source){if(!source||source.closed||sourceIds.has(source))return;if(source!==window.opener)throw new Error("Untrusted wallet opener");const id=register(source);fire({type:"register-opener",sourceId:id});},
-  permissions:key=>call({type:"permissions",key}) as Promise<import("@keymaster/contracts").ProtocolMethod[]>,
-  revokePermission:(key,method)=>call({type:"revoke-permission",key,method}).then(()=>{}),
+  authorizationSettings:key=>call({type:"authorization-settings",key}) as Promise<import("@keymaster/contracts").EffectiveApplicationAuthorizationSettings>,
+  updateAuthorizationSettings:(key,patch)=>call({type:"authorization-update",key,patch}) as Promise<import("@keymaster/contracts").EffectiveApplicationAuthorizationSettings>,
+  resetAuthorizationCumulative:key=>call({type:"authorization-reset",key}) as Promise<import("@keymaster/contracts").EffectiveApplicationAuthorizationSettings>,
+  globalBudget:()=>call({type:"global-budget"}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
+  updateGlobalBudget:(patch)=>call({type:"global-budget-update",patch}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
+  resetGlobalBudget:()=>call({type:"global-budget-reset"}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
   disconnect:key=>call({type:"disconnect",key}).then(()=>{}),
   focus:connectionId=>fire({type:"focus",connectionId}),
+  listActivitySessions:(key,cursor,limit)=>call({type:"activity-sessions",key,...(cursor?{cursor}:{}),...(limit?{limit}:{})}) as ReturnType<ApplicationConnections["listActivitySessions"]>,
+  listActivityOperations:(key,sessionId,cursor,limit)=>call({type:"activity-operations",key,sessionId,...(cursor?{cursor}:{}),...(limit?{limit}:{})}) as ReturnType<ApplicationConnections["listActivityOperations"]>,
+  getActivityOperation:(key,operationId)=>call({type:"activity-operation",key,operationId}) as ReturnType<ApplicationConnections["getActivityOperation"]>,
  };
  const directory:WindowAppDirectory={
   subscribe(listener){directoryListeners.add(listener);return()=>{directoryListeners.delete(listener)}},getSnapshot:()=>state!.directory,

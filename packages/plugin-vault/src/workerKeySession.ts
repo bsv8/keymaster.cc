@@ -1,3 +1,4 @@
+import { decodeConnectEnvelope } from "@keymaster/contracts";
 import { applicationKeyTweak } from "@keymaster/contracts/signing";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { deriveP2pkhAddress, deriveAppCipherSiteKeyHKDF } from "@keymaster/contracts";
@@ -26,6 +27,27 @@ function signPrivate(input: PrivateMessageSigningInput, privateKey: Uint8Array):
     expires_at_ms: input.nowMs + privateMessageMaxLifetimeMs(input.protocol),
     protocol: input.protocol, body: input.body,
   } as UnsignedPrivateMessage, privateKey);
+}
+
+/** 签名前验证信封域/版本/用途/主体与内容承诺；不满足任一约束拒绝签名。 */
+export function assertConnectEnvelope(envelope: Uint8Array, kind: "identity" | "intent", publicKeyHex: string, content?: Uint8Array, appSessionId?: string): void {
+  const decoded = decodeConnectEnvelope(envelope);
+  if (!decoded) throw new Error("Invalid Connect envelope");
+  const purposeMatches = kind === "intent"
+    ? decoded.purpose === "intent"
+    : decoded.purpose === "identity" || decoded.purpose === "login-proof";
+  if (!purposeMatches || decoded.walletPublicKeyHex.toLowerCase() !== publicKeyHex.toLowerCase()) {
+    throw new Error("Connect envelope purpose or subject mismatch");
+  }
+  if (appSessionId !== undefined && !appSessionId) throw new Error("Connect envelope session binding missing");
+  if (decoded.purpose === "intent" && content) {
+    const hash = decoded.fields[1];
+    if (!(hash instanceof Uint8Array)) throw new Error("Connect envelope content commitment missing");
+    const expected = sha256(content);
+    if (hash.length !== expected.length || hash.some((byte, index) => byte !== expected[index])) {
+      throw new Error("Connect envelope content commitment mismatch");
+    }
+  }
 }
 
 /** Worker-only key owner. Public operations never return key bytes or a key object. */
@@ -102,6 +124,7 @@ export function createWorkerKeySession(identity: () => WorkerKeyIdentity) {
       }
       if (operation.type === "signConnectEnvelope") {
         if (operation.envelope.length === 0) throw new Error("Connect envelope is empty");
+        assertConnectEnvelope(operation.envelope, operation.kind, current.publicKeyHex!, operation.content, operation.appSessionId);
         const signature = await session.signDigest(sha256(operation.envelope), "compact", current.publicKeyHex);
         assert(current); return { type: operation.type, signatureHex: bytesToHex(signature), format: "compact" as const };
       }

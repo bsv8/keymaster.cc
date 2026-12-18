@@ -8,6 +8,5 @@ export { protocolSqliteDomain } from "./database.js";
 export { ProtocolValidationError, parseRequestMessage, assertMainnetP2pkhAddress, assertCompressedPubkeyHex } from "./protocolValidation.js";
 export { cborEncode, cborDecode, type CborValue, type CborMap } from "./protocolCbor.js";
 export { sha256Bytes, signCompactSecp256k1, verifyCompactSecp256k1, aesGcmEncrypt, aesGcmDecrypt, CIPHER_CONTEXT_V2 } from "./protocolCrypto.js";
-export { buildClaimProjection, buildClaimProjectionFromParams, resolveClaims, resolveBuiltinClaim, type BuiltinClaimContext, type ClaimResolver, type CborProjectionEntry } from "./protocolClaims.js";
 
 export type { FeepoolPendingOp } from "./feepoolOperations.js";

@@ -45,6 +45,7 @@ export * from "./appIdentity.js";
 export * from "./cipherSiteKey.js";
 export * from "./storage/index.js";
 export * from "./cbor.js";
+export * from "./signingEnvelope.js";
 export * from "./vaultSession.js";
 export * from "./sessionCoordinator.js";
 export * from "./sessionCoordinatorRuntime.js";
@@ -74,7 +75,7 @@ export * from "./uriAction.js";
 export * from "./publicKeyUri.js";
 
 export {validateAppDisplay,type AppDisplay} from "./appDisplay.js";
-export { APPLICATION_OPERATION_LABELS, applicationCommandTerminal, applicationCommandStatus } from "./applicationActivity.js";
+export { APPLICATION_OPERATION_LABELS, applicationCommandTerminal, applicationCommandStatus, type ApplicationActivityRecord, type ApplicationActivitySessionRecord, type ApplicationActivitySessionSummary, type ApplicationActivityOperationRecord, type ActivityPage } from "./applicationActivity.js";
 
 export * from "./appSources.js";
 

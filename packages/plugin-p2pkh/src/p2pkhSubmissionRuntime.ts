@@ -12,7 +12,7 @@ export interface SubmissionPlan extends FundingIdentity {
  submissionId: string;
  allocationId?: string;
  paymentId?: string;
- dataSignature?: NonNullable<import("@keymaster/contracts").P2pkhConnectPaymentFacts["dataSignature"]>;
+  mapPublication?: NonNullable<import("@keymaster/contracts").P2pkhConnectPaymentFacts["mapPublication"]>;
  unsignedTxHex: string;
  inputs: ProtocolSpendInput[];
  outputs: ProtocolSpendOutput[];

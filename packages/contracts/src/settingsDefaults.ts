@@ -149,6 +149,12 @@ export function assertValidSettingsDefaults(input: unknown = defaults): void {
     if (!Array.isArray(market.defaultMarkets)) throw new Error(`${network}.market.defaultMarkets 必须为数组`);
     const connect = requireRecord(section.connect, `${network}.connect`);
     requireString(connect.applicationOpenMode, `${network}.connect.applicationOpenMode`);
+    for (const key of ["singleLimitSats", "cumulativeLimitSats"] as const) {
+      const value = connect[key];
+      if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/u.test(value)) {
+        throw new Error(`${network}.connect.${key} 必须为非负整数 sat 字符串`);
+      }
+    }
     const ai = requireRecord(section.ai, `${network}.ai`);
     requireRecord(ai.defaults, `${network}.ai.defaults`);
     const cli = requireRecord(section.cli, `${network}.cli`);
@@ -206,7 +212,7 @@ export function getMarketDefaults(network: SettingsNetwork): { defaultMarkets: A
   return copy(requireNetwork(network).market);
 }
 
-export function getConnectDefaults(network: SettingsNetwork): { applicationOpenMode: string } {
+export function getConnectDefaults(network: SettingsNetwork): { applicationOpenMode: string; singleLimitSats: string; cumulativeLimitSats: string } {
   return copy(requireNetwork(network).connect);
 }
 

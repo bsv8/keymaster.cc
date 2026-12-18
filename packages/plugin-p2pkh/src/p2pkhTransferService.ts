@@ -1,7 +1,7 @@
 import type { createSignedPaymentOutbox } from "./signedPaymentOutbox.js";
-import { assertPaymentSignatureSlot, paymentSigningObject } from "@keymaster/contracts/signing";
+import { buildMapPublicationScript, buildMapTemplate, mapPublicationDigest, MAP_SIGNATURE_PLACEHOLDER, parseMapPublicationScript, verifyMapPublication, type MapTemplateTx } from "@keymaster/contracts/signing";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 // Ordinary transfers own their original plan; the manager owns input allocation.
 // Internal DTOs are trusted. Manager owns spendability; single-use previews,
 // original exact, cancellation and broadcast responsibility belong to this caller.
@@ -98,7 +98,11 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
       const resource = await stateRepository.getResource(makeResourceId(network));
       if (!resource) throw new Error(`P2PKH resource not found for owner ${owner.publicKeyHex} (${network})`);
       const payment = input.payment;
-      if (payment?.dataSignature) assertPaymentSignatureSlot(payment.outputs, payment.dataSignature);
+      if (payment?.mapPublication) {
+        if (payment.outputs.length !== 1 || payment.outputs[0]!.amount !== 0) throw new Error("MAP publication requires one zero-value output");
+        const parsed = parseMapPublicationScript(hexToBytes(payment.outputs[0]!.script));
+        if (!parsed || parsed.signatureHex !== MAP_SIGNATURE_PLACEHOLDER || parsed.authorPublicKeyHex.toLowerCase() !== payment.mapPublication.authorPublicKeyHex.toLowerCase()) throw new Error("MAP placeholder mismatch");
+      }
       const sendAll = input.sendAll === true;
       if (payment && sendAll) throw new Error("Connect payment cannot use sendAll");
       if (payment && (!Array.isArray(payment.outputs) || payment.outputs.length === 0)) throw new Error("Connect payment outputs must be non-empty");
@@ -148,16 +152,24 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
           : buildPaymentTemplate({ businessOutputs: [{ scriptHex: businessScriptHexes[0]!, valueSats: String(businessSats) }], changeAmountSats: String(changeSats), changeScriptHex });
         const unsignedTxHex = buildUnsigned({inputs: selected.map(row => ({txid: row.txid, vout: row.vout})),
           outputs: outputs.map(row => ({scriptHex: row.scriptHex, value: row.valueSats}))});
+        let mapDigestHex: string | undefined;
+        if (payment?.mapPublication) {
+          mapDigestHex = bytesToHex(mapPublicationDigest(buildMapTemplate(mapTemplateFromRaw(unsignedTxHex)), network));
+        }
+        const planDigestValue = payment?.mapPublication && mapDigestHex
+          ? bytesToHex(sha256(new Uint8Array([...new TextEncoder().encode("keymaster.map-plan.v1"), network === "test" ? 1 : 0, ...hexToBytes(mapDigestHex)])))
+          : JSON.stringify(outputs);
         const reservation = {...funding, businessSats: String(businessSats), feeSats: String(feeSats), changeSats: String(changeSats),
-          unsignedTxHex, outputs, changeScriptHex, planDigest: JSON.stringify(outputs)};
+          unsignedTxHex, outputs, changeScriptHex, planDigest: planDigestValue};
         const business = Number(businessSats), fee = Number(feeSats), change = Number(changeSats);
         const businessTotal = payment ? businessOutputs.map(row => ({ value: Number(row.valueSats), scriptHex: row.scriptHex })) : [{ value: business, scriptHex: businessScriptHexes[0]! }];
         deps.submissions.prepare({ownerPublicKeyHex: owner.publicKeyHex, network, submissionId, allocationId: reservation.allocationId,
-          paymentId: payment?.paymentId, dataSignature: payment?.dataSignature, unsignedTxHex, inputs: selected, outputs: businessTotal,
+          paymentId: payment?.paymentId, mapPublication: payment?.mapPublication, unsignedTxHex, inputs: selected, outputs: businessTotal,
           feeSatoshis: fee, feeRateSatoshisPerKb: input.feeRateSatoshisPerKb!, changeSatoshis: change, ...(change > 0 ? {changeAddress} : {})});
         const allocation = { requestedSatoshis: business, feeReserveSatoshis: fee, selected, totalInputSatoshis: Number(reservation.totalInSats), changeSatoshis: change };
         const paymentPreview = payment ? {
           paymentId: payment.paymentId, clientRequestId: payment.clientRequestId, planDigest: reservation.planDigest!,
+          ...(mapDigestHex ? { mapDigest: mapDigestHex } : {}), ...(payment.mapPublication ? { mapPublication: payment.mapPublication } : {}),
           appId: payment.appId, appName: payment.appName,
           origin: payment.origin, publisherPublicKeyHex: payment.publisherPublicKeyHex,
           businessTotalSats: String(businessTotalSats),
@@ -217,10 +229,6 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
       if (!transactions) throw new Error("Transaction runtime unavailable");
       const scope = {ownerPublicKeyHex: remembered.ownerPublicKeyHex, network: remembered.network};
       const plan = transactions.preparedForAllocation({...scope, allocationId: remembered.managerAllocationId});
-      const signingObject = plan.dataSignature && paymentSigningObject(plan.dataSignature, plan.inputs);
-      if (options?.completion?.signingObjectHex !== (signingObject ? bytesToHex(signingObject) : undefined)) {
-        throw new Error("Payment signing object does not match the reserved plan");
-      }
       let dispatchAttempted = false;
       let signingStarted = false;
       let exactRetained = false;
@@ -248,24 +256,39 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
         const unsigned = unsignedFromExact(plan.unsignedTxHex);
         transactions.beginSigning({...scope, submissionId: plan.submissionId});
         signingStarted = true;
-        if (plan.dataSignature && signingObject) {
-          const digest = Uint8Array.from(sha256(signingObject)).buffer;
-          const { signature } = await activeCrypto.signDigest({ digest, format: "compact" });
-          const { offset, outputIndex } = plan.dataSignature;
-          if (signature.byteLength !== 64) throw new Error("Expected a compact signature");
-          const script = unsigned.outputs[outputIndex]!.script;
-          script.set(new Uint8Array(signature), offset);
-          frozen.outputs[outputIndex]!.scriptHex = bytesToHex(script);
+        let expectedMapTemplate: Uint8Array | undefined;
+        if (plan.mapPublication) {
+          if (!options?.completion?.signMapPublication) throw new Error("MAP publication signer unavailable");
+          const templateTx = mapTemplateFromRaw(plan.unsignedTxHex);
+          const digestHex = bytesToHex(mapPublicationDigest(buildMapTemplate(templateTx), network));
+          const signatureHex = await options.completion.signMapPublication(digestHex);
+          if (!/^[0-9a-f]{128}$/.test(signatureHex)) throw new Error("Invalid MAP signature");
+          const parsed = parseMapPublicationScript(templateTx.outputs[0]!.script);
+          if (!parsed || parsed.authorPublicKeyHex.toLowerCase() !== plan.mapPublication.authorPublicKeyHex.toLowerCase()) throw new Error("MAP author mismatch");
+          const signedMapScript = buildMapPublicationScript(parsed.data, parsed.authorPublicKeyHex, signatureHex);
+          const signedTemplateTx: MapTemplateTx = { ...templateTx, outputs: templateTx.outputs.map((row, index) => index === 0 ? { ...row, script: signedMapScript } : row) };
+          if (!verifyMapPublication(signedTemplateTx, network)) throw new Error("MAP signature verification failed");
+          expectedMapTemplate = buildMapTemplate(signedTemplateTx);
+          unsigned.outputs[0]!.script = signedMapScript;
+          frozen.outputs[0]!.scriptHex = bytesToHex(signedMapScript);
         }
         const rawTxHex = await signP2pkhTx(unsigned, selected, async digest => {
           const result = await activeCrypto.signDigest({ digest: new Uint8Array(digest).buffer as ArrayBuffer, format: "der" });
           return new Uint8Array(result.signature);
         }, owner.publicKeyHex);
+        if (expectedMapTemplate) {
+          // 以实际签完输入的原文重建模板，唯一允许的变化是输入解锁脚本。
+          const finalTx = mapTemplateFromRaw(rawTxHex);
+          const actual = buildMapTemplate(finalTx);
+          const fee = BigInt(frozen.allocation.totalInputSatoshis) - finalTx.outputs.reduce((sum, output) => sum + output.amountSats, 0n);
+          if (!verifyMapPublication(finalTx, network) || bytesToHex(actual) !== bytesToHex(expectedMapTemplate) ||
+              fee !== BigInt(frozen.estimatedFeeSatoshis)) throw new Error("Final MAP payment differs from approved plan");
+        }
         transactions.signed({...scope, submissionId: plan.submissionId, rawTxHex});
         const signedSize = rawTxHexByteLength(rawTxHex);
         if (signedSize > frozen.serializedSizeBytes) throw new Error("P2PKH signature exceeded fee size bound");
         const signed = { ...frozen, rawTxHex, txid: calcTxidFromRawTxHex(rawTxHex), serializedSizeBytes: signedSize };
-        if (plan.dataSignature) {
+        if (plan.mapPublication) {
           await deps.signedPaymentOutbox.putSigned(plan, rawTxHex, signed.txid);
           exactRetained = true;
           await options!.completion!.persistSigned(signed.txid);
@@ -284,7 +307,7 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
         // 本地行、原文与责任输入在 prepareLocalSubmission 的同一事务提交。
         await stateRepository.prepareLocalSubmission({
           submission: localSubmission,
-          responsibilityKey: plan.dataSignature && plan.paymentId ? plan.paymentId : submissionId,
+          responsibilityKey: plan.mapPublication && plan.paymentId ? plan.paymentId : submissionId,
         });
         let result: CoordinatorP2pkhBroadcastResult;
         try {
@@ -315,7 +338,7 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
         // The central path may already have recorded rejection. Release is
         // idempotent; do not skip cleanup merely because the outcome is recorded.
         const settled = transactions.read({...scope, submissionId}).state;
-        if (plan.dataSignature && plan.paymentId && (settled === "accepted" || settled === "already-known" || settled === "rejected")) {
+        if (plan.mapPublication && plan.paymentId && (settled === "accepted" || settled === "already-known" || settled === "rejected")) {
           await deps.signedPaymentOutbox.resolve(plan.paymentId, settled === "rejected" ? "failed" : settled === "already-known" ? "already_known" : "accepted")
             .catch(error => console.warn("Staged payment outcome write failed", error));
         }
@@ -337,6 +360,15 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
         throw error;
       }
     },
+  };
+}
+function mapTemplateFromRaw(unsignedTxHex: string): MapTemplateTx {
+  const unsigned = unsignedFromExact(unsignedTxHex);
+  return {
+    version: unsigned.version,
+    inputs: unsigned.inputs.map(row => ({ txid: row.prevTxid, vout: row.prevVout, sequence: row.sequence })),
+    outputs: unsigned.outputs.map(row => ({ amountSats: BigInt(row.value), script: row.script })),
+    lockTime: unsigned.lockTime,
   };
 }
 function mapTransferResult(result: CoordinatorP2pkhBroadcastResult, preview: Pick<P2pkhTransferPreview, "rawTxHex" | "txid">, submissionId: string): P2pkhTransferResult {

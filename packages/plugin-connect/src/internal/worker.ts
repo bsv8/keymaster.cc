@@ -28,7 +28,8 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   const wallet = ctx.capability(VAULT_WALLET_STATE_CAPABILITY).bind(ctx.consumer, ctx.scope);
   const cryptoProvider = ctx.capability(VAULT_WORKER_CRYPTO_CAPABILITY);
   const database = await ownSqliteDatabase(ctx.consumer, ctx.scope);
-  const { repository, appDirectory } = configureConnectStorageRepository(database, ctx.capability(SETTINGS_SERVICE_CAPABILITY));
+   const settingsService = ctx.capability(SETTINGS_SERVICE_CAPABILITY);
+  const { repository, appDirectory } = configureConnectStorageRepository(database, settingsService);
   const domains = openDomainDirectory(database);
   const sources = new Map<string, Source>(), peers = new Map<string, Sink>(), decisions = new Map<string, Promise<void>>();
   const appCrypto = new Map<string, Awaited<ReturnType<typeof cryptoProvider.createActiveKeyCrypto>>>();
@@ -47,8 +48,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   const adapter: P2pkhProtocolAdapter = {
    // This local Worker provider returns the actual product preview, never a Window-supplied preview DTO.
    prepareTransfer: async input => await (await getTransfer()).prepareTransfer(input) as Awaited<ReturnType<P2pkhProtocolAdapter["prepareTransfer"]>>,
-   submitTransfer: async input => (await getTransfer()).submitTransfer(input),
-   commitPayment: async (previewId, completion) => (await getTransfer()).commitPayment!(previewId, completion),
+   submitTransfer: async (input, options) => (await getTransfer()).submitTransfer(input, options),
    retryPayment: async paymentId => (await getTransfer()).retryPayment!(paymentId),
    cancelTransfer: async previewId => (await getTransfer()).cancelTransfer!(previewId),
    getPaymentStatus: async input => (await getTransfer()).getPaymentStatus(input),
@@ -74,11 +74,11 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
     } };
     try { await execute(lease); } finally { if (held) release(); }
   };
-  const deps: ConnectServiceDeps = { vault, walletState: wallet, storageRepository: repository, domains, walletOrigin: globalThis.location.origin, runConnectRequest, runtimeSignal: ctx.scope.signal, hostedApplication: true, runChainBroadcast: ports.runChainBroadcast, getP2pkhService: () => adapter,
+  const deps: ConnectServiceDeps = { vault, walletState: wallet, storageRepository: repository, settings: settingsService, domains, walletOrigin: globalThis.location.origin, runConnectRequest, runtimeSignal: ctx.scope.signal, hostedApplication: true, runChainBroadcast: ports.runChainBroadcast, getP2pkhService: () => adapter,
     chainHeight: bindChainHeight(ctx), getChain: () => ctx.optionalCapability(WOC_CAPABILITY),
     getChainBroadcast: () => ctx.optionalCapability(WOC_WORKER_BROADCAST_CAPABILITY), getMsfileService: () => ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY), getMsfileFiles: () => ctx.optionalCapability(MSFILE_CONNECT_FILES_CAPABILITY),
     getBitfsService: () => ctx.optionalCapability(BITFS_CONNECT_SERVICE_CAPABILITY), connectChannelRuntime: bindConnectChannel(ctx) };
-  const host = new ApplicationConnectionHost(deps, repository);
+  const host = new ApplicationConnectionHost(deps, repository, settingsService);
   await host.initialize();
   const directory = createAppDirectoryService({ repository: appDirectory, assertActive: () => ctx.scope.assertActive(), hasUsage(key) { const s = host.snapshot(); return !s.historyAvailable || !!s.error || s.applications.some(a => a.key === key) || s.events.some(e => e.applicationKey === key) || s.commands.some(c => c.applicationKey === key); }, forgetApp: (key, commit) => host.forgetApplication(key, commit) });
   // 建连结果只用于连接与使用记录，不写入发布资料。新的已验证连接可恢复管理资格。
@@ -123,14 +123,22 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
    const cancellable = record.phase === "confirming" || record.phase === "waiting_unlock_manual";
    const valid = command.decision === "reject" ? cancellable : record.phase === "confirming";
    // Only pending approval accepts a decision; approved requests cannot be cancelled.
-   const key = `${record.id}:${record.phase}`;
+   const key = `${record.id}:${record.phase}:${record.approvalRevision ?? 0}`;
    const existing = decisions.get(key);
    if (existing || !valid || command.expectedPhase !== record.phase) return { value: { alreadyProcessed: true }, work: existing };
+   // 决定绑定：批准必须携带当前轮次；付款同时绑定额度修订、计划摘要与重置资格。
+   const bindingStale = command.decision === "approve" && (
+     command.approvalRevision === undefined || command.approvalRevision !== (record.approvalRevision ?? 0) ||
+     (record.paymentPreview !== undefined && command.planDigest !== undefined && command.planDigest !== record.paymentPreview.planDigest) ||
+     ((command.approval ?? "approve") === "approve-reset-cumulative" && !record.paymentBudget?.allowReset)
+   );
+   const rejectStale = command.decision === "reject" && command.approvalRevision !== undefined && command.approvalRevision !== (record.approvalRevision ?? 0);
+   if (bindingStale || rejectStale) return { value: { alreadyProcessed: true }, work: existing };
    if (command.decision !== "reject" && wallet.snapshot().screenMasked) throw new Error("Unlock the wallet before approving");
    const work = Promise.resolve().then(() => command.decision === "reject"
-    ? connection.service.rejectByUser(record.id, command.expectedPhase)
+    ? connection.service.rejectByUser(record.id, command.expectedPhase, command.approvalRevision)
     : command.decision === "login" ? connection.service.confirmConnectLogin(record.id)
-    : connection.service.confirmByUser(record.id, command.remember));
+    : connection.service.confirmByUser(record.id, command.approval ?? "approve", { approvalRevision: command.approvalRevision, settingsRevision: command.settingsRevision, globalRevision: command.globalRevision, planDigest: command.planDigest }));
    decisions.set(key, work);
    traceDev("connect.worker", "decision.claimed", () => ({ recordId: record.id, connectionId: connection.id, decision: command.decision }));
    const release = () => { if (decisions.get(key) === work) decisions.delete(key); };
@@ -150,10 +158,17 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
     }
     case "launch": {registerSource(owner,command.sourceId);try{return await launch(owner,command.sourceId,command.input)}catch(error){const source=sources.get(sourceKey(owner,command.sourceId));if(source)closeSource(source);throw error}}
     case "decide": return claimDecision(command);
-    case "permissions": return host.permissions(command.key);
-    case "revoke-permission": return host.revokePermission(command.key,command.method);
+     case "authorization-settings": return host.authorizationSettings(command.key);
+     case "authorization-update": return host.updateAuthorizationSettings(command.key,command.patch);
+     case "authorization-reset": return host.resetAuthorizationCumulative(command.key);
+     case "global-budget": return host.globalBudget();
+     case "global-budget-update": return host.updateGlobalBudget(command.patch);
+     case "global-budget-reset": return host.resetGlobalBudget();
     case "disconnect": return host.disconnect(command.key);
     case "focus": return host.focus(command.connectionId);
+    case "activity-sessions": return host.listActivitySessions(command.key, command.cursor, command.limit);
+    case "activity-operations": return host.listActivityOperations(command.key, command.sessionId, command.cursor, command.limit);
+    case "activity-operation": return host.getActivityOperation(command.key, command.operationId);
     case "opening": return host.setApplicationOpenMode(command.mode);
     case "opening-reset": return host.resetApplicationOpenMode();
     case "list": await directory.list();return;
