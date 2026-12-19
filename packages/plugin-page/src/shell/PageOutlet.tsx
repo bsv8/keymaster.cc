@@ -8,7 +8,7 @@ export function usePageRenderer() {
   useSyncExternalStore(subscribe, snapshot, snapshot);
   return renderer;
 }
-export function PageHeaderOutlet({ slot }: { slot: "topbar" | "above-header" }) {
+export function PageHeaderOutlet({ slot }: { slot: "topbar" | "above-header" | "topbar-end" }) {
   const renderer = usePageRenderer();
   return <>{renderer?.renderHeader(slot)}</>;
 }

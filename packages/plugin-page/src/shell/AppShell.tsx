@@ -131,14 +131,17 @@ export function AppShell() {
   </section>;
   return <div className="workspace-shell" style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}>
     <PageHeaderOutlet slot="above-header" />
-    <header className="workspace-header">
-      {mobile && <button ref={menuButtonRef} className="workspace-icon-button" aria-label={t("shell.workspace.menu")} aria-expanded={mobileMenuOpen} aria-controls="workspace-mobile-menu" onClick={() => setMobileMenuOpen(value => !value)}>{mobileMenuOpen ? <X size={17}/> : <Menu size={17}/>}</button>}
-      <button className="workspace-brand" aria-label={t("shell.workspace.home")} onClick={() => { router.push("/"); navigate(); }}><span>K</span><strong>Keymaster</strong></button>
-      <div className="workspace-header-spacer" />
-      <div className="workspace-header-contributions"><PageHeaderOutlet slot="topbar" /></div>
-      <ThemeToggle/><LanguageSwitch i18n={i18n} />
-      {mobile && mobileMenuOpen && <div ref={menuRef} id="workspace-mobile-menu" className="workspace-mobile-menu" role="dialog" aria-label={t("shell.workspace.menu")}>{menu}</div>}
-    </header>
+    <div className="workspace-top">
+      <header className="workspace-header">
+        {mobile && <button ref={menuButtonRef} className="workspace-icon-button" aria-label={t("shell.workspace.menu")} aria-expanded={mobileMenuOpen} aria-controls="workspace-mobile-menu" onClick={() => setMobileMenuOpen(value => !value)}>{mobileMenuOpen ? <X size={17}/> : <Menu size={17}/>}</button>}
+        <button className="workspace-brand" aria-label={t("shell.workspace.home")} onClick={() => { router.push("/"); navigate(); }}><span>K</span><strong>Keymaster</strong></button>
+        <div className="workspace-header-spacer" />
+        <div className="workspace-header-contributions"><PageHeaderOutlet slot="topbar" /></div>
+        <ThemeToggle/><LanguageSwitch i18n={i18n} />
+        {mobile && mobileMenuOpen && <div ref={menuRef} id="workspace-mobile-menu" className="workspace-mobile-menu" role="dialog" aria-label={t("shell.workspace.menu")}>{menu}</div>}
+      </header>
+      <PageHeaderOutlet slot="topbar-end" />
+    </div>
     <div className={`workspace-body${mobileSessions ? " is-mobile-sessions" : ""}`}>
       <aside id="workspace-sidebar" className={`workspace-sidebar${sidebarOpen ? " is-open" : ""}`}>
         <div className="workspace-sidebar-header" role="tablist" aria-label={t("shell.workspace.sidebar")}>{aiAvailable && <button role="tab" aria-selected={activeSidebarTab === "sessions"} className={activeSidebarTab === "sessions" ? "is-active" : ""} onClick={() => setSidebarTab("sessions")}><MessageSquare size={13}/>{t("shell.workspace.sessions")}</button>}<button role="tab" aria-selected={activeSidebarTab === "menu"} className={activeSidebarTab === "menu" ? "is-active" : ""} onClick={() => setSidebarTab("menu")}><LayoutGrid size={13}/>{t("shell.workspace.menuTab")}</button><span/>{activeSidebarTab === "sessions" && page.renderFrame("ai-session-actions")}</div>

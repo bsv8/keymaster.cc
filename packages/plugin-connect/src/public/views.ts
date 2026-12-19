@@ -7,5 +7,5 @@ export const views = {
   connectApplicationDisplay: definePageView("connect.application-display", { kind: "page", path: "/settings/application-display" }),
   connectDomainServices: definePageView("connect.domain-services", { kind: "page", path: "/settings/domain" }),
   connectMaskStatus: definePageView("connect.mask-status", { kind: "frame", slot: "screen-mask-status" }),
-  connectApplicationControls: definePageView("connect.application-controls", { kind: "header", slot: "topbar" }),
+  connectApplicationControls: definePageView("connect.application-controls", { kind: "header", slot: "topbar-end" }),
 } as const;

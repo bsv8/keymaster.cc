@@ -1259,9 +1259,9 @@
       },
       {
         "id": "connect.application-controls",
-        "description": "header topbar",
+        "description": "header topbar-end",
         "kind": "header",
-        "slot": "topbar"
+        "slot": "topbar-end"
       }
     ],
     "runtime": "window-main",

@@ -16,7 +16,7 @@ export type PageUiContribution = PageUiCommon & (
   | { kind: "settings-block"; path: string }
   | { kind: "frame"; slot: PageFrameSlot }
   | { kind: "home"; slot: "main" | "aside"; space?: { id: string; label: I18nText; order: number }; visibleWhen?: (context: { unlocked: boolean }) => boolean }
-  | { kind: "header"; slot: "topbar" | "above-header" }
+  | { kind: "header"; slot: "topbar" | "above-header" | "topbar-end" }
 );
 type ViewTarget<T> = T extends PageUiContribution ? Omit<T, keyof PageUiCommon | "visibleWhen" | "space"> : never;
 
@@ -73,7 +73,7 @@ export interface PageUiRenderer {
   renderSettings(path: string): ReactNode;
   renderFrame(slot: PageFrameSlot, children?: ReactNode, width?: "narrow" | "wide" | "wizard"): ReactNode;
   renderHome(slot: "main" | "aside", unlocked: boolean): ReactNode;
-  renderHeader(slot: "topbar" | "above-header"): ReactNode;
+  renderHeader(slot: "topbar" | "above-header" | "topbar-end"): ReactNode;
   subscribe(listener: () => void): () => void;
 }
 export const PAGE_UI_REGISTRY_CAPABILITY = defineCapability<PageUiRegistry>({ kind: "local", id: "page.ui.registry", version: "1" });
