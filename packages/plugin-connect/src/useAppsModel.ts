@@ -29,7 +29,11 @@ export function useAppsModel() {
   async function open(target: AppLaunchTarget) {
     if (launching.current) return;
     launching.current = true; setBusy(true); setError(undefined);
-    try { await connect.launchAppView({ appOrigin: new URL(target.url).origin, appUrl: target.url, expectedAppPublicKeyHex: target.expectedAppPublicKeyHex }); }
+    try {
+      const result = await connect.launchAppView({ appOrigin: new URL(target.url).origin, appUrl: target.url, expectedAppPublicKeyHex: target.expectedAppPublicKeyHex });
+      // 应用已在钱包外打开时不新建钱包内视图，只提示用户继续在外部使用。
+      if (result.reusedExternal) setError(t("connect.appAction.openedExternally"));
+    }
     catch { setError(t("connect.appAction.openFailed")); }
     finally { launching.current = false; setBusy(false); }
   }

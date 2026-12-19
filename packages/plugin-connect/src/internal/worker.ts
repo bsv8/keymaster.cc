@@ -155,7 +155,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
     case "focus-launch": {
      const existing=host.focusExistingApplication(command.input);if(!existing)return;
      const key=requireUnlockedWalletIdentity(wallet.snapshot());
-     return {appViewOpened:true,reused:true,appUrl:existing.appUrl,networkIdentity:{bsvNetwork:key.bsvNetwork,publicKeyHex:key.publicKeyHex},walletPublicKeyHex:key.publicKeyHex};
+     return {appViewOpened:true,reused:true,...(existing.external?{reusedExternal:true}:{}),appUrl:existing.appUrl,networkIdentity:{bsvNetwork:key.bsvNetwork,publicKeyHex:key.publicKeyHex},walletPublicKeyHex:key.publicKeyHex};
     }
     case "launch": {registerSource(owner,command.sourceId);try{return await launch(owner,command.sourceId,command.input)}catch(error){const source=sources.get(sourceKey(owner,command.sourceId));if(source)closeSource(source);throw error}}
     case "decide": return claimDecision(command);

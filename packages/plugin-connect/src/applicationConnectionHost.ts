@@ -213,8 +213,8 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     service.startSession();
     return connection;
   }
-  /** 只匹配本次运行仍有效的连接；旧历史和同源不同 App 不能用于复用。 */
-  focusExistingApplication(input: LaunchAppViewInput): { appUrl: string } | undefined {
+  /** 只匹配本次运行仍有效的连接；旧历史和同源不同 App 不能用于复用。无钱包内视图的命中为外部打开，调用方据此提示。 */
+  focusExistingApplication(input: LaunchAppViewInput): { appUrl: string; external?: boolean } | undefined {
     if (this.disposed || this.deps.runtimeSignal?.aborted || this.deps.walletState.snapshot().status !== "unlocked" || this.walletGeneration() !== this.generation) return;
     for (const connection of this.connections.values()) {
       const view = this.views.get(connection.source);
@@ -232,7 +232,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       if (launch && ["failed", "rejected", "timed_out"].includes(launch.phase)) continue;
       if (view) view.focus(); else connection.source.focus();
       traceDev("connect.applications", "launch.reused", () => ({ applicationKey: connection.applicationKey, connectionId: connection.id, mode: view?.mode ?? "external" }));
-      return { appUrl: connection.launchUrl ?? input.appUrl };
+      return { appUrl: connection.launchUrl ?? input.appUrl, ...(view ? {} : { external: true }) };
     }
   }
 

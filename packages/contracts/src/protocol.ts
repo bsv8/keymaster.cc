@@ -1302,6 +1302,8 @@ export interface LaunchAppViewResult {
   launchToken?: string;
   /** 已复用当前运行视图，未创建新连接或重新导航。 */
   reused?: true;
+  /** 复用的运行连接属于外部打开的应用（非钱包内视图），未创建钱包内视图；界面应提示应用已在钱包外打开。 */
+  reusedExternal?: true;
   /** 新启动时为带 token 的导航 URL；复用时为现有应用的原始入口。 */
   appUrl: string;
 }

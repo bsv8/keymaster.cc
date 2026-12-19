@@ -317,7 +317,7 @@ export interface ConnectServiceDeps {
    */
   bootMode?: "connect" | "appView";
   /** 主钱包接管新 App 的独立 Receiver/运行上下文，不经窗口 bootstrap。 */
-  focusExistingApplication?: (input: LaunchAppViewInput) => { appUrl: string } | undefined;
+  focusExistingApplication?: (input: LaunchAppViewInput) => { appUrl: string; external?: boolean } | undefined;
   getApplicationOpenMode?: () => import("@keymaster/contracts").ApplicationOpenMode;
   reserveApplicationView?: (input: { id: string; title: string; origin: string; mode: import("@keymaster/contracts").ApplicationOpenMode; onClose(): void }) => import("@keymaster/contracts").ApplicationView;
   acceptApplicationLaunch?: (payload: AppBootstrapPayload, source: Window, view: import("@keymaster/contracts").ApplicationView) => Promise<void>;
@@ -1703,7 +1703,7 @@ export class ConnectServiceImpl implements ConnectService {
     const lifecycle = this.deps.walletState.snapshot();
     const launchKey = JSON.stringify([lifecycle.walletGeneration, lifecycle.runGeneration, lifecycle.sessionEpoch,
       input.expectedAppPublicKeyHex ? `app:${input.expectedAppPublicKeyHex.toLowerCase()}` : `url:${url.href}`]);
-    const reusedResult = (appUrl: string): LaunchAppViewResult => ({ appViewOpened: true, reused: true, appUrl,
+    const reusedResult = (appUrl: string, external?: boolean): LaunchAppViewResult => ({ appViewOpened: true, reused: true, ...(external ? { reusedExternal: true as const } : {}), appUrl,
       networkIdentity: projectNetworkIdentity(wallet.identity), walletPublicKeyHex: wallet.identity.publicKeyHex });
     const pending = this.applicationLaunches.get(launchKey);
     if (pending) {
@@ -1711,10 +1711,10 @@ export class ConnectServiceImpl implements ConnectService {
       wallet.assertActive();
       const focused = this.deps.focusExistingApplication?.(input);
       if (!focused) throw new LaunchAppViewError("open_session_window_failed", "Application closed during launch");
-      return reusedResult(focused.appUrl);
+      return reusedResult(focused.appUrl, focused.external);
     }
     const existing = this.deps.focusExistingApplication?.(input);
-    if (existing) { wallet.assertActive(); return reusedResult(existing.appUrl); }
+    if (existing) { wallet.assertActive(); return reusedResult(existing.appUrl, existing.external); }
     // The first invocation reserves a window before its first await, preserving popup activation.
     const work = this.createAppView(input);
     this.applicationLaunches.set(launchKey, work);

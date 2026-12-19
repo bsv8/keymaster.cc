@@ -20,7 +20,9 @@ export function AppsHomeWidget() {
     setBusy(id);
     setError(undefined);
     try {
-      await connect.launchAppView({ appOrigin: new URL(target.url).origin, appUrl: target.url, expectedAppPublicKeyHex: target.expectedAppPublicKeyHex });
+      const result = await connect.launchAppView({ appOrigin: new URL(target.url).origin, appUrl: target.url, expectedAppPublicKeyHex: target.expectedAppPublicKeyHex });
+      // 应用已在钱包外打开时不新建钱包内视图，只提示用户继续在外部使用。
+      if (result.reusedExternal) setError(translate("connect.appAction.openedExternally"));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
