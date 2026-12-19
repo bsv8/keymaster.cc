@@ -262,6 +262,9 @@ importers:
 
   packages/plugin-connect:
     dependencies:
+      '@adraffy/ens-normalize':
+        specifier: 1.11.1
+        version: 1.11.1
       '@bsv/sdk':
         specifier: ^1.6.12
         version: 1.10.4
@@ -287,8 +290,8 @@ importers:
         specifier: ^2.2.0
         version: 2.4.0
       keymaster-connect:
-        specifier: 0.8.0
-        version: 0.8.0
+        specifier: 0.9.0
+        version: 0.9.0
       keymaster-multisig-pool:
         specifier: 1.5.0
         version: 1.5.0
@@ -628,6 +631,9 @@ importers:
         version: 0.4.1
 
 packages:
+
+  '@adraffy/ens-normalize@1.11.1':
+    resolution: {integrity: sha512-nhCBV3quEgesuf7c7KYfperqSS14T8bYuvJ8PcLJp6znkZpFc0AuW4qBtr8eKVyPPe/8RSr7sglCWPU5eaxwKQ==}
 
   '@babel/code-frame@7.29.7':
     resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
@@ -2175,6 +2181,10 @@ packages:
     resolution: {integrity: sha512-ekTCIneqnfP9CmcoGzuot2MKd6u4Xz4jTHEajp5CIcQtBxRBR5/pqe+Z0wVZbT/w1LkirN+sVOdiRi7nbyyjnQ==}
     engines: {node: '>=20.19'}
 
+  keymaster-connect@0.9.0:
+    resolution: {integrity: sha512-MzvySLah/HBLLVg0UIMjqalxhMs+YewurJ2hbsG0WZQeDO6g1NVIg0FCJrv/uh7BCw44WckweOWDeGyGa8rtgA==}
+    engines: {node: '>=20.19'}
+
   keymaster-market-protocol@0.1.1:
     resolution: {integrity: sha512-+5EaRJw4xV7xWeTj9iw3cIvH9EkBuepoEapcD4oHxNsd5diwSYVxya2IiB3w3MMqrG0boh2vwLV3ZNCK+FE8Hw==}
 
@@ -3076,6 +3086,8 @@ packages:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
 snapshots:
+
+  '@adraffy/ens-normalize@1.11.1': {}
 
   '@babel/code-frame@7.29.7':
     dependencies:
@@ -4953,6 +4965,13 @@ snapshots:
 
   keymaster-connect@0.8.0:
     dependencies:
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.4.0
+      cborg: 5.1.6
+
+  keymaster-connect@0.9.0:
+    dependencies:
+      '@adraffy/ens-normalize': 1.11.1
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
       cborg: 5.1.6

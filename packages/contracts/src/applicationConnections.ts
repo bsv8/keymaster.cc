@@ -52,11 +52,11 @@ export interface ApplicationConnections {
   /** 当前钱包身份下的生效授权视图（App 覆盖 + 全局额度解析）。 */
   authorizationSettings(key: string): Promise<EffectiveApplicationAuthorizationSettings>;
   /** 省略=不改；字符串=设置覆盖；null=删除覆盖（恢复跟随）。 */
-  updateAuthorizationSettings(key: string, patch: { singleLimitSats?: string | null; cumulativeLimitSats?: string | null; permanentIntentSignEnabled?: boolean }): Promise<EffectiveApplicationAuthorizationSettings>;
+  updateAuthorizationSettings(key: string, patch: { singleLimitSats?: string | null; cumulativeLimitSats?: string | null; autoApproveDataPublication?: boolean | null; permanentIntentSignEnabled?: boolean }): Promise<EffectiveApplicationAuthorizationSettings>;
   resetAuthorizationCumulative(key: string): Promise<EffectiveApplicationAuthorizationSettings>;
   /** 钱包全局自动支付额度（按当前网络）。 */
   globalBudget(): Promise<GlobalPaymentBudgetSettings>;
-  updateGlobalBudget(patch: { singleLimitSats?: string; cumulativeLimitSats?: string }): Promise<GlobalPaymentBudgetSettings>;
+  updateGlobalBudget(patch: { singleLimitSats?: string; cumulativeLimitSats?: string; autoApproveDataPublication?: boolean }): Promise<GlobalPaymentBudgetSettings>;
   resetGlobalBudget(): Promise<GlobalPaymentBudgetSettings>;
   disconnect(applicationKey: string): Promise<void>;
   focus(id: string): void;

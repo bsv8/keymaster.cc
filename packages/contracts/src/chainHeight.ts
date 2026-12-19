@@ -37,6 +37,8 @@ export type ChainHeightSnapshot = {
 export interface ChainHeightReader {
   /** 同步读取当前链高度快照；不会触发网络请求。 */
   get(): ChainHeightSnapshot;
+  /** Worker 在提交前通过原 WoC 队列重新取证，不覆盖后台任务的同步快照。 */
+  readFreshTip?(signal: AbortSignal): Promise<ChainTip>;
   /**
    * 立即收到当前快照，随后在高度、区块哈希或可用性变化时收到新快照。
    * 返回的函数就是退订句柄：调用后该 handler 不再收到任何回调。

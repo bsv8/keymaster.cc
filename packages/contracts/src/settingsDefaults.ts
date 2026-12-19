@@ -155,6 +155,9 @@ export function assertValidSettingsDefaults(input: unknown = defaults): void {
         throw new Error(`${network}.connect.${key} 必须为非负整数 sat 字符串`);
       }
     }
+    if (typeof connect.autoApproveDataPublication !== "boolean") {
+      throw new Error(`${network}.connect.autoApproveDataPublication 必须为布尔值`);
+    }
     const ai = requireRecord(section.ai, `${network}.ai`);
     requireRecord(ai.defaults, `${network}.ai.defaults`);
     const cli = requireRecord(section.cli, `${network}.cli`);
@@ -212,7 +215,7 @@ export function getMarketDefaults(network: SettingsNetwork): { defaultMarkets: A
   return copy(requireNetwork(network).market);
 }
 
-export function getConnectDefaults(network: SettingsNetwork): { applicationOpenMode: string; singleLimitSats: string; cumulativeLimitSats: string } {
+export function getConnectDefaults(network: SettingsNetwork): { applicationOpenMode: string; singleLimitSats: string; cumulativeLimitSats: string; autoApproveDataPublication: boolean } {
   return copy(requireNetwork(network).connect);
 }
 

@@ -38,7 +38,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   private offSettings?: () => void;
   constructor(private deps: ConnectServiceDeps, private repo: ConnectStorageRepository, private settings?: SettingsService) {
     if (this.settings) {
-      this.offSettings = this.settings.subscribeMany(["connect.singleLimitSats", "connect.cumulativeLimitSats"], () => this.emit());
+      this.offSettings = this.settings.subscribeMany(["connect.singleLimitSats", "connect.cumulativeLimitSats", "connect.autoApproveDataPublication"], () => this.emit());
     }
     this.generation = this.walletGeneration();
     this.offWallet = deps.walletState.subscribe(() => {
@@ -416,10 +416,13 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         if (value !== null && value !== undefined && parseAuthorizationSats(value) === null) throw new Error("Application settings unavailable");
       }
       if (parseAuthorizationSats(existing.cumulativeUsedSats) === null) throw new Error("Application settings unavailable");
+      if (existing.autoApproveDataPublicationOverride !== null && existing.autoApproveDataPublicationOverride !== undefined &&
+        typeof existing.autoApproveDataPublicationOverride !== "boolean") throw new Error("Application settings unavailable");
       return {
         ...existing,
         singleLimitOverrideSats: existing.singleLimitOverrideSats ?? null,
         cumulativeLimitOverrideSats: existing.cumulativeLimitOverrideSats ?? null,
+        autoApproveDataPublicationOverride: existing.autoApproveDataPublicationOverride ?? null,
       };
     }
     const created = { ...defaultAuthorizationSettings(parts.network, parts.walletPublicKeyHex, parts.appPublicKeyHex), updatedAt: Date.now() };
@@ -438,15 +441,19 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   }
   private async readGlobalBudget(): Promise<GlobalPaymentBudgetSettings> {
     if (!this.settings) throw new Error("Application settings unavailable");
-    const [single, cumulative] = await Promise.all([
+    const [single, cumulative, dataPublication] = await Promise.all([
       this.settings.inspect("connect.singleLimitSats"),
       this.settings.inspect("connect.cumulativeLimitSats"),
+      this.settings.inspect("connect.autoApproveDataPublication"),
     ]);
+    if (typeof dataPublication.value !== "boolean") throw new Error("Application settings unavailable");
     return {
       singleLimitSats: single.value,
       cumulativeLimitSats: cumulative.value,
       singleHasOverride: single.hasOverride,
       cumulativeHasOverride: cumulative.hasOverride,
+      autoApproveDataPublication: dataPublication.value,
+      dataPublicationHasOverride: dataPublication.hasOverride,
       revision: single.revision,
     };
   }
@@ -454,7 +461,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     if (this.disposed) throw new Error("Application host stopped");
     return this.readGlobalBudget();
   }
-  async updateGlobalBudget(patch: { singleLimitSats?: string; cumulativeLimitSats?: string }): Promise<GlobalPaymentBudgetSettings> {
+  async updateGlobalBudget(patch: { singleLimitSats?: string; cumulativeLimitSats?: string; autoApproveDataPublication?: boolean }): Promise<GlobalPaymentBudgetSettings> {
     if (this.disposed || !this.settings) throw new Error("Application settings unavailable");
     const normalize = (value: string | undefined) => {
       if (value === undefined) return undefined;
@@ -462,11 +469,15 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       if (parsed === null) throw new Error("Invalid amount");
       return parsed.toString();
     };
-    const changes: Record<string, string> = {};
+    const changes: Record<string, string | boolean> = {};
     const single = normalize(patch.singleLimitSats);
     const cumulative = normalize(patch.cumulativeLimitSats);
     if (single !== undefined) changes["connect.singleLimitSats"] = single;
     if (cumulative !== undefined) changes["connect.cumulativeLimitSats"] = cumulative;
+    if (patch.autoApproveDataPublication !== undefined) {
+      if (typeof patch.autoApproveDataPublication !== "boolean") throw new Error("Invalid amount");
+      changes["connect.autoApproveDataPublication"] = patch.autoApproveDataPublication;
+    }
     if (Object.keys(changes).length) await this.settings.patch(changes as never);
     const result = await this.readGlobalBudget();
     this.emit();
@@ -474,7 +485,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   }
   async resetGlobalBudget(): Promise<GlobalPaymentBudgetSettings> {
     if (this.disposed || !this.settings) throw new Error("Application settings unavailable");
-    await this.settings.clear(["connect.singleLimitSats", "connect.cumulativeLimitSats"]);
+    await this.settings.clear(["connect.singleLimitSats", "connect.cumulativeLimitSats", "connect.autoApproveDataPublication"]);
     const result = await this.readGlobalBudget();
     this.emit();
     return result;
@@ -508,7 +519,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     await this.requireActivitySession(key, operation.sessionId);
     return operation;
   }
-  async updateAuthorizationSettings(key: string, patch: { singleLimitSats?: string | null; cumulativeLimitSats?: string | null; permanentIntentSignEnabled?: boolean }): Promise<EffectiveApplicationAuthorizationSettings> {
+  async updateAuthorizationSettings(key: string, patch: { singleLimitSats?: string | null; cumulativeLimitSats?: string | null; autoApproveDataPublication?: boolean | null; permanentIntentSignEnabled?: boolean }): Promise<EffectiveApplicationAuthorizationSettings> {
     const normalize = (value: string | null | undefined) => {
       if (value === undefined) return undefined;
       if (value === null) return null;
@@ -524,11 +535,13 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         ...current,
         ...(single !== undefined ? { singleLimitOverrideSats: single } : {}),
         ...(cumulative !== undefined ? { cumulativeLimitOverrideSats: cumulative } : {}),
+        ...(patch.autoApproveDataPublication !== undefined ? { autoApproveDataPublicationOverride: patch.autoApproveDataPublication } : {}),
         ...(patch.permanentIntentSignEnabled !== undefined ? { permanentIntentSignEnabled: patch.permanentIntentSignEnabled } : {}),
         updatedAt: Date.now(),
       };
       const unchanged = next.singleLimitOverrideSats === current.singleLimitOverrideSats
         && next.cumulativeLimitOverrideSats === current.cumulativeLimitOverrideSats
+        && next.autoApproveDataPublicationOverride === current.autoApproveDataPublicationOverride
         && next.permanentIntentSignEnabled === current.permanentIntentSignEnabled;
       if (unchanged) return this.effectiveOf(current);
       try {

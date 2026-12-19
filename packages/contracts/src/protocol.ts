@@ -577,7 +577,7 @@ export interface ConnectPaymentOutput {
 export interface PaymentPayParams {
   /** 稳定幂等身份，1–128 字符。 */
   clientRequestId: string;
-  /** 业务输出；单个 MAP 协议输出或非空脚本输出数组，顺序即链上顺序。 */
+  /** 类型化业务输出（收款输出或已登记数据协议输出），顺序即链上顺序；不接受脚本输出。 */
   outputs: import("keymaster-connect/protocol").PaymentPayParams["outputs"];
   assetId?: P2pkhTransferAssetId;
   walletPublicKeyHex: string;
@@ -630,6 +630,8 @@ export interface ProtocolConnectPaymentRecord {
   txid?: string;
   /** 已在串行提交位置计入 App 累计额度；仅用于去重，不代表已签名或已广播。 */
   budgetCounted?: boolean;
+  /** 记账事务中的原始授权决定。后续状态回写和启动校正只能沿用。 */
+  budgetDecision?: { authorization: ConnectAuthorizationAudit; paymentBudget: ConnectPaymentBudgetFacts };
   /** 计入时的实际支出（含费），十进制字符串 sat。 */
   budgetActualSpendSats?: string;
   /** 原始付款的永久活动操作 ID（内部审计关联，不进入公开回执）。 */
@@ -1776,6 +1778,17 @@ export interface ConnectAuthorizationAudit {
   planDigest?: string;
   /** 交易/意图是否完整可识别。 */
   known?: boolean;
+  /** 是否完整识别（与协议自动资格分离）。 */
+  identified?: boolean;
+  /** 协议层面是否允许自动执行。 */
+  autoEligibleByProtocol?: boolean;
+  /** 整笔是否含数据输出。 */
+  hasData?: boolean;
+  /** 决策时生效的数据发布开关值（仅含数据时有意义）。 */
+  dataPublicationAllowed?: boolean;
+  dataPublicationSource?: "override" | "global";
+  /** 附签需求：none / existing-proof / wallet-sign。 */
+  signing?: string;
 }
 
 export interface ConnectPaymentBudgetFacts {
@@ -1792,6 +1805,20 @@ export interface ConnectPaymentBudgetFacts {
   overSingle: boolean;
   overCumulative: boolean;
   allowReset: boolean;
+  /** 是否完整识别（与自动资格分离；证据不足但已识别时为 true 并转人工）。 */
+  identified: boolean;
+  /** 协议层面是否允许自动执行。 */
+  autoEligibleByProtocol: boolean;
+  /** 整笔是否含数据输出。 */
+  hasData: boolean;
+  /** 生效的数据发布开关（仅 hasData 时参与决策）。 */
+  dataPublicationAllowed?: boolean;
+  dataPublicationSource?: "override" | "global";
+  /** 附签需求：none / existing-proof / wallet-sign。 */
+  signing?: string;
+  /** 转人工的稳定原因码集合：data-switch-off / protocol-manual / over-single / over-cumulative 等。 */
+  manualReasons?: string[];
+  /** 兼容展示：等于 identified。 */
   known: boolean;
   unknownReasons: string[];
   summaryKind?: string;
@@ -1799,6 +1826,19 @@ export interface ConnectPaymentBudgetFacts {
   businessType?: string;
   /** MAP v1 业务字段（仅 map-publication 时存在），供审批卡生成业务说明。 */
   mapPublication?: { type: string; format: string; content: string; father?: string };
+  /** 域名注册报价结构化事实（独立于验签结论，审批与历史复用）。 */
+  domainQuote?: {
+    name: string;
+    amount: number;
+    stopHeight: number;
+    years: number;
+    buyerPublicKeyHex: string;
+    publisherAddress: string;
+    publisherPublicKeyHex?: string;
+    verified: boolean;
+  };
+  /** 域名订单结构化事实（仅订单标识，业务内容不可仅凭标记确认）。 */
+  domainOrder?: { orderId: string };
   settingsRevision: number;
   /** 决策时依赖的全局设置修订与两项生效来源。 */
   globalRevision?: number;
@@ -1821,6 +1861,8 @@ export interface ApplicationAuthorizationSettings {
   appPublicKeyHex: string;
   singleLimitOverrideSats: string | null;
   cumulativeLimitOverrideSats: string | null;
+  /** 自动同意数据发布覆盖：null = 跟随全局（与额度跟随开关相互独立）。 */
+  autoApproveDataPublicationOverride: boolean | null;
   cumulativeUsedSats: string;
   permanentIntentSignEnabled: boolean;
   revision: number;
@@ -1834,6 +1876,9 @@ export interface EffectiveApplicationAuthorizationSettings {
   cumulativeLimitSats: string;
   singleLimitSource: "override" | "global";
   cumulativeLimitSource: "override" | "global";
+  /** 生效自动同意数据发布值。 */
+  autoApproveDataPublication: boolean;
+  autoApproveDataPublicationSource: "override" | "global";
   globalRevision: number;
 }
 
@@ -1843,6 +1888,9 @@ export interface GlobalPaymentBudgetSettings {
   cumulativeLimitSats: string;
   singleHasOverride: boolean;
   cumulativeHasOverride: boolean;
+  /** 全局自动同意数据发布真值。 */
+  autoApproveDataPublication: boolean;
+  dataPublicationHasOverride: boolean;
   revision: number;
 }
 

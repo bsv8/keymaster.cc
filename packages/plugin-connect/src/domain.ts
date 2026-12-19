@@ -1,4 +1,4 @@
-import { serviceBaseUrl } from "@keymaster/contracts";
+import { builtinServices, serviceBaseUrl } from "@keymaster/contracts";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import type { BsvNetwork, DomainGetPublicKeyParams, DomainProfilesParams, DomainProfilesResult, ProfileResult, ProtocolErrorCode } from "keymaster-connect/protocol";
 
@@ -7,6 +7,11 @@ export interface DomainServiceInput {
   id: string;
   name: string;
   baseUrl: string;
+  /**
+   * 可信发布者公钥（钱包配置内维护，压缩公钥 hex）。仅用于域名注册报价验签；
+   * 缺失时报价按未经验证处理（人工+警告）。绝不取 App 请求携带值。
+   */
+  publisherPublicKeyHex?: string;
 }
 export interface DomainService extends DomainServiceInput {
   suffixes: string[];
@@ -43,6 +48,9 @@ export function validateDomainDirectory(rows: DomainService[]): void {
         !Array.isArray(row.suffixes) || !row.suffixes.length || ids.has(row.id.toLowerCase())) {
       throw new DomainSettingsError("第三方域名服务配置无效");
     }
+    if (row.publisherPublicKeyHex !== undefined && !validKey(row.publisherPublicKeyHex)) {
+      throw new DomainSettingsError("第三方域名服务配置无效");
+    }
     ids.add(row.id.toLowerCase());
     for (const suffix of row.suffixes) {
       if (normalizeSuffix(suffix) !== suffix) throw new DomainSettingsError("域名后缀无效");
@@ -51,6 +59,38 @@ export function validateDomainDirectory(rows: DomainService[]): void {
       owners.set(suffix, row.name);
     }
   }
+}
+
+/** 仅官方来源使用随产品分发的发布者公钥，开发地址覆盖不继承该信任。 */
+export function builtInDomainServer(network: BsvNetwork): DomainService {
+  const baseUrl = serviceBaseUrl(network, "domain");
+  const official = builtinServices(network).domain;
+  return { id: bsv8Suffix, name: "BSV8", baseUrl, suffixes: [bsv8Suffix],
+    ...(baseUrl === official.baseUrl ? { publisherPublicKeyHex: official.publisherPublicKeyHex } : {}) };
+}
+
+/**
+ * 按 App 可信 origin 在钱包认可的服务配置内解析可信发布者公钥。
+ * origin 只用于选择配置条目，可信度来自配置内携带的公钥本身；绝不取 App 请求值。
+ * 第三方同 origin 出现多个不同配置公钥时视为不可信（返回 undefined）。
+ */
+export function resolveTrustedPublisherPublicKey(services: DomainService[], trustedOrigin: string): string | undefined {
+  const builtin = services.find(row => row.id === bsv8Suffix && row.baseUrl === trustedOrigin);
+  if (builtin?.publisherPublicKeyHex) return builtin.publisherPublicKeyHex;
+  let found: string | undefined;
+  for (const service of services) {
+    if (!service.publisherPublicKeyHex || !validKey(service.publisherPublicKeyHex)) continue;
+    let serviceOrigin: string;
+    try {
+      serviceOrigin = new URL(service.baseUrl).origin;
+    } catch {
+      continue;
+    }
+    if (serviceOrigin !== trustedOrigin) continue;
+    if (found && found !== service.publisherPublicKeyHex) return undefined;
+    found = service.publisherPublicKeyHex;
+  }
+  return found;
 }
 
 export class DomainQueryError extends Error {
@@ -106,8 +146,14 @@ export async function discoverDomainService(input: DomainServiceInput, network: 
     throw new DomainSettingsError("第三方域名服务配置无效");
   }
   const baseUrl = origin(input.baseUrl);
+  if (input.publisherPublicKeyHex !== undefined && !validKey(input.publisherPublicKeyHex)) {
+    throw new DomainSettingsError("发布者公钥配置无效");
+  }
   const suffixes = await readSuffixes(baseUrl, network, AbortSignal.any([signal, AbortSignal.timeout(8_000)]));
-  return { id: input.id, name: input.name.trim(), baseUrl, suffixes };
+  return {
+    id: input.id, name: input.name.trim(), baseUrl, suffixes,
+    ...(input.publisherPublicKeyHex ? { publisherPublicKeyHex: input.publisherPublicKeyHex } : {}),
+  };
 }
 
 function validLabel(name: unknown): name is string {
@@ -168,7 +214,7 @@ export async function queryDomain(directory: DomainDirectory, network: BsvNetwor
   let server: DomainService | undefined;
   if ((!id || id === bsv8Suffix) && (!suffix || suffix === bsv8Suffix)) {
     try {
-      server = { id: bsv8Suffix, name: "BSV8", baseUrl: serviceBaseUrl(network, "domain"), suffixes: [bsv8Suffix] };
+      server = builtInDomainServer(network);
     } catch (error) {
       throw new DomainQueryError("domain_service_not_configured", error instanceof Error ? error.message : String(error));
     }

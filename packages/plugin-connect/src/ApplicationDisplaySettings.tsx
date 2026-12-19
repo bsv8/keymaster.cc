@@ -13,28 +13,35 @@ export function ApplicationDisplaySettings() {
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [budgetReady, setBudgetReady] = useState(false);
   const [budgetBusy, setBudgetBusy] = useState(false);
   const [budgetError, setBudgetError] = useState("");
   const [budgetSingle, setBudgetSingle] = useState("");
   const [budgetCumulative, setBudgetCumulative] = useState("");
   const [budgetDirtySingle, setBudgetDirtySingle] = useState(false);
   const [budgetDirtyCumulative, setBudgetDirtyCumulative] = useState(false);
-  const [budgetSources, setBudgetSources] = useState<{ single: boolean; cumulative: boolean }>({ single: false, cumulative: false });
+  const [budgetSources, setBudgetSources] = useState<{ single: boolean; cumulative: boolean; dataPublication: boolean }>({ single: false, cumulative: false, dataPublication: false });
+  const [budgetDataPublication, setBudgetDataPublication] = useState(false);
+  const [budgetDirtyDataPublication, setBudgetDirtyDataPublication] = useState(false);
+  const budgetDisabled = !budgetReady || budgetBusy;
   useEffect(() => {
+    if (budgetBusy) return;
     let active = true;
     void host.globalBudget().then(value => {
       if (!active) return;
+      setBudgetReady(true);
       if (!budgetDirtySingle) setBudgetSingle(value.singleLimitSats);
       if (!budgetDirtyCumulative) setBudgetCumulative(value.cumulativeLimitSats);
-      setBudgetSources({ single: value.singleHasOverride, cumulative: value.cumulativeHasOverride });
+      if (!budgetDirtyDataPublication) setBudgetDataPublication(value.autoApproveDataPublication);
+      setBudgetSources({ single: value.singleHasOverride, cumulative: value.cumulativeHasOverride, dataPublication: value.dataPublicationHasOverride });
     }, () => { if (active) setBudgetError(t("connect.display.loadFailed")); });
     return () => { active = false; };
-    // 全局设置变化经宿主订阅推送后刷新；已编辑字段不覆盖。
+    // 开始编辑或保存时废弃在途读取，避免旧结果覆盖刚输入的额度或开关。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [host, applications]);
+  }, [host, applications, budgetBusy, budgetDirtySingle, budgetDirtyCumulative, budgetDirtyDataPublication]);
   const SATS = /^(0|[1-9][0-9]*)$/u;
   async function saveBudget() {
-    if (budgetBusy) return;
+    if (budgetDisabled) return;
     if ((budgetDirtySingle && !SATS.test(budgetSingle)) || (budgetDirtyCumulative && !SATS.test(budgetCumulative))) {
       setBudgetError(t("connect.details.invalidAmount"));
       return;
@@ -44,23 +51,26 @@ export function ApplicationDisplaySettings() {
       const saved = await host.updateGlobalBudget({
         ...(budgetDirtySingle ? { singleLimitSats: budgetSingle } : {}),
         ...(budgetDirtyCumulative ? { cumulativeLimitSats: budgetCumulative } : {}),
+        ...(budgetDirtyDataPublication ? { autoApproveDataPublication: budgetDataPublication } : {}),
       });
       setBudgetSingle(saved.singleLimitSats);
       setBudgetCumulative(saved.cumulativeLimitSats);
-      setBudgetSources({ single: saved.singleHasOverride, cumulative: saved.cumulativeHasOverride });
-      setBudgetDirtySingle(false); setBudgetDirtyCumulative(false);
+      setBudgetDataPublication(saved.autoApproveDataPublication);
+      setBudgetSources({ single: saved.singleHasOverride, cumulative: saved.cumulativeHasOverride, dataPublication: saved.dataPublicationHasOverride });
+      setBudgetDirtySingle(false); setBudgetDirtyCumulative(false); setBudgetDirtyDataPublication(false);
     } catch (failure) { setBudgetError(failure instanceof Error ? failure.message : t("connect.display.saveFailed")); }
     finally { setBudgetBusy(false); }
   }
   async function resetBudget() {
-    if (budgetBusy) return;
+    if (budgetDisabled) return;
     setBudgetBusy(true); setBudgetError("");
     try {
       const saved = await host.resetGlobalBudget();
       setBudgetSingle(saved.singleLimitSats);
       setBudgetCumulative(saved.cumulativeLimitSats);
-      setBudgetSources({ single: saved.singleHasOverride, cumulative: saved.cumulativeHasOverride });
-      setBudgetDirtySingle(false); setBudgetDirtyCumulative(false);
+      setBudgetDataPublication(saved.autoApproveDataPublication);
+      setBudgetSources({ single: saved.singleHasOverride, cumulative: saved.cumulativeHasOverride, dataPublication: saved.dataPublicationHasOverride });
+      setBudgetDirtySingle(false); setBudgetDirtyCumulative(false); setBudgetDirtyDataPublication(false);
     } catch (failure) { setBudgetError(failure instanceof Error ? failure.message : t("connect.display.saveFailed")); }
     finally { setBudgetBusy(false); }
   }
@@ -102,17 +112,23 @@ export function ApplicationDisplaySettings() {
       <h2 id="app-display-budget-title">{t("connect.globalBudget.title")}</h2>
       <p>{t("connect.globalBudget.note")}</p>
       <label className="app-details__field">{t("connect.details.singleLimit")}
-        <input inputMode="numeric" value={budgetSingle} disabled={budgetBusy} onChange={event => { setBudgetSingle(event.target.value); setBudgetDirtySingle(true); }} />
+        <input inputMode="numeric" value={budgetSingle} disabled={budgetDisabled} onChange={event => { setBudgetSingle(event.target.value); setBudgetDirtySingle(true); }} />
         <span className="apps-muted">{budgetSources.single ? t("connect.details.limitSourceOverride") : t("connect.details.limitSourceGlobal")}</span>
       </label>
       <label className="app-details__field">{t("connect.details.cumulativeLimit")}
-        <input inputMode="numeric" value={budgetCumulative} disabled={budgetBusy} onChange={event => { setBudgetCumulative(event.target.value); setBudgetDirtyCumulative(true); }} />
+        <input inputMode="numeric" value={budgetCumulative} disabled={budgetDisabled} onChange={event => { setBudgetCumulative(event.target.value); setBudgetDirtyCumulative(true); }} />
         <span className="apps-muted">{budgetSources.cumulative ? t("connect.details.limitSourceOverride") : t("connect.details.limitSourceGlobal")}</span>
       </label>
+      <label className="app-details__field">
+        <input type="checkbox" checked={budgetDataPublication} disabled={budgetDisabled} onChange={event => { setBudgetDataPublication(event.target.checked); setBudgetDirtyDataPublication(true); }} />
+        {t("connect.globalBudget.dataPublication")}
+        <span className="apps-muted">{budgetSources.dataPublication ? t("connect.details.limitSourceOverride") : t("connect.details.limitSourceGlobal")}</span>
+      </label>
+      <p>{t("connect.globalBudget.dataPublicationNote")}</p>
       {budgetError && <p role="alert">{budgetError}</p>}
       <div className="app-details__row">
-        <Button type="button" variant="secondary" disabled={budgetBusy} onClick={() => void saveBudget()}>{t("connect.details.saveLimits")}</Button>
-        <Button type="button" variant="ghost" disabled={budgetBusy} onClick={() => void resetBudget()}>{t("connect.globalBudget.resetDefaults")}</Button>
+        <Button type="button" variant="secondary" disabled={budgetDisabled} onClick={() => void saveBudget()}>{t("connect.details.saveLimits")}</Button>
+        <Button type="button" variant="ghost" disabled={budgetDisabled} onClick={() => void resetBudget()}>{t("connect.globalBudget.resetDefaults")}</Button>
       </div>
     </section>
     <section className="application-display-settings__group" aria-labelledby="app-display-manage-title">

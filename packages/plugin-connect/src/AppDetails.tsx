@@ -1,7 +1,7 @@
 import { operationText } from "./applicationText.js";
 import { usePluginI18n } from "@keymaster/runtime";
 import { useEffect, useState } from "react";
-import { Button } from "@keymaster/ui";
+import { Button, Select } from "@keymaster/ui";
 import type { ActivityPage, ApplicationActivityOperationRecord, ApplicationActivitySessionSummary, EffectiveApplicationAuthorizationSettings, ApplicationConnections, ApplicationConnectionsSnapshot, GlobalPaymentBudgetSettings, ProtocolMethod } from "@keymaster/contracts";
 import { nextFollowGlobal } from "./applicationPermissions.js";
 
@@ -30,6 +30,8 @@ export function AppDetails({ applicationKey, host, snapshot }: { applicationKey:
   const [dirtyCumulative, setDirtyCumulative] = useState(false);
   const [followGlobal, setFollowGlobal] = useState(true);
   const [dirtyFollowGlobal, setDirtyFollowGlobal] = useState(false);
+  const [dataChoice, setDataChoice] = useState<"follow" | "on" | "off">("follow");
+  const [dirtyData, setDirtyData] = useState(false);
   const [globalBudget, setGlobalBudget] = useState<GlobalPaymentBudgetSettings>();
   const [confirmReset, setConfirmReset] = useState(false);
   const [error, setError] = useState<string>();
@@ -50,8 +52,10 @@ export function AppDetails({ applicationKey, host, snapshot }: { applicationKey:
       dirtyFollowGlobal,
       current,
     ));
+    if (!dirtyData) setDataChoice(value.settings.autoApproveDataPublicationOverride === null ? "follow" : value.settings.autoApproveDataPublicationOverride ? "on" : "off");
   };
   useEffect(() => {
+    if (busy) return;
     let active = true;
     void Promise.all([
       host.authorizationSettings(applicationKey),
@@ -64,7 +68,7 @@ export function AppDetails({ applicationKey, host, snapshot }: { applicationKey:
     return () => { active = false; };
     // snapshot 变化（全局设置订阅推送）时刷新生效值；已编辑字段不覆盖。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [host, applicationKey, snapshot]);
+  }, [host, applicationKey, snapshot, busy, dirtySingle, dirtyCumulative, dirtyFollowGlobal, dirtyData]);
   const connections = snapshot.connections.filter(connection => connection.applicationKey === applicationKey);
   const formatTime = (at: number) => new Date(at).toLocaleString(language());
   const formatClock = (at: number) => new Date(at).toLocaleTimeString(language());
@@ -147,6 +151,17 @@ export function AppDetails({ applicationKey, host, snapshot }: { applicationKey:
     } catch { setError(translate("connect.display.saveFailed")); }
     finally { setBusy(false); }
   };
+  const saveDataPublication = async () => {
+    setBusy(true); setError(undefined);
+    try {
+      const saved = await host.updateAuthorizationSettings(applicationKey, {
+        autoApproveDataPublication: dataChoice === "follow" ? null : dataChoice === "on",
+      });
+      setSettings(saved);
+      setDirtyData(false);
+    } catch { setError(translate("connect.display.saveFailed")); }
+    finally { setBusy(false); }
+  };
   const permanentEnabled = settings?.settings.permanentIntentSignEnabled ?? false;
   return <div className="app-details" data-testid="app-details">
     <div className="app-details__tabs" role="group" aria-label={translate("connect.details.sections")}>
@@ -184,6 +199,22 @@ export function AppDetails({ applicationKey, host, snapshot }: { applicationKey:
                 finally { setBusy(false); }
               }}>{translate("connect.details.resetCumulative")}</Button>
             </> : <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmReset(true)}>{translate("connect.details.resetCumulative")}</Button>}
+          </div>
+        </>}
+      </section>
+      <section aria-label={translate("connect.details.dataPublication")}>
+        <h3>{translate("connect.details.dataPublication")}</h3>
+        <p className="apps-muted">{translate("connect.details.dataPublicationNote")}</p>
+        {settings === undefined ? <p className="apps-muted">{translate("connect.details.loading")}</p> : <>
+          <Select label={translate("connect.details.dataPublication")} value={dataChoice} disabled={busy} onChange={event => { setDataChoice(event.currentTarget.value as "follow" | "on" | "off"); setDirtyData(true); }} options={[
+            { value: "follow", label: translate("connect.details.dataFollowGlobal") },
+            { value: "on", label: translate("connect.details.dataOn") },
+            { value: "off", label: translate("connect.details.dataOff") },
+          ]} />
+          <div className="app-details__row">
+            <span>{settings.autoApproveDataPublication ? translate("connect.details.dataEffectiveOn") : translate("connect.details.dataEffectiveOff")}</span>
+            <span className="apps-muted">{settings.autoApproveDataPublicationSource === "override" ? translate("connect.details.limitSourceOverride") : translate("connect.details.limitSourceGlobal")}</span>
+            <Button size="sm" variant="secondary" disabled={busy || !dirtyData} onClick={() => void saveDataPublication()}>{translate("connect.details.saveDataPublication")}</Button>
           </div>
         </>}
       </section>

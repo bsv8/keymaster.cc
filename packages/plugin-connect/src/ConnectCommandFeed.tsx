@@ -486,6 +486,8 @@ function ConfirmCardBody({
       />
       <ConfirmDetails t={t} command={command} />
       {budget?.businessType === "map-publication" && budget.mapPublication ? <MapPublicationExplanation command={command} /> : null}
+      <DomainQuoteExplanation command={command} />
+      <DomainOrderExplanation command={command} />
       {command.paymentPreview ? <PaymentPreviewDetails command={command} /> : null}
       {budget ? <section className="application-payment-budget"><h3>{translate("connect.payment.budget.title")}</h3><dl>
         <dt>{translate("connect.payment.budget.actualSpend")}</dt><dd>{budget.actualSpendSats} sat</dd>
@@ -497,8 +499,9 @@ function ConfirmCardBody({
       </dl>
         {budget.overSingle ? <p className="application-warning">{translate("connect.payment.budget.overSingle")}</p> : null}
         {budget.overCumulative ? <p className="application-warning">{translate("connect.payment.budget.overCumulative")}</p> : null}
+        {budget.manualReasons?.includes("data-switch-off") ? <p className="application-warning">{translate("connect.payment.budget.dataSwitchOff")}</p> : null}
       </section> : null}
-      {budget && !budget.known ? <section className="application-payment-unknown"><h3>{translate("connect.payment.budget.unknownTitle")}</h3>
+      {budget && budget.unknownReasons.length ? <section className="application-payment-unknown"><h3>{budget.identified ? translate("connect.payment.budget.manualTitle") : translate("connect.payment.budget.unknownTitle")}</h3>
         {budget.unknownReasons.map(reason => <p className="application-warning" key={reason}>{reason}</p>)}
       </section> : null}
       {error ? <p role="alert">{error}</p> : null}
@@ -540,7 +543,7 @@ function MapPublicationExplanation({ command }: { command: ProtocolCommandRecord
     : map.format === "application/json" ? translate("connect.map.formatJson")
     : map.format === "application/cbor" ? translate("connect.map.formatCbor") : map.format;
   return <section className="application-payment-map"><h3>{title}</h3><dl>
-    <dt>{translate("connect.map.app")}</dt><dd>{command.paymentPreview?.appName ?? ""}<br /><code>{command.paymentPreview?.origin ?? command.origin}</code></dd>
+    <dt>{translate("connect.map.app")}</dt><dd>{command.paymentPreview?.appName ?? command.paymentPreviewSummary?.appName ?? ""}<br /><code>{command.paymentPreview?.origin ?? command.origin}</code></dd>
     <dt>{translate("connect.map.format")}</dt><dd>{formatLabel}</dd>
     <dt>{translate("connect.map.author")}</dt><dd>{translate("connect.map.authorSelf")}</dd>
     <dt>{translate("connect.map.contentRef")}</dt><dd><code>{shortenHex(map.content)}</code></dd>
@@ -551,11 +554,60 @@ function MapPublicationExplanation({ command }: { command: ProtocolCommandRecord
   </section>;
 }
 
+/** 域名报价结构化事实（Worker 解释，页面只本地化展示；与审批卡复用同一解释）。 */
+function DomainQuoteExplanation({ command }: { command: ProtocolCommandRecord }) {
+  const { t: translate } = usePluginI18n();
+  const quote = command.paymentBudget?.domainQuote;
+  if (!quote) return null;
+  return <section className="application-payment-domain-quote"><h3>{translate("connect.domainQuote.title")}</h3><dl>
+    <dt>{translate("connect.domainQuote.name")}</dt><dd><code>{quote.name}</code></dd>
+    <dt>{translate("connect.domainQuote.term")}</dt><dd>{quote.years}</dd>
+    <dt>{translate("connect.domainQuote.amount")}</dt><dd>{quote.amount} sat</dd>
+    <dt>{translate("connect.domainQuote.stopHeight")}</dt><dd>{quote.stopHeight}</dd>
+    <dt>{translate("connect.domainQuote.buyer")}</dt><dd><code>{shortenHex(quote.buyerPublicKeyHex)}</code></dd>
+    <dt>{translate("connect.domainQuote.publisher")}</dt><dd><code>{shortenHex(quote.publisherAddress)}</code>{quote.publisherPublicKeyHex ? <><br /><code>{shortenHex(quote.publisherPublicKeyHex)}</code></> : null}</dd>
+  </dl>
+    <p className={quote.verified ? undefined : "application-warning"}>{translate(quote.verified ? "connect.domainQuote.verified" : "connect.domainQuote.unverified")}</p>
+  </section>;
+}
+
+/** 域名订单结构化事实：仅订单标识，业务内容不能由标记本身确认。 */
+function DomainOrderExplanation({ command }: { command: ProtocolCommandRecord }) {
+  const { t: translate } = usePluginI18n();
+  const order = command.paymentBudget?.domainOrder;
+  if (!order) return null;
+  return <section className="application-payment-domain-order"><h3>{translate("connect.domainOrder.title")}</h3><dl>
+    <dt>{translate("connect.domainOrder.id")}</dt><dd><code>{shortenHex(order.orderId)}</code></dd>
+  </dl>
+    <p className="application-warning">{translate("connect.domainOrder.note")}</p>
+  </section>;
+}
+
+function PaymentDecisionDetails({ command }: { command: ProtocolCommandRecord }) {
+  const { t } = usePluginI18n();
+  const audit = command.authorization;
+  if (!command.paymentBudget || !audit?.planDigest) return null;
+  return <dl className="protocol-popup__list">
+    <dt>{t("connect.activity.detailAuthorization")}</dt>
+    <dd>{t(audit.basis === "payment-budget" ? "connect.payment.auto" : audit.basis === "manual-reset" ? "connect.command.approveReset" : "connect.permission.manual")}</dd>
+    {audit.hasData && audit.dataPublicationSource && <>
+      <dt>{t("connect.details.dataPublication")}</dt>
+      <dd>{t(audit.dataPublicationAllowed ? "connect.details.dataEffectiveOn" : "connect.details.dataEffectiveOff")} · {t(audit.dataPublicationSource === "global" ? "connect.details.limitSourceGlobal" : "connect.details.limitSourceOverride")}</dd>
+    </>}
+    <dt>{t("connect.payment.budget.cumulativeBefore")}</dt><dd>{audit.cumulativeBeforeSats} sat</dd>
+    <dt>{t("connect.payment.budget.cumulativeAfter")}</dt><dd>{audit.cumulativeAfterSats} sat</dd>
+  </dl>;
+}
+
 export function ApplicationRequestDetails({ command }: { command: ProtocolCommandRecord }) {
   return <>
     {command.seedHashHex && <dl className="protocol-popup__list"><FileSeedHashDetails seedHashHex={command.seedHashHex} /></dl>}
     {command.textSummary && <p>{command.textSummary}</p>}
     <PaymentPreviewDetails command={command} readOnly />
+    <MapPublicationExplanation command={command} />
+    <PaymentDecisionDetails command={command} />
+    <DomainQuoteExplanation command={command} />
+    <DomainOrderExplanation command={command} />
   </>;
 }
 

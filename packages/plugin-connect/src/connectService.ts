@@ -2,11 +2,13 @@ import type { BitfsConnectService, MsFileConnectFiles, MsFileFileService } from 
 import { planApplicationPayment } from "./applicationPayment.js";
 import { Transaction } from "@bsv/sdk";
 import { applicationPublicKey, applicationMessageDigest } from "keymaster-connect/signing";
-import { buildMapPublicationScript, MAP_SIGNATURE_PLACEHOLDER } from "@keymaster/contracts/signing";
-import { DomainQueryError, queryDomain, type DomainDirectory, type DomainQuery } from "./domain.js";
-import { applicationKey, permissionKeyFor, authorizationSettingsKey, defaultAuthorizationSettings, evaluatePaymentBudget, parseAuthorizationSats, relevantBudgetFacts, resolveEffectiveLimits, sameRelevantBudgetFacts, shouldAutoApprove } from "./applicationPermissions.js";
+import { DomainQueryError, builtInDomainServer, queryDomain, resolveTrustedPublisherPublicKey, type DomainDirectory, type DomainQuery, type DomainService } from "./domain.js";
+import { withBudgetLease, applicationKey, permissionKeyFor, authorizationSettingsKey, defaultAuthorizationSettings, evaluatePaymentBudget, parseAuthorizationSats, relevantBudgetFacts, resolveEffectiveLimits, sameRelevantBudgetFacts, shouldAutoApprove } from "./applicationPermissions.js";
 import { classifyDomainIntent, DOMAIN_INTENT_CONTENT_TYPE, parseDomainIntent } from "./domainIntent.js";
-import { identifyPayment } from "./paymentIdentification.js";
+import { buildPaymentPlan, interpretFrozenPayment } from "./paymentInterpreters/index.js";
+import { signBmapTemplateDigest, type BmapPlan } from "./paymentInterpreters/bmap.js";
+import { requireQuoteHeight, type DomainQuotePlan } from "./paymentInterpreters/domainQuote.js";
+import type { BuiltPayment } from "./paymentInterpreters/types.js";
 import { verifyLoginPublicationProof, PublicationProofValidationError } from "./publicationProof.js";
 import { projectNetworkIdentity, sameNetworkIdentity, type NetworkIdentity } from "@keymaster/contracts";
 import { requireUnlockedWalletIdentity, traceDev, assertMsFileFileName, MsFileVolumeError } from "@keymaster/contracts";
@@ -253,7 +255,7 @@ export interface ConnectServiceDeps {
   runtimeSignal?: AbortSignal;
   walletOrigin?: string;
   getChain?: () => import("@keymaster/contracts").WocService | undefined;
-  chainHeight?: Pick<import("@keymaster/contracts").ChainHeightReader, "subscribe"> & {
+  chainHeight?: Pick<import("@keymaster/contracts").ChainHeightReader, "subscribe" | "readFreshTip"> & {
     get(): import("@keymaster/contracts").ChainHeightSnapshot | undefined;
   };
   getChainBroadcast?: () => import("@keymaster/contracts").WocWorkerBroadcastService | undefined;
@@ -366,7 +368,7 @@ interface RequestRecord {
   /** 审批前由钱包生成的冻结业务解释；执行阶段复用同一份解释签发信封。 */
   intentExplanation?: string;
   intentReapproved?: boolean;
-  mapPublicationPlan?: { data: ConnectPublic.MapPublicationData; authorPublicKeyHex: string; scriptHex: string };
+  mapPublicationPlan?: BmapPlan;
   networkIdentity: NetworkIdentity;
   /** service 内部稳定主键；与 transport requestId 解耦。 */
   recordId: string;
@@ -1277,12 +1279,18 @@ export class ConnectServiceImpl implements ConnectService {
             fresh.cumulativeLimitSats === facts.cumulativeLimitSats &&
             fresh.settings.cumulativeUsedSats === facts.cumulativeBeforeSats &&
             fresh.singleLimitSource === facts.singleLimitSource &&
-            fresh.cumulativeLimitSource === facts.cumulativeLimitSource;
+            fresh.cumulativeLimitSource === facts.cumulativeLimitSource &&
+            (!facts.hasData || (fresh.autoApproveDataPublication === facts.dataPublicationAllowed &&
+              fresh.autoApproveDataPublicationSource === facts.dataPublicationSource));
           if (!relevantSame) {
             const actual = BigInt(facts.actualSpendSats);
             const used = BigInt(fresh.settings.cumulativeUsedSats);
             const overSingle = actual > BigInt(fresh.singleLimitSats);
             const overCumulative = used + actual > BigInt(fresh.cumulativeLimitSats);
+            const manualReasons = [...(facts.manualReasons ?? [])].filter(reason => reason !== "data-switch-off" && reason !== "over-single" && reason !== "over-cumulative");
+            if (facts.hasData && !fresh.autoApproveDataPublication) manualReasons.push("data-switch-off");
+            if (overSingle) manualReasons.push("over-single");
+            if (overCumulative) manualReasons.push("over-cumulative");
             rec.paymentBudgetFacts = {
               ...facts,
               singleLimitSats: fresh.singleLimitSats,
@@ -1292,6 +1300,9 @@ export class ConnectServiceImpl implements ConnectService {
               overSingle,
               overCumulative,
               allowReset: BigInt(fresh.cumulativeLimitSats) > 0n && overCumulative,
+              dataPublicationAllowed: fresh.autoApproveDataPublication,
+              dataPublicationSource: fresh.autoApproveDataPublicationSource,
+              manualReasons,
               settingsRevision: fresh.settings.revision,
               globalRevision: fresh.globalRevision,
               singleLimitSource: fresh.singleLimitSource,
@@ -2042,10 +2053,15 @@ export class ConnectServiceImpl implements ConnectService {
       if (parseAuthorizationSats(existing.cumulativeUsedSats) === null) {
         throw protocolError("internal_error", "Application authorization storage is unavailable");
       }
+      if (existing.autoApproveDataPublicationOverride !== null && existing.autoApproveDataPublicationOverride !== undefined &&
+        typeof existing.autoApproveDataPublicationOverride !== "boolean") {
+        throw protocolError("internal_error", "Application authorization storage is unavailable");
+      }
       return {
         ...existing,
         singleLimitOverrideSats: existing.singleLimitOverrideSats ?? null,
         cumulativeLimitOverrideSats: existing.cumulativeLimitOverrideSats ?? null,
+        autoApproveDataPublicationOverride: existing.autoApproveDataPublicationOverride ?? null,
       };
     }
     const created = { ...defaultAuthorizationSettings(parts.network, parts.walletPublicKeyHex, parts.appPublicKeyHex), updatedAt: Date.now() };
@@ -2064,11 +2080,27 @@ export class ConnectServiceImpl implements ConnectService {
     const settingsService = this.deps.settings;
     if (!settingsService) throw protocolError("internal_error", "Application authorization storage is unavailable");
     const stored = await this.loadStoredAuthorizationSettings(parts);
-    const global = await settingsService.getMany(["connect.singleLimitSats", "connect.cumulativeLimitSats"]);
+    const global = await settingsService.getMany(["connect.singleLimitSats", "connect.cumulativeLimitSats", "connect.autoApproveDataPublication"]);
+    if (typeof global.values["connect.autoApproveDataPublication"] !== "boolean") {
+      throw protocolError("internal_error", "Application authorization storage is unavailable");
+    }
     return resolveEffectiveLimits(stored, {
       singleLimitSats: global.values["connect.singleLimitSats"],
       cumulativeLimitSats: global.values["connect.cumulativeLimitSats"],
+      autoApproveDataPublication: global.values["connect.autoApproveDataPublication"],
     }, global.revision);
+  }
+
+  /** 可信发布者公钥解析：只取钱包认可的域名服务配置（内置 + 自定义），按可信 origin 选择条目。 */
+  private async resolveTrustedPublisherPublicKey(network: "main" | "test", origin: string): Promise<string | undefined> {
+    const services: DomainService[] = [];
+    try {
+      services.push(builtInDomainServer(network));
+    } catch {
+      // 内置服务目录不可用时仅自定义配置参与解析。
+    }
+    if (this.deps.domains) services.push(...await this.deps.domains.list());
+    return resolveTrustedPublisherPublicKey(services, origin);
   }
 
   private authorizationPartsForSession(session: ConnectSessionRecord): { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string } {
@@ -5081,22 +5113,45 @@ export class ConnectServiceImpl implements ConnectService {
     let submissionStarted = false;
     try {
       assertBoundPayment();
-      // MAP v1：钱包按会话作者独立构造占位脚本并冻结计划；App 不传摘要/位置/签名。
-      const firstOutput = normalized.outputs[0];
-      const mapOutput = normalized.outputs.length === 1 && firstOutput && "protocol" in firstOutput
-        ? firstOutput as ConnectPublic.MapPublicationOutput
+      // 协议解释器独立复验类型化请求并具体化脚本（报价验签/买方与金额绑定在构造阶段完成，非法直接拒绝整笔）。
+      const isDomainQuote = normalized.outputs.some(output => output.type === "data" && output.protocol === "keymaster.domain.registration-quote");
+      const trustedPublisherPublicKeyHex = isDomainQuote
+        ? await this.resolveTrustedPublisherPublicKey(session.networkIdentity.bsvNetwork, rec.origin)
         : undefined;
+      const quoteHeight = () => requireQuoteHeight(this.deps.chainHeight?.get(), session.networkIdentity.bsvNetwork);
+      const quoteCurrentHeight = isDomainQuote ? quoteHeight() : undefined;
+      const built = buildPaymentPlan(normalized.outputs, {
+        network: session.networkIdentity.bsvNetwork,
+        walletPublicKeyHex: session.ownerPublicKeyHex,
+        origin: rec.origin,
+        ...(quoteCurrentHeight !== undefined ? { currentHeight: quoteCurrentHeight } : {}),
+        ...(trustedPublisherPublicKeyHex ? { trustedPublisherPublicKeyHex } : {}),
+      });
+      // 报价信任事实（可信公钥、验签结论、链高度有效性）在审批等待后、记账前于串行边界内复核；
+      // 变化时由 approvePayment 废弃旧决定重新展示，过期/验签失败直接拒绝。
+      const revalidateQuote = isDomainQuote ? async () => {
+        assertBoundPayment();
+        quoteHeight();
+        const tip = await this.deps.chainHeight?.readFreshTip?.(rec.protocol.signal);
+        assertBoundPayment();
+        if (!tip) throw protocolError("internal_error", "Fresh chain height unavailable");
+        // 网络读取在额度租约之外。进入提交边界后重读配置和快照，任一读数已到期即停止。
+        return async (): Promise<BuiltPayment> => {
+          const freshTrusted = await this.resolveTrustedPublisherPublicKey(session.networkIdentity.bsvNetwork, rec.origin);
+          assertBoundPayment();
+          return buildPaymentPlan(normalized.outputs, {
+            network: session.networkIdentity.bsvNetwork,
+            walletPublicKeyHex: session.ownerPublicKeyHex,
+            origin: rec.origin,
+            currentHeight: Math.max(tip.height, quoteHeight()),
+            ...(freshTrusted ? { trustedPublisherPublicKeyHex: freshTrusted } : {}),
+          });
+        };
+      } : undefined;
+      const mapPlan: BmapPlan | undefined = built.interpreterId === "bmap" ? built.plan as BmapPlan : undefined;
+      if (mapPlan) rec.mapPublicationPlan = mapPlan;
       const authorHex = session.ownerPublicKeyHex.toLowerCase();
-      let mapPlan: { data: ConnectPublic.MapPublicationData; authorPublicKeyHex: string; scriptHex: string } | undefined;
-      let scriptOutputs: { amount: number; script: string }[];
-      if (mapOutput) {
-        const scriptHex = bytesToHex(buildMapPublicationScript(mapOutput.data, authorHex, MAP_SIGNATURE_PLACEHOLDER));
-        mapPlan = { data: mapOutput.data, authorPublicKeyHex: authorHex, scriptHex };
-        rec.mapPublicationPlan = mapPlan;
-        scriptOutputs = [{ amount: 0, script: scriptHex }];
-      } else {
-        scriptOutputs = (normalized.outputs as ConnectPublic.ScriptOutput[]).map(output => ({ amount: output.amount, script: output.script }));
-      }
+      const scriptOutputs = built.outputs.map(output => ({ amount: output.amount, script: output.scriptHex }));
       const preview = await p2pkhService.prepareTransfer({
         payment: {
           ...(mapPlan ? { mapPublication: { data: mapPlan.data, authorPublicKeyHex: authorHex } } : {}),
@@ -5124,36 +5179,22 @@ export class ConnectServiceImpl implements ConnectService {
       };
       current = await this.storePayment(repo, current);
       assertBoundPayment();
-      await this.approvePayment(rec, payment, assertBoundPayment, session, current.key);
+      await this.approvePayment(rec, payment, assertBoundPayment, session, current.key, built, revalidateQuote);
       submissionStarted = true;
       const completion = mapPlan ? {
         signMapPublication: async (digestHex: string): Promise<string> => {
           assertBoundPayment();
-          if (payment.mapDigest && payment.mapDigest.toLowerCase() !== digestHex.toLowerCase()) {
-            throw protocolError("internal_error", "MAP template digest mismatch");
-          }
-          if (!/^[0-9a-f]{64}$/iu.test(digestHex)) throw protocolError("internal_error", "Invalid MAP template digest");
           const signer = await this.deps.vault.createActiveKeyCrypto();
           try {
             if (signer.getIdentity().publicKeyHex.toLowerCase() !== authorHex) {
               throw protocolError("internal_error", "MAP signer identity mismatch");
             }
-            const result = await signer.signDigest({ digest: hexToBytes(digestHex).buffer as ArrayBuffer, format: "compact" });
-            if (result.format !== "compact") throw protocolError("internal_error", "Invalid MAP signature format");
-            let signature = new Uint8Array(result.signature);
-            if (signature.length !== 64) throw protocolError("internal_error", "Invalid MAP signature");
-            // 规范为 low-S：(r, n-s) 与原签名对同一摘要同样有效。
-            const curveOrder = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
-            let s = BigInt("0x" + bytesToHex(signature.subarray(32)));
-            if (s > curveOrder / 2n) {
-              s = curveOrder - s;
-              const sBytes = new Uint8Array(32);
-              let remaining = s;
-              for (let index = 31; index >= 0; index--) { sBytes[index] = Number(remaining & 0xffn); remaining >>= 8n; }
-              signature = new Uint8Array([...signature.subarray(0, 32), ...sBytes]);
-            }
-            assertBoundPayment();
-            return bytesToHex(signature);
+            return await signBmapTemplateDigest(mapPlan, digestHex, payment.mapDigest, async (digest) => {
+              const result = await signer.signDigest({ digest: digest.buffer as ArrayBuffer, format: "compact" });
+              if (result.format !== "compact") throw new Error("Invalid MAP signature format");
+              assertBoundPayment();
+              return new Uint8Array(result.signature);
+            });
           } finally {
             signer.dispose();
           }
@@ -5183,7 +5224,8 @@ export class ConnectServiceImpl implements ConnectService {
    * 任何必要写入失败都不产生签名。策略在等待期间变化时刷新人工确认。
    */
   private async approvePayment(rec: RequestRecord, payment: import("@keymaster/contracts").P2pkhConnectPaymentPreview,
-    assertBoundPayment: () => void, session: ConnectSessionRecord, paymentKey: string): Promise<void> {
+    assertBoundPayment: () => void, session: ConnectSessionRecord, paymentKey: string, built: BuiltPayment,
+    revalidateQuote?: () => Promise<() => Promise<BuiltPayment>>): Promise<void> {
     rec.paymentPreview = payment;
     const parseSats = (value: string): bigint => {
       if (!/^(0|[1-9][0-9]*)$/u.test(value)) throw protocolError("internal_error", "Connect payment preview amounts are invalid");
@@ -5197,27 +5239,33 @@ export class ConnectServiceImpl implements ConnectService {
     const businessSum = businessOutputs.reduce((sum, output) => sum + parseSats(output.valueSats), 0n);
     if (businessSum !== businessTotal) throw protocolError("internal_error", "Connect payment preview amounts are inconsistent");
     const actualSpend = businessTotal + feeSats;
-    const identification = identifyPayment(payment, {
-      network: session.networkIdentity.bsvNetwork,
-      walletPublicKeyHex: session.ownerPublicKeyHex,
-      origin: rec.origin,
-    }, rec.mapPublicationPlan ? { mapPlan: rec.mapPublicationPlan } : undefined);
+    let currentBuilt = built;
+    const interpretCtx = () => {
+      const quotePlan = currentBuilt.interpreterId === "domain-registration-quote" ? currentBuilt.plan as DomainQuotePlan : undefined;
+      return {
+        network: session.networkIdentity.bsvNetwork,
+        walletPublicKeyHex: session.ownerPublicKeyHex,
+        origin: rec.origin,
+        ...(quotePlan?.publisherPublicKeyHex ? { trustedPublisherPublicKeyHex: quotePlan.publisherPublicKeyHex } : {}),
+      } as const;
+    };
+    let identification = interpretFrozenPayment(payment, interpretCtx(), currentBuilt);
+    const refreshIdentification = () => { identification = interpretFrozenPayment(payment, interpretCtx(), currentBuilt); };
+    const quoteTrustChanged = (freshBuilt: BuiltPayment): boolean => {
+      if (currentBuilt.interpreterId !== "domain-registration-quote") return false;
+      const prev = currentBuilt.plan as DomainQuotePlan;
+      const next = freshBuilt.plan as DomainQuotePlan;
+      return prev.verified !== next.verified || (prev.publisherPublicKeyHex ?? null) !== (next.publisherPublicKeyHex ?? null);
+    };
     const repo = this.deps.storageRepository;
     if (!repo?.getConnectPaymentEntry || !repo.recordApplicationPaymentBudgetSpend || !repo.getApplicationAuthorizationSettings) {
       throw protocolError("internal_error", "Connect payment budget storage is unavailable");
     }
     const getPaymentEntry = repo.getConnectPaymentEntry!;
     const parts = this.authorizationPartsForSession(session);
-    const serial = async <T>(fn: () => Promise<T>): Promise<T> => {
-      const settingsService = this.deps.settings;
-      if (!settingsService) return fn();
-      const leaseId = await settingsService.acquireBudgetLease();
-      try {
-        return await fn();
-      } finally {
-        await settingsService.releaseBudgetLease(leaseId);
-      }
-    };
+    const settingsService = this.deps.settings;
+    if (!settingsService) throw protocolError("internal_error", "Payment settings unavailable");
+    const serial = <T>(fn: () => Promise<T>) => withBudgetLease(settingsService, fn);
     const recordSpend = async (
       effective: EffectiveApplicationAuthorizationSettings,
       entry: { record: ProtocolConnectPaymentRecord; revision: number },
@@ -5233,20 +5281,7 @@ export class ConnectServiceImpl implements ConnectService {
         cumulativeUsedSats: after.toString(),
         updatedAt: Date.now(),
       };
-      const counted: ProtocolConnectPaymentRecord = {
-        ...entry.record,
-        budgetCounted: true,
-        budgetActualSpendSats: actualSpend.toString(),
-        approval: automatic ? "automatic" : "manual",
-        updatedAt: Date.now(),
-      };
-      await repo.recordApplicationPaymentBudgetSpend!({
-        settings: nextSettings,
-        expectedSettingsRevision: stored.revision,
-        paymentRecord: counted,
-        expectedPaymentRevision: entry.revision,
-      });
-      rec.authorizationAudit = {
+      const authorization: ConnectAuthorizationAudit = {
         basis: automatic ? "payment-budget" : reset ? "manual-reset" : "manual",
         settingsRevision: stored.revision + 1,
         globalRevision: effective.globalRevision,
@@ -5258,29 +5293,93 @@ export class ConnectServiceImpl implements ConnectService {
         singleLimitSats: effective.singleLimitSats,
         cumulativeLimitSats: effective.cumulativeLimitSats,
         planDigest: payment.planDigest,
-        known: identification.known,
+        known: identification.identified,
+        identified: identification.identified,
+        autoEligibleByProtocol: identification.autoEligibleByProtocol,
+        hasData: identification.hasData,
+        dataPublicationAllowed: effective.autoApproveDataPublication,
+        dataPublicationSource: effective.autoApproveDataPublicationSource,
+        signing: identification.signing,
       };
+      const paymentBudget = budgetFacts(effective);
+      const counted: ProtocolConnectPaymentRecord = {
+        ...entry.record,
+        budgetCounted: true,
+        budgetDecision: { authorization, paymentBudget },
+        budgetActualSpendSats: actualSpend.toString(),
+        approval: automatic ? "automatic" : "manual",
+        updatedAt: Date.now(),
+      };
+      await repo.recordApplicationPaymentBudgetSpend!({
+        settings: nextSettings,
+        expectedSettingsRevision: stored.revision,
+        paymentRecord: counted,
+        expectedPaymentRevision: entry.revision,
+      });
+      rec.authorizationAudit = authorization;
+      rec.paymentBudgetFacts = paymentBudget;
     };
     const applyCounted = (record: ProtocolConnectPaymentRecord) => {
-      rec.authorizationAudit = {
-        basis: record.approval === "automatic" ? "payment-budget" : "manual",
-        actualSpendSats: record.budgetActualSpendSats ?? actualSpend.toString(),
-        planDigest: payment.planDigest,
-        known: identification.known,
-      };
+      if (!record.budgetDecision) throw protocolError("internal_error", "Missing payment authorization decision");
+      rec.authorizationAudit = record.budgetDecision.authorization;
+      rec.paymentBudgetFacts = record.budgetDecision.paymentBudget;
       rec.autoApproved = record.approval === "automatic";
     };
     const isConflict = (error: unknown) => (error as { code?: string })?.code === "storage_conflict";
-    // 只比较与本决定相关的授权事实；修订号变化本身（无关设置推进）不重复审批。
-    const compositeOf = relevantBudgetFacts;
+    // 只比较与本决定相关的授权事实；修订号变化本身（无关设置推进）不重复审批。纯付款不纳入数据开关。
+    const compositeOf = (effective: EffectiveApplicationAuthorizationSettings) => relevantBudgetFacts(effective, identification.hasData);
     const sameComposite = sameRelevantBudgetFacts;
     const evaluateFor = (effective: EffectiveApplicationAuthorizationSettings) => evaluatePaymentBudget({
       actualSpendSats: actualSpend,
       singleLimitSats: parseSats(effective.singleLimitSats),
       cumulativeLimitSats: parseSats(effective.cumulativeLimitSats),
       cumulativeUsedSats: parseSats(effective.settings.cumulativeUsedSats),
-      known: identification.known,
+      identified: identification.identified,
+      autoEligibleByProtocol: identification.autoEligibleByProtocol,
+      hasData: identification.hasData,
+      dataPublicationAllowed: effective.autoApproveDataPublication,
     });
+    const budgetFacts = (effective: EffectiveApplicationAuthorizationSettings): ConnectPaymentBudgetFacts => {
+      const evaluation = evaluateFor(effective);
+      const used = BigInt(effective.settings.cumulativeUsedSats);
+      return {
+        actualSpendSats: actualSpend.toString(),
+        businessTotalSats: businessTotal.toString(),
+        feeSats: feeSats.toString(),
+        changeSats: changeSats.toString(),
+        singleLimitSats: effective.singleLimitSats,
+        cumulativeLimitSats: effective.cumulativeLimitSats,
+        cumulativeBeforeSats: used.toString(),
+        cumulativeAfterApproveSats: (used + actualSpend).toString(),
+        cumulativeAfterResetSats: actualSpend.toString(),
+        overSingle: evaluation.overSingle,
+        overCumulative: evaluation.overCumulative,
+        allowReset: evaluation.allowReset,
+        identified: identification.identified,
+        autoEligibleByProtocol: identification.autoEligibleByProtocol,
+        hasData: identification.hasData,
+        dataPublicationAllowed: effective.autoApproveDataPublication,
+        dataPublicationSource: effective.autoApproveDataPublicationSource,
+        signing: identification.signing,
+        manualReasons: [
+          ...(evaluation.dataPublicationBlocked ? ["data-switch-off"] : []),
+          ...(!identification.identified ? ["unidentified"] : !identification.autoEligibleByProtocol ? ["protocol-manual"] : []),
+          ...(evaluation.overSingle ? ["over-single"] : []),
+          ...(evaluation.overCumulative ? ["over-cumulative"] : []),
+        ],
+        known: identification.identified,
+        unknownReasons: identification.unknownReasons,
+        ...(identification.summaryKind ? { summaryKind: identification.summaryKind } : {}),
+        businessType: identification.businessType,
+        ...(identification.mapData ? { mapPublication: identification.mapData } : {}),
+        ...(identification.domainQuote ? { domainQuote: identification.domainQuote } : {}),
+        ...(identification.domainOrder ? { domainOrder: identification.domainOrder } : {}),
+        settingsRevision: effective.settings.revision,
+        globalRevision: effective.globalRevision,
+        singleLimitSource: effective.singleLimitSource,
+        cumulativeLimitSource: effective.cumulativeLimitSource,
+      };
+    };
     let chosen: ConnectApprovalDecision | undefined;
     let displayed: ReturnType<typeof compositeOf> | undefined;
     // 本付款一旦进入人工审批就不再回到自动分支：失效重审只能再人工确认。
@@ -5296,11 +5395,13 @@ export class ConnectServiceImpl implements ConnectService {
         return;
       }
       if (chosen === undefined && shouldAutoApprove(manualReviewStarted, evaluateFor(effective).canAuto)) {
+        const checkQuote = await revalidateQuote?.();
         // 自动记账在串行边界内复读两层状态后判定；全局变化使不再自动时转人工。
         const outcome = await serial(async (): Promise<
           | { kind: "recorded" }
           | { kind: "counted"; record: ProtocolConnectPaymentRecord }
           | { kind: "manual"; effective: EffectiveApplicationAuthorizationSettings }
+          | { kind: "stale-trust"; built: BuiltPayment }
           | { kind: "conflict" }
         > => {
           const fresh = await this.loadEffectiveAuthorizationSettings(parts);
@@ -5308,6 +5409,10 @@ export class ConnectServiceImpl implements ConnectService {
           const freshEntry = await getPaymentEntry(paymentKey);
           if (!freshEntry) throw protocolError("internal_error", "Connect payment record is missing");
           if (freshEntry.record.budgetCounted) return { kind: "counted", record: freshEntry.record };
+          if (checkQuote) {
+            const freshBuilt = await checkQuote();
+            if (quoteTrustChanged(freshBuilt)) return { kind: "stale-trust", built: freshBuilt };
+          }
           if (!evaluateFor(fresh).canAuto) return { kind: "manual", effective: fresh };
           await recordSpend(fresh, freshEntry, false, true);
           return { kind: "recorded" };
@@ -5324,6 +5429,11 @@ export class ConnectServiceImpl implements ConnectService {
           applyCounted(outcome.record);
           return;
         }
+        if (outcome.kind === "stale-trust") {
+          currentBuilt = outcome.built;
+          refreshIdentification();
+          continue;
+        }
         if (outcome.kind === "manual") {
           effective = outcome.effective;
         } else {
@@ -5331,42 +5441,20 @@ export class ConnectServiceImpl implements ConnectService {
         }
       }
       if (chosen === undefined) {
-        const evaluation = evaluateFor(effective);
-        const used = BigInt(effective.settings.cumulativeUsedSats);
-        rec.paymentBudgetFacts = {
-          actualSpendSats: actualSpend.toString(),
-          businessTotalSats: businessTotal.toString(),
-          feeSats: feeSats.toString(),
-          changeSats: changeSats.toString(),
-          singleLimitSats: effective.singleLimitSats,
-          cumulativeLimitSats: effective.cumulativeLimitSats,
-          cumulativeBeforeSats: used.toString(),
-          cumulativeAfterApproveSats: (used + actualSpend).toString(),
-          cumulativeAfterResetSats: actualSpend.toString(),
-          overSingle: evaluation.overSingle,
-          overCumulative: evaluation.overCumulative,
-          allowReset: evaluation.allowReset,
-          known: identification.known,
-          unknownReasons: identification.unknownReasons,
-          ...(identification.summaryKind ? { summaryKind: identification.summaryKind } : {}),
-          businessType: identification.businessType,
-          ...(identification.mapData ? { mapPublication: identification.mapData } : {}),
-          settingsRevision: effective.settings.revision,
-          globalRevision: effective.globalRevision,
-          singleLimitSource: effective.singleLimitSource,
-          cumulativeLimitSource: effective.cumulativeLimitSource,
-        };
+        rec.paymentBudgetFacts = budgetFacts(effective);
         displayed = compositeOf(effective);
         manualReviewStarted = true;
         chosen = await this.askForExecutionApproval(rec);
         assertBoundPayment();
         continue;
       }
+      const checkQuote = await revalidateQuote?.();
       // 人工决定记账同样在串行边界内复读：展示版本变化则废弃旧决定重新展示。
       const outcome = await serial(async (): Promise<
         | { kind: "recorded" }
         | { kind: "counted"; record: ProtocolConnectPaymentRecord }
         | { kind: "stale" }
+        | { kind: "stale-trust"; built: BuiltPayment }
         | { kind: "conflict" }
       > => {
         const fresh = await this.loadEffectiveAuthorizationSettings(parts);
@@ -5375,6 +5463,10 @@ export class ConnectServiceImpl implements ConnectService {
         if (!freshEntry) throw protocolError("internal_error", "Connect payment record is missing");
         if (freshEntry.record.budgetCounted) return { kind: "counted", record: freshEntry.record };
         if (!displayed || !sameComposite(compositeOf(fresh), displayed)) return { kind: "stale" };
+        if (checkQuote) {
+          const freshBuilt = await checkQuote();
+          if (quoteTrustChanged(freshBuilt)) return { kind: "stale-trust", built: freshBuilt };
+        }
         await recordSpend(fresh, freshEntry, chosen === "approve-reset-cumulative", false);
         return { kind: "recorded" };
       }).catch((error: unknown) => {
@@ -5389,6 +5481,12 @@ export class ConnectServiceImpl implements ConnectService {
       if (outcome.kind === "counted") {
         applyCounted(outcome.record);
         return;
+      }
+      if (outcome.kind === "stale-trust") {
+        currentBuilt = outcome.built;
+        refreshIdentification();
+        chosen = undefined;
+        continue;
       }
       if (outcome.kind === "stale") {
         chosen = undefined;
@@ -7520,11 +7618,12 @@ function mergeConnectPaymentRecord(existing: ProtocolConnectPaymentRecord, next:
     previewId: existing.previewId ?? next.previewId,
     ...(next.release === undefined && existing.release ? { release: existing.release, reason: existing.reason } : {}),
     // 计入标记一旦写入不可被后续状态合并丢弃；重复请求跨重置仍不得再次记账。
+    ...(existing.budgetDecision ? { budgetDecision: existing.budgetDecision } : {}),
     ...(existing.budgetCounted ? { budgetCounted: true, budgetActualSpendSats: existing.budgetActualSpendSats } : {}),
     // 活动关联一旦写入不可丢失；冻结总额在预览产生后以新值为准。
     ...(existing.activityOperationId || next.activityOperationId ? { activityOperationId: existing.activityOperationId ?? next.activityOperationId } : {}),
     ...(next.activityTotalSats ?? existing.activityTotalSats ? { activityTotalSats: next.activityTotalSats ?? existing.activityTotalSats } : {}),
-    ...(next.approval !== undefined ? { approval: next.approval } : existing.approval !== undefined ? { approval: existing.approval } : {}),
+    ...(existing.budgetCounted ? { approval: existing.approval } : { approval: next.approval ?? existing.approval }),
     createdAt: existing.createdAt,
   };
 }
@@ -7544,6 +7643,8 @@ export async function syncPaymentActivityStats(
   const op = await repo.getActivityOperation(operationId);
   if (!op) return false;
   const facts: Record<string, unknown> = { ...(op.facts ?? {}) };
+  // Worker 在记账后退出时也能从付款事实恢复活动依据，不读当前设置。
+  if (record.budgetDecision) Object.assign(facts, record.budgetDecision);
   delete facts.paymentTotalSats;
   delete facts.paymentPendingSats;
   if (record.status === "accepted" || record.status === "already_known") facts.paymentTotalSats = total;
@@ -7613,22 +7714,56 @@ export async function storeConnectPaymentRecord(
   throw protocolError("internal_error", "Connect payment status update retry exhausted");
 }
 
+/**
+ * 按类型分支构造确定性业务对象（禁止先丢弃未知字段再校验）：
+ * 每项只保留契约字段、按固定键顺序重建；未知类型/协议直接拒绝。
+ * SDK validation 已先行严格校验，这里独立复验同一契约（绕过 SDK 直投同样收口）。
+ */
 function normalizePaymentPayParams(params: PaymentPayParams, assetId: P2pkhTransferAssetId): PaymentPayParams {
-  const first = params.outputs[0];
-  if (params.outputs.length === 1 && first && "protocol" in first) {
-    const map = first as ConnectPublic.MapPublicationOutput;
-    return {
-      ...params,
-      assetId,
-      clientRequestId: params.clientRequestId,
-      outputs: [{ amount: 0, protocol: "keymaster.map.publication", version: 1, data: { ...map.data } }],
-    };
-  }
+  const outputs = params.outputs.map((output): ConnectPublic.PaymentPayOutput => {
+    switch (output.type) {
+      case "p2pkh":
+        return { type: "p2pkh", amount: output.amount, address: output.address };
+      case "p2pk":
+        return { type: "p2pk", amount: output.amount, publicKey: output.publicKey };
+      case "multisig":
+        return { type: "multisig", amount: output.amount, threshold: output.threshold, publicKeys: [...output.publicKeys] };
+      case "data": {
+        if (output.amount !== 0 || output.version !== 1) throw protocolError("invalid_request", "Unsupported data payment output");
+        if (output.protocol === "bmap") {
+          const data = output.data as ConnectPublic.MapPublicationData;
+          return {
+            type: "data", amount: 0, protocol: "bmap", version: 1,
+            data: data.type === "reply"
+              ? { type: "reply", format: data.format, content: data.content, father: data.father }
+              : { type: "post", format: data.format, content: data.content },
+          };
+        }
+        if (output.protocol === "keymaster.domain.registration-quote") {
+          const data = output.data as ConnectPublic.DomainRegistrationQuoteData;
+          return {
+            type: "data", amount: 0, protocol: output.protocol, version: 1,
+            data: {
+              name: data.name, amount: data.amount, stopHeight: data.stopHeight,
+              years: data.years, buyerPublicKeyHex: data.buyerPublicKeyHex, signature: data.signature,
+            },
+          };
+        }
+        if (output.protocol === "keymaster.domain.order") {
+          const data = output.data as ConnectPublic.DomainOrderData;
+          return { type: "data", amount: 0, protocol: output.protocol, version: 1, data: { orderId: data.orderId } };
+        }
+        throw protocolError("invalid_request", "Unsupported data payment protocol");
+      }
+      default:
+        throw protocolError("invalid_request", "Unsupported payment output type");
+    }
+  });
   return {
-    ...params,
+    walletPublicKeyHex: params.walletPublicKeyHex,
     assetId,
     clientRequestId: params.clientRequestId,
-    outputs: (params.outputs as ConnectPublic.ScriptOutput[]).map(output => ({ amount: output.amount, script: output.script.toLowerCase() })),
+    outputs,
   };
 }
 
@@ -7651,13 +7786,28 @@ function paymentRequestKey(identity: Parameters<typeof paymentIdentityKey>[0], c
 }
 
 function paymentRequestDigest(identity: Parameters<typeof paymentIdentityKey>[0], params: PaymentPayParams): string {
+  // 摘要覆盖有序输出与每项全部业务字段：同 ID 改收款人/公钥顺序/门限/引用/父交易/证明或协议版本均冲突。
+  const canonicalOutputs = params.outputs.map((output): unknown[] => {
+    switch (output.type) {
+      case "p2pkh":
+        return ["p2pkh", output.amount, output.address];
+      case "p2pk":
+        return ["p2pk", output.amount, output.publicKey];
+      case "multisig":
+        return ["multisig", output.amount, output.threshold, [...output.publicKeys]];
+      case "data": {
+        const data = output.data as Record<string, unknown>;
+        return ["data", output.protocol, output.version, Object.keys(data).sort().map(key => [key, data[key]])];
+      }
+      default:
+        throw protocolError("invalid_request", "Unsupported payment output type");
+    }
+  });
   return bytesToHex(sha256Bytes(new TextEncoder().encode(JSON.stringify([
     "keymaster.connect-payment-request.v1",
     paymentIdentityKey(identity),
     params.clientRequestId,
-    params.outputs.map(output => "protocol" in output
-      ? ["map", 1, output.data.type, output.data.format, output.data.content, "father" in output.data ? output.data.father : ""]
-      : [output.amount, (output as ConnectPublic.ScriptOutput).script.toLowerCase()]),
+    canonicalOutputs,
     params.assetId ?? "",
   ]))));
 }

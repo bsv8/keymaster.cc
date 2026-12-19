@@ -11,10 +11,10 @@ export type ConnectWorkerCommand =
  | { type: "launch"; sourceId: string; input: LaunchAppViewInput }
  | { type: "decide"; connectionId: string; recordId: string; decision: "approve" | "reject" | "login"; expectedPhase: import("@keymaster/contracts").ProtocolCommandPhase; approval?: import("@keymaster/contracts").ConnectApprovalDecision; approvalRevision?: number; settingsRevision?: number; globalRevision?: number; planDigest?: string }
   | { type: "authorization-settings"; key: string }
-  | { type: "authorization-update"; key: string; patch: { singleLimitSats?: string | null; cumulativeLimitSats?: string | null; permanentIntentSignEnabled?: boolean } }
+  | { type: "authorization-update"; key: string; patch: { singleLimitSats?: string | null; cumulativeLimitSats?: string | null; autoApproveDataPublication?: boolean | null; permanentIntentSignEnabled?: boolean } }
   | { type: "authorization-reset"; key: string }
   | { type: "global-budget" }
-  | { type: "global-budget-update"; patch: { singleLimitSats?: string; cumulativeLimitSats?: string } }
+  | { type: "global-budget-update"; patch: { singleLimitSats?: string; cumulativeLimitSats?: string; autoApproveDataPublication?: boolean } }
   | { type: "global-budget-reset" }
  | { type: "disconnect"; key: string }
  | { type: "focus"; connectionId: string }

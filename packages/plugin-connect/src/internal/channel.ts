@@ -27,6 +27,13 @@ export function bindChainHeight(ctx: Context) {
   const current = () => ctx.optionalCapability(CHAIN_HEIGHT_READER_CAPABILITY);
   return {
     get: () => current()?.get(),
+    async readFreshTip(signal: AbortSignal) {
+      const reader = current();
+      if (!reader?.readFreshTip) throw new Error("Chain height reader unavailable");
+      const tip = await reader.readFreshTip(signal);
+      if (reader !== current()) throw new Error("Chain height reader changed");
+      return tip;
+    },
     subscribe: (listener: Parameters<ChainHeightReader["subscribe"]>[0]) =>
       observe(ctx, current, service => service.subscribe(listener)),
   };

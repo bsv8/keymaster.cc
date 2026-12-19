@@ -284,6 +284,26 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
           if (!verifyMapPublication(finalTx, network) || bytesToHex(actual) !== bytesToHex(expectedMapTemplate) ||
               fee !== BigInt(frozen.estimatedFeeSatoshis)) throw new Error("Final MAP payment differs from approved plan");
         }
+        // 全部协议最终交易一致性：实际输出数量、金额与脚本必须与批准计划逐项一致，实际费用
+        // 必须等于批准费用；不一致直接停止，不广播。MAP 模板强校验保留在上方分支。
+        {
+          const finalOutputs = mapTemplateFromRaw(rawTxHex).outputs;
+          const actualFee = BigInt(frozen.allocation.totalInputSatoshis) -
+            finalOutputs.reduce((sum, output) => sum + output.amountSats, 0n);
+          let consistent = finalOutputs.length === frozen.outputs.length && actualFee === BigInt(frozen.estimatedFeeSatoshis);
+          if (consistent) {
+            for (let index = 0; index < finalOutputs.length; index++) {
+              const expected = frozen.outputs[index]!;
+              const expectedScript = expected.scriptHex ?? (expected.address ? p2pkhAddressToScriptHex(expected.address, network) : undefined);
+              if (!expectedScript || finalOutputs[index]!.amountSats !== BigInt(expected.value) ||
+                  bytesToHex(finalOutputs[index]!.script) !== expectedScript.toLowerCase()) {
+                consistent = false;
+                break;
+              }
+            }
+          }
+          if (!consistent) throw new Error("Final payment differs from approved plan");
+        }
         transactions.signed({...scope, submissionId: plan.submissionId, rawTxHex});
         const signedSize = rawTxHexByteLength(rawTxHex);
         if (signedSize > frozen.serializedSizeBytes) throw new Error("P2PKH signature exceeded fee size bound");

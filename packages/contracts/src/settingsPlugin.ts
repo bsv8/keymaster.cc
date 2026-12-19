@@ -38,6 +38,7 @@ export type SettingsValueMap = GroupKeys<"msfile.readConcurrency"> &
   "connect.applicationOpenMode": ApplicationOpenMode;
   "connect.singleLimitSats": string;
   "connect.cumulativeLimitSats": string;
+  "connect.autoApproveDataPublication": boolean;
   "display.appearance.mode": string;
   "display.appearance.accent": string;
   "display.advanced.visible": boolean;
@@ -64,6 +65,7 @@ function catalog(network: BsvNetwork): SettingsValueMap {
     "connect.applicationOpenMode": d.connect.applicationOpenMode,
     "connect.singleLimitSats": d.connect.singleLimitSats,
     "connect.cumulativeLimitSats": d.connect.cumulativeLimitSats,
+    "connect.autoApproveDataPublication": d.connect.autoApproveDataPublication,
     "display.appearance.mode": appearance.mode, "display.appearance.accent": appearance.accent,
     "display.advanced.visible": getDisplayDefaults().advanced.visible,
   } as SettingsValueMap;

@@ -11,18 +11,19 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "keymaster-connect": "0.8.0",
+    "@adraffy/ens-normalize": "1.11.1",
     "@bsv/sdk": "^1.6.12",
-    "@keymaster/plugin-sat-subscription": "workspace:*",
     "@keymaster/contracts": "*",
+    "@keymaster/plugin-sat-subscription": "workspace:*",
     "@keymaster/runtime": "*",
-    "webloom-framework": "0.7.1",
     "@keymaster/ui": "*",
-    "lucide-react": "^0.468.0",
+    "@noble/ciphers": "^2.2.0",
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",
-    "@noble/ciphers": "^2.2.0",
-    "keymaster-multisig-pool": "1.5.0"
+    "keymaster-connect": "0.9.0",
+    "keymaster-multisig-pool": "1.5.0",
+    "lucide-react": "^0.468.0",
+    "webloom-framework": "0.7.1"
   },
   "scripts": {}
 }

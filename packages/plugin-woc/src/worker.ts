@@ -85,6 +85,11 @@ export function createWocWorkerRuntime(ports: WocWorkerPorts) {
     return [
       bindApi(CHAIN_HEIGHT_READER_CAPABILITY, {
         get: () => { context.scope.assertActive(); return snapshot(); },
+        async readFreshTip(signal: AbortSignal) {
+          const tip = await service.getChainTip(currentNetwork(), { priority: "interactive", signal });
+          wallet.assertActive();
+          return tip;
+        },
         subscribe(listener) {
           context.scope.assertActive();
           const off = chainHeight.subscribe(listener);

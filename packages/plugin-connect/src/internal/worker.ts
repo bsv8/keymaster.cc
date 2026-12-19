@@ -1,3 +1,4 @@
+import { withBudgetLease } from "../applicationPermissions.js";
 import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { SETTINGS_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { assemblePlugin, bindApi } from "webloom-framework";
@@ -183,7 +184,11 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
       const service = await discoverDomainService(command.service, bsvNetwork, signal);
       signal.throwIfAborted();
       ctx.scope.assertActive();
-      await domains.save(service, command.type === "domain-edit");
+      await withBudgetLease(settingsService, async () => {
+        signal.throwIfAborted();
+        ctx.scope.assertActive();
+        await domains.save(service, command.type === "domain-edit");
+      });
       return { services: await domains.list() };
      } catch (error) {
       if (signal.aborted) throw error;
@@ -193,7 +198,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
      }
     }
     case "domain-remove":
-     await domains.remove(command.id);
+     await withBudgetLease(settingsService, () => domains.remove(command.id));
      return domains.list();
     case "ai-invoke": return host.aiTools.invoke(command.id,command.args as Record<string, import("@keymaster/contracts").JSONValue>,signal);
     default: throw new Error("Unknown Connect command");

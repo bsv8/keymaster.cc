@@ -9,7 +9,7 @@ interface DomainSettingsClient {
   remove(id: string): Promise<DomainService[]>;
 }
 
-const blank = { id: "", name: "", baseUrl: "" };
+const blank: DomainServiceInput = { id: "", name: "", baseUrl: "", publisherPublicKeyHex: "" };
 
 export function DomainServicesPage({ services }: { services: DomainSettingsClient }) {
   const { t: translate } = usePluginI18n();
@@ -52,14 +52,21 @@ export function DomainServicesPage({ services }: { services: DomainSettingsClien
           <strong>{service.name}</strong> <span>{service.id}</span>
           <p>{service.baseUrl}</p>
           <p>{service.suffixes.map(value => "." + value).join("、")}</p>
+          {service.publisherPublicKeyHex ? <p>{translate("connect.domain.publisherPublicKey")}: {service.publisherPublicKeyHex.slice(0, 10)}…</p> : null}
         </div>
         <Button type="button" variant="secondary" disabled={busy} onClick={() => { setDraft(service); setEditing(true); }}>{translate("connect.domain.edit")}</Button>
         <Button type="button" variant="ghost" disabled={busy} onClick={() => void run(() => services.remove(service.id))}>{translate("connect.domain.remove")}</Button>
       </div>)}
-      <form onSubmit={event => { event.preventDefault(); void run(() => services.save(draft, editing)); }}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        const publisherPublicKeyHex = draft.publisherPublicKeyHex?.trim();
+        void run(() => services.save(publisherPublicKeyHex ? { ...draft, publisherPublicKeyHex } : { id: draft.id, name: draft.name, baseUrl: draft.baseUrl }, editing));
+      }}>
         <TextInput label={translate("connect.domain.serviceId")} required value={draft.id} disabled={editing || busy} onChange={event => setDraft({ ...draft, id: event.currentTarget.value })} />
         <TextInput label={translate("connect.domain.name")} required value={draft.name} onChange={event => setDraft({ ...draft, name: event.currentTarget.value })} />
         <TextInput label={translate("connect.domain.baseUrl")} type="url" placeholder="https://" required value={draft.baseUrl} onChange={event => setDraft({ ...draft, baseUrl: event.currentTarget.value })} />
+        <TextInput label={translate("connect.domain.publisherPublicKey")} value={draft.publisherPublicKeyHex ?? ""} onChange={event => setDraft({ ...draft, publisherPublicKeyHex: event.currentTarget.value })} />
+        <p>{translate("connect.domain.publisherPublicKeyHint")}</p>
         <Button type="submit" disabled={!loaded || busy}>{editing ? translate("connect.domain.save") : translate("connect.domain.add")}</Button>
         {editing && <Button type="button" variant="ghost" disabled={busy} onClick={reset}>{translate("connect.domain.cancel")}</Button>}
       </form>
