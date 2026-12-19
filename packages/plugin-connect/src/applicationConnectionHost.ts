@@ -631,7 +631,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     connection.service.dispose();
     this.emit();
   }
-  focus(id: string): void {
+  async focus(id: string): Promise<void> {
     const connection = this.connections.get(id);
     const view = connection && this.views.get(connection.source);
     if (!connection || connection.closedAt || (view ? view.closed : connection.source.closed)) throw new Error("Application view is unavailable");

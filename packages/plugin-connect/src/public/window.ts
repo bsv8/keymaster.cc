@@ -7,6 +7,7 @@ import {
   I18N_SERVICE_CAPABILITY,
   MSFILE_SERVICE_CAPABILITY,
   OWNED_RESOURCE_ACCESS_CAPABILITY,
+  PAGE_MESSAGE_CAPABILITY,
   PAGE_UI_REGISTRY_CAPABILITY,
   PAGE_UI_RENDERER_CAPABILITY,
   RESOURCE_REGISTRY_CAPABILITY,
@@ -28,6 +29,7 @@ export default definePluginContract({
   provides: [APPLICATION_AI_TOOLS_CAPABILITY],
   dependencies: [
     { capability: PAGE_UI_REGISTRY_CAPABILITY, reason: "注册 Connect 与应用连接中心" },
+    { capability: PAGE_MESSAGE_CAPABILITY, reason: "全局消息弹窗" },
     { capability: PAGE_UI_RENDERER_CAPABILITY, reason: "钱包内的跨源应用工作区" },
     { capability: BUSINESS_REGISTRY_CAPABILITY, reason: "应用连接管理入口" },
     { capability: OWNED_RESOURCE_ACCESS_CAPABILITY, reason: "Connect 自有资源" },

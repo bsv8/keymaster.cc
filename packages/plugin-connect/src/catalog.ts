@@ -93,7 +93,7 @@ export function createAppDirectoryService(options: AppDirectoryServiceOptions): 
       e.favorite = state.favorites.includes(e.appPublicKeyHex);
       return e;
     }).sort((a, b) => Number(b.favorite) - Number(a.favorite));
-    snapshot = { entries, favoriteKeys: [...state.favorites].sort(), deletedKeys: [...state.deletedKeys].sort(), loading: false, error: null, persistError: snapshot.persistError };
+    snapshot = { entries, favoriteKeys: [...state.favorites].sort(), deletedKeys: [...state.deletedKeys].sort(), loading: false, error: blocked ? "directory-unavailable" : null, persistError: snapshot.persistError };
     listeners.forEach(listener => listener());
   };
   let ready: Promise<void> | undefined;
@@ -102,7 +102,7 @@ export function createAppDirectoryService(options: AppDirectoryServiceOptions): 
       options.assertActive();
       const record = await repo.read();
       options.assertActive();
-      if (!record) return;
+      if (!record) { blocked = undefined; return; }
       const doc = record.document;
       if (!doc || (doc as { version?: number }).version !== 1 || !doc.apps || !doc.sources || !Array.isArray((doc as AppDirectoryDocument).favorites) || !Array.isArray(doc.deletedKeys)) throw new Error("Invalid Connect application directory");
       for (const [key, value] of Object.entries(doc.apps)) {
@@ -122,12 +122,16 @@ export function createAppDirectoryService(options: AppDirectoryServiceOptions): 
       }
       for (const key of doc.deletedKeys) assertAppPublicKeyHex(key);
       for (const key of doc.favorites) assertAppPublicKeyHex(key);
-      state = structuredClone(doc); revision = record.revision;
-    } catch (cause) { blocked = cause instanceof Error ? cause : new Error(String(cause)); snapshot = { ...snapshot, persistError: blocked.message }; }
+      state = structuredClone(doc); revision = record.revision; blocked = undefined;
+    } catch (cause) {
+      blocked = cause instanceof Error ? cause : new Error(String(cause));
+      traceDev("connect.apps", "read.failed", () => ({ error: cause }));
+    }
     finally { publish(); }
   })();
   let queue: Promise<void> = Promise.resolve();
-  const transaction = (change: (doc: AppDirectoryDocument) => void, forgetKey?: string) => {
+  const transaction = (change: (doc: AppDirectoryDocument) => void, optionsForWrite: { forgetKey?: string; reportInAction?: boolean } = {}) => {
+    const { forgetKey, reportInAction } = optionsForWrite;
     const work = queue.then(async () => {
       await ensureReady(); options.assertActive(); if (blocked) throw blocked;
       const next = structuredClone(state); change(next); options.assertActive();
@@ -139,7 +143,13 @@ export function createAppDirectoryService(options: AppDirectoryServiceOptions): 
       };
       if (forgetKey) await options.forgetApp(forgetKey, commit); else await commit();
     });
-    queue = work.catch(cause => { traceDev("connect.apps", "write.failed", () => ({ error: cause })); snapshot = { ...snapshot, persistError: cause instanceof Error ? cause.message : String(cause) }; listeners.forEach(listener => listener()); });
+    queue = work.catch(cause => {
+      traceDev("connect.apps", "write.failed", () => ({ error: cause }));
+      // 收藏和删除的调用方直接处理本次失败，不再广播为目录持续故障。
+      if (reportInAction || blocked) return;
+      snapshot = { ...snapshot, persistError: "write-failed" };
+      listeners.forEach(listener => listener());
+    });
     return work;
   };
   const canPrune = (key: string, app: AppDirectoryEntry) => Object.keys(state.sources[key] ?? {}).length === 0 && !state.favorites.includes(key) && !options.hasUsage(key);
@@ -152,11 +162,17 @@ export function createAppDirectoryService(options: AppDirectoryServiceOptions): 
       }
     });
   };
+  let retrying = false;
   const service: AppDirectoryService = {
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getSnapshot: () => snapshot,
     async list() {
-      await ensureReady();
+      // 仅在读取失败后允许 list 重新装载。写入方仍须等待同一个读取完成。
+      if (blocked && !retrying) {
+        retrying = true;
+        ready = undefined;
+        try { await ensureReady(); } finally { retrying = false; }
+      } else await ensureReady();
       if (blocked) return snapshot;
       try { await reconcile(); } catch (cause) { snapshot = { ...snapshot, persistError: cause instanceof Error ? cause.message : String(cause) }; publish(); }
       return snapshot;
@@ -247,7 +263,7 @@ export function createAppDirectoryService(options: AppDirectoryServiceOptions): 
           const app = doc.apps[key];
           if (app) app.favorite = true;
         }
-      });
+      }, { reportInAction: true });
     },
     select(key, input) {
       const target = channel(input);
@@ -268,7 +284,7 @@ export function createAppDirectoryService(options: AppDirectoryServiceOptions): 
         delete doc.sources[key];
         doc.favorites = doc.favorites.filter(value => value !== key);
         if (!doc.deletedKeys.includes(key)) doc.deletedKeys.push(key);
-      }, key);
+      }, { forgetKey: key, reportInAction: true });
     },
   };
   return service;

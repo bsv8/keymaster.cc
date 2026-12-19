@@ -8,11 +8,13 @@ import { usePageRenderer, PageHeaderOutlet } from "./PageOutlet.js";
 import { RouteRenderer, router } from "./RouteRenderer.js";
 import { BusinessNavigation, isBusinessFeatureActive } from "./BusinessNavigation.js";
 import { NoticeRail } from "./NoticeRail.js";
+import type { createPageMessage } from "./message.js";
 import { ThemeToggle } from "../theme/ThemeToggle.js";
-import { LanguageSwitch } from "@keymaster/ui";
+import { Button, LanguageSwitch, Modal } from "@keymaster/ui";
 import "./workspace.css";
 
-export function AppShell() {
+export function AppShell({ messages }: { messages: ReturnType<typeof createPageMessage> }) {
+  const message = useSyncExternalStore(messages.subscribe, messages.snapshot);
   const page = usePageRenderer()!;
   const resources = usePageResources();
   const i18n = usePluginI18n();
@@ -166,5 +168,9 @@ export function AppShell() {
       </main>
     </div>
     {page.renderFrame("uri-action")}
+    {message && <Modal open title={message.title} data-testid="page-message"
+      footer={<Button onClick={messages.dismiss}>{t("shell.message.confirm")}</Button>}>
+      {message.body}
+    </Modal>}
   </div>;
 }

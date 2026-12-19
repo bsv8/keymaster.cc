@@ -9,7 +9,7 @@ import { useAppsModel } from "./useAppsModel.js";
 /** 应用目录与已连接应用在市场合并展示，权限仍由协议宿主按应用身份管理。 */
 export function MarketPage() {
   const { t: translate } = usePluginI18n();
-  const { directory, snapshot, reload, loading, loadFailed, applications, entries, busy, setBusy, error, setError, open } = useAppsModel();
+  const { directory, message, snapshot, reload, loading, loadFailed, applications, entries, busy, open } = useAppsModel();
   const [query, setQuery] = useState("");
   const [savingFavorite, setSavingFavorite] = useState<string>();
   const favoriteMutation = useRef(false);
@@ -19,9 +19,11 @@ export function MarketPage() {
   const visibleEntries = entries.filter(entry => matchesName(entry.name));
   async function toggleFavorite(key: string) {
     if (favoriteMutation.current) return;
-    favoriteMutation.current = true; setSavingFavorite(key); setError(undefined);
+    favoriteMutation.current = true; setSavingFavorite(key);
     try { await directory.toggleFavorite(key); }
-    catch { setError(translate("connect.market.favoriteFailed")); }
+    catch {
+      message.show(translate("connect.market.favoriteFailedTitle"), translate("connect.market.favoriteFailed"));
+    }
     finally { favoriteMutation.current = false; setSavingFavorite(undefined); }
   }
   const appCard = (entry: AppDirectoryEntry, favoriteView = false) => {
@@ -32,17 +34,16 @@ export function MarketPage() {
       <p className="apps-card__summary">{entry.description || translate("connect.market.openHint")}</p>
       <div className="apps-card__actions">
         <Button disabled={!target || busy} data-entry-url={target?.url} data-testid={`${favoriteView ? "apps-favorite-open" : "apps-open"}-${key}`} onClick={() => { if (target) void open(target); }}>{target ? translate("connect.market.open") : entry.files.length ? translate("connect.market.cliOnly") : translate("connect.market.cannotOpen")}</Button>
-        <Button variant="ghost" data-testid={`${favoriteView ? "apps-favorite-details" : "apps-details"}-${key}`} onClick={() => { setError(undefined); navigateTo(`/app/${key}`); }}>{translate("connect.market.details")}</Button>
+        <Button variant="ghost" data-testid={`${favoriteView ? "apps-favorite-details" : "apps-details"}-${key}`} onClick={() => navigateTo(`/app/${key}`)}>{translate("connect.market.details")}</Button>
         {<FavoriteButton favorite={entry.favorite} label={savingFavorite === key ? translate("connect.market.saving") : favoriteView ? translate("connect.market.unfavorite") : entry.favorite ? translate("connect.market.favoriteStatus") : translate("connect.market.favorite")} disabled={savingFavorite !== undefined || (!favoriteView && entry.favorite)} testId={`${favoriteView ? "apps-unfavorite" : "apps-collect"}-${key}`} onClick={() => void toggleFavorite(key)} />}
       </div>
     </article>;
   };
   return <div className="apps-page apps-market">
     <PageHeader title={translate("connect.market.title")} description={translate("connect.market.description")} actions={<Button variant="secondary" data-testid="apps-add-toggle" onClick={() => navigateTo("/settings/market")}>{translate("connect.market.add")}</Button>} />
-    {error && <p role="alert">{error}</p>}
     {loadFailed && <div role="alert"><p>{translate("connect.market.unavailable")}</p><Button size="sm" variant="secondary" onClick={() => void reload()}>{translate("connect.market.retry")}</Button></div>}
     {(loading || snapshot.loading) && <p className="apps-muted" role="status">{translate("connect.market.loading")}</p>}
-    {snapshot.persistError && <p role="alert" data-testid="apps-persist-error">{translate("connect.market.saveFailed")}</p>}
+    {!loadFailed && snapshot.persistError && <p role="alert" data-testid="apps-persist-error">{translate("connect.market.saveFailed")}</p>}
     {!applications.historyAvailable && <p role="alert">{translate("connect.market.historyUnavailable")}</p>}
     <section className="apps-market__section apps-market__favorites" aria-labelledby="apps-favorites-title">
       <h2 id="apps-favorites-title">{translate("connect.market.favorites")}</h2>

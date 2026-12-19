@@ -16,5 +16,5 @@ export function useAppDirectory(service: WindowAppDirectory) {
   }
  }, [service]);
  useEffect(() => { void reload(); }, [reload]);
- return { snapshot, reload, loading: request.loading, loadFailed: request.failed };
+ return { snapshot, reload, loading: request.loading, loadFailed: !request.loading && (request.failed || snapshot.error !== null) };
 }

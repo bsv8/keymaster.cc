@@ -26,6 +26,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           },
           {
             "kind": "local",
+            "id": "page.message",
+            "version": "1"
+          },
+          {
+            "kind": "local",
             "id": "page.ui.registry",
             "version": "1"
           },
@@ -1129,6 +1134,15 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "注册 Connect 与应用连接中心"
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "page.message",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "全局消息弹窗"
           },
           {
             "capability": {

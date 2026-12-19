@@ -5,26 +5,25 @@ import { useRef, useState } from "react";
 import { navigateTo } from "@keymaster/runtime";
 import { AppIcon, Button } from "@keymaster/ui";
 import { launchTarget, type AppLaunchTarget } from "./catalog.js";
+import { reportLaunchExternal, reportLaunchFailure } from "./messageFeedback.js";
 
 /** 首页共用目录与钱包启动宿主；点击直接启动，身份验证仍由宿主完成。 */
 export function AppsHomeWidget() {
   const { t: translate } = usePluginI18n();
-  const { directory, connect } = useConnectApps();
-  const { snapshot } = useAppDirectory(directory);
+  const { directory, connect, message } = useConnectApps();
+  const { snapshot, loading, loadFailed, reload } = useAppDirectory(directory);
   const launching = useRef(false);
   const [busy, setBusy] = useState<string>();
-  const [error, setError] = useState<string>();
   const open = async (id: string, target: AppLaunchTarget) => {
     if (launching.current) return;
     launching.current = true;
     setBusy(id);
-    setError(undefined);
     try {
       const result = await connect.launchAppView({ appOrigin: new URL(target.url).origin, appUrl: target.url, expectedAppPublicKeyHex: target.expectedAppPublicKeyHex });
-      // 应用已在钱包外打开时不新建钱包内视图，只提示用户继续在外部使用。
-      if (result.reusedExternal) setError(translate("connect.appAction.openedExternally"));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      // 应用已在钱包外打开时不新建钱包内视图，弹窗只提示继续在外部使用。
+      reportLaunchExternal(message, result, translate);
+    } catch (error) {
+      reportLaunchFailure(message, translate, error);
     } finally {
       launching.current = false;
       setBusy(undefined);
@@ -36,10 +35,10 @@ export function AppsHomeWidget() {
       <h3>{translate("connect.home.apps")}</h3>
       <Button variant="secondary" onClick={() => navigateTo("/apps")}>{translate("connect.home.market")}</Button>
     </header>
-    {snapshot.persistError && <p role="alert">{snapshot.persistError}</p>}
-    {error && <p role="alert" className="apps-home-widget__error">{error}</p>}
-    {snapshot.loading && <p className="apps-home-widget__empty" role="status">{translate("connect.home.loading")}</p>}
-    {!snapshot.loading && !snapshot.entries.length && <p className="apps-home-widget__empty">{translate("connect.home.empty")}</p>}
+    {loadFailed && <div role="alert"><p>{translate("connect.market.unavailable")}</p><Button size="sm" variant="secondary" onClick={() => void reload()}>{translate("connect.market.retry")}</Button></div>}
+    {!loadFailed && snapshot.persistError && <p role="alert">{translate("connect.market.saveFailed")}</p>}
+    {(loading || snapshot.loading) && <p className="apps-home-widget__empty" role="status">{translate("connect.home.loading")}</p>}
+    {!loading && !loadFailed && !snapshot.loading && !snapshot.entries.length && <p className="apps-home-widget__empty">{translate("connect.home.empty")}</p>}
     <div className="apps-home-widget__grid" aria-busy={busy !== undefined}>
       {snapshot.entries.map(entry => {
         const target = launchTarget(entry);

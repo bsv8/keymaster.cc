@@ -1,3 +1,4 @@
+import { createPageMessage } from "../shell/message.js";
 import { resourcePorts } from "../public/resources.js";
 import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
@@ -16,7 +17,7 @@ import { createBusinessFeatureRegistry } from "../registries/businessFeatureRegi
 import { createNoticeRegistry } from "../registries/noticeRegistry.js";
 import { AppShell } from "../shell/AppShell.js";
 import { bindPageUi } from "../PageResourceContext.js";
-import { RESOURCE_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, NOTICE_REGISTRY_CAPABILITY } from "@keymaster/contracts";
+import { RESOURCE_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, NOTICE_REGISTRY_CAPABILITY, PAGE_MESSAGE_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
 import { I18N_SERVICE_CAPABILITY } from "@keymaster/contracts";
 import { PAGE_UI_REGISTRY_CAPABILITY, PAGE_UI_RENDERER_CAPABILITY, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
@@ -25,8 +26,8 @@ const pagePluginDefinition = {
   id: "page", name: "Page", description: "Owns UI contributions and renders each with its contributing instance.",
   units: [runtimeUnit(windowContract)],
   i18n: { namespace: "common", resources: {
-    en: { "assets.domain.label": "Wallet", ...bsvChainResources.resources.en, ...settingsResources.resources.en, ...Object.fromEntries(Object.entries(homeResources.resources.en ?? {}).filter(([key]) => /home\.(domain|route|menu|page|business|space)\./.test(key))) },
-    "zh-CN": { "assets.domain.label": "钱包", ...bsvChainResources.resources["zh-CN"], ...settingsResources.resources["zh-CN"], ...Object.fromEntries(Object.entries(homeResources.resources["zh-CN"] ?? {}).filter(([key]) => /home\.(domain|route|menu|page|business|space)\./.test(key))) },
+    en: { "assets.domain.label": "Wallet", "shell.message.confirm": "Confirm", ...bsvChainResources.resources.en, ...settingsResources.resources.en, ...Object.fromEntries(Object.entries(homeResources.resources.en ?? {}).filter(([key]) => /home\.(domain|route|menu|page|business|space)\./.test(key))) },
+    "zh-CN": { "assets.domain.label": "钱包", "shell.message.confirm": "确认", ...bsvChainResources.resources["zh-CN"], ...settingsResources.resources["zh-CN"], ...Object.fromEntries(Object.entries(homeResources.resources["zh-CN"] ?? {}).filter(([key]) => /home\.(domain|route|menu|page|business|space)\./.test(key))) },
   } },
 } satisfies PluginManifest;
 const pagePlugin = pagePluginDefinition;
@@ -39,6 +40,8 @@ const pageSetup: PluginSetup = ctx => {
     isCurrent(notice: import("@keymaster/contracts").NoticeRecord) { ctx.scope.assertActive(); return noticeRegistry.privateView.list().includes(notice); },
     dismiss(notice: import("@keymaster/contracts").NoticeRecord) { if (this.isCurrent(notice)) noticeRegistry.privateView.dismiss(notice.id); },
   };
+  const messages = createPageMessage();
+  ctx.provide(PAGE_MESSAGE_CAPABILITY, messages.sender);
 
   const page = createPageRegistry(label => ctx.capability(I18N_SERVICE_CAPABILITY).text(label));
   const resources = ctx.capability(RESOURCE_REGISTRY_CAPABILITY);
@@ -52,7 +55,7 @@ const pageSetup: PluginSetup = ctx => {
   ctx.provide(PAGE_UI_REGISTRY_CAPABILITY, page.registry);
   ctx.provide(PAGE_UI_RENDERER_CAPABILITY, page.renderer);
   const Shell = bindPageUi(ctx, AppShell, noticeControls);
-  page.registry.bind(ctx.consumer, ctx.scope).view.register({ ...views.pageShell, label: "Page", render: () => createElement(Shell) });
+  page.registry.bind(ctx.consumer, ctx.scope).view.register({ ...views.pageShell, label: "Page", render: () => createElement(Shell, { messages }) });
   const Home = bindPageUi(ctx, HomePage);
   page.registry.bind(ctx.consumer, ctx.scope).view.register({ ...views.homeOverview, label: { key: "home.route.label", fallback: "Home" }, render: () => createElement(Home) });
   business.register("page", { id: "home", label: { key: "home.domain.label", fallback: "Overview" }, order: 0,

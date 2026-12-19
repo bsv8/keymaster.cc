@@ -3,11 +3,12 @@ import { useAppDirectory } from "./useAppDirectory.js";
 import { useConnectApps } from "./AppContext.js";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type AppDirectoryEntry, type AppLaunchTarget } from "./catalog.js";
+import { reportLaunchExternal, reportLaunchFailure } from "./messageFeedback.js";
 
 /** 市场和详情共用目录、历史投影及启动宿主，不复制持久化状态。 */
 export function useAppsModel() {
-  const { t } = usePluginI18n();
-  const { directory, connect, host } = useConnectApps();
+  const { t: translate } = usePluginI18n();
+  const { directory, connect, host, message } = useConnectApps();
   const { snapshot, reload, loading, loadFailed } = useAppDirectory(directory);
   const store = useMemo(() => {
     let current = host.snapshot();
@@ -19,8 +20,6 @@ export function useAppsModel() {
   const applications = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [busy, setBusy] = useState(false);
   const launching = useRef(false);
-  const [error, setError] = useState<string>();
-  const report = () => setError(t("connect.appAction.failed"));
   const entries: AppDirectoryEntry[] = [...snapshot.entries];
   for (const app of applications.applications) {
     if (snapshot.deletedKeys.includes(app.key) || entries.some(entry => entry.appPublicKeyHex === app.key)) continue;
@@ -28,14 +27,14 @@ export function useAppsModel() {
   }
   async function open(target: AppLaunchTarget) {
     if (launching.current) return;
-    launching.current = true; setBusy(true); setError(undefined);
+    launching.current = true; setBusy(true);
     try {
       const result = await connect.launchAppView({ appOrigin: new URL(target.url).origin, appUrl: target.url, expectedAppPublicKeyHex: target.expectedAppPublicKeyHex });
-      // 应用已在钱包外打开时不新建钱包内视图，只提示用户继续在外部使用。
-      if (result.reusedExternal) setError(t("connect.appAction.openedExternally"));
+      // 应用已在钱包外打开时不新建钱包内视图，弹窗只提示继续在外部使用。
+      reportLaunchExternal(message, result, translate);
     }
-    catch { setError(t("connect.appAction.openFailed")); }
+    catch (error) { reportLaunchFailure(message, translate, error); }
     finally { launching.current = false; setBusy(false); }
   }
-  return { directory, host, snapshot, reload, loading, loadFailed, applications, entries, busy, setBusy, error, setError, report, open };
+  return { directory, host, message, snapshot, reload, loading, loadFailed, applications, entries, busy, setBusy, open };
 }

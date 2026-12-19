@@ -23,6 +23,7 @@ export * from "./runtimeCapabilities.js";
 export * from "./registries.js";
 export * from "./topbar.js";
 export * from "./notice.js";
+export * from "./message.js";
 export * from "./background.js";
 export * from "./chainHeight.js";
 export * from "./chainFees.js";

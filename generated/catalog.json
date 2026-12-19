@@ -20,6 +20,11 @@
       },
       {
         "kind": "local",
+        "id": "page.message",
+        "version": "1"
+      },
+      {
+        "kind": "local",
         "id": "page.ui.registry",
         "version": "1"
       },
@@ -1150,6 +1155,14 @@
         "capability": {
           "kind": "local",
           "id": "page.ui.registry",
+          "version": "1"
+        }
+      },
+      {
+        "reason": "全局消息弹窗",
+        "capability": {
+          "kind": "local",
+          "id": "page.message",
           "version": "1"
         }
       },

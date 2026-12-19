@@ -115,7 +115,7 @@ export function createWindowConnect(ctx: PluginContext) {
   updateGlobalBudget:(patch)=>call({type:"global-budget-update",patch}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
   resetGlobalBudget:()=>call({type:"global-budget-reset"}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
   disconnect:key=>call({type:"disconnect",key}).then(()=>{}),
-  focus:connectionId=>fire({type:"focus",connectionId}),
+  focus:async connectionId=>{await call({type:"focus",connectionId});},
   listActivitySessions:(key,cursor,limit)=>call({type:"activity-sessions",key,...(cursor?{cursor}:{}),...(limit?{limit}:{})}) as ReturnType<ApplicationConnections["listActivitySessions"]>,
   listActivityOperations:(key,sessionId,cursor,limit)=>call({type:"activity-operations",key,sessionId,...(cursor?{cursor}:{}),...(limit?{limit}:{})}) as ReturnType<ApplicationConnections["listActivityOperations"]>,
   getActivityOperation:(key,operationId)=>call({type:"activity-operation",key,operationId}) as ReturnType<ApplicationConnections["getActivityOperation"]>,

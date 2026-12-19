@@ -59,7 +59,7 @@ export interface ApplicationConnections {
   updateGlobalBudget(patch: { singleLimitSats?: string; cumulativeLimitSats?: string; autoApproveDataPublication?: boolean }): Promise<GlobalPaymentBudgetSettings>;
   resetGlobalBudget(): Promise<GlobalPaymentBudgetSettings>;
   disconnect(applicationKey: string): Promise<void>;
-  focus(id: string): void;
+  focus(id: string): Promise<void>;
   /** 第一层：按 App 分页查询永久活动会话摘要（不含报文正文，不走全局快照广播）。 */
   listActivitySessions(key: string, cursor?: string, limit?: number): Promise<ActivityPage<ApplicationActivitySessionSummary>>;
   /** 第二层：展开会话分页查询操作；校验会话归属当前 App。 */

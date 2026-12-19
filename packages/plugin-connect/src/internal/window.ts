@@ -4,7 +4,7 @@ import { runtimeUnit } from "@keymaster/contracts";
 import windowContract from "../public/window.js";
 import workerContract from "../public/worker.js";
 import { createElement } from "react";
-import { APPLICATION_AI_TOOLS_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, MSFILE_SERVICE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, type ApplicationConnectionsSnapshot, type I18nPluginResources, type PluginContext, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
+import { APPLICATION_AI_TOOLS_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, MSFILE_SERVICE_CAPABILITY, PAGE_MESSAGE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, type ApplicationConnectionsSnapshot, type I18nPluginResources, type PluginContext, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
 import { createWindowConnect } from "../windowConnect.js";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS } from "../connectWorkerContract.js";
 import { MarketPage } from "../MarketPage.js";
@@ -82,8 +82,10 @@ const connectResources: I18nPluginResources = {
       "connect.domainOrder.id": "Order ID",
       "connect.domainOrder.note": "The order marker alone does not prove a renewal, purchase, or counterparty; manual confirmation is required.",
       "connect.appAction.failed": "Could not complete the action. Try again shortly.",
-      "connect.appAction.openFailed": "Could not open the app. Try again shortly.",
-      "connect.appAction.openedExternally": "This app is already open outside the wallet and cannot be opened again inside. Close the external page first, or continue using it there.",
+      "connect.appAction.openFailedTitle": "Could not open the app",
+      "connect.appAction.openFailed": "Try again shortly.",
+      "connect.appAction.openedExternallyTitle": "App already open outside the wallet",
+      "connect.appAction.openedExternallyBody": "Continue using it in the external page, or close that page first and open it from the wallet.",
       "connect.command.confirmSaveFailed": "Approval failed. Check the connection and permission storage, then try again.",
       "connect.payment.preview.title": "Frozen payment preview",
       "connect.payment.preview.origin": "App and actual origin",
@@ -177,6 +179,7 @@ const connectResources: I18nPluginResources = {
       "connect.approval.identityNotReady": "Wallet identity is not ready.",
       "connect.market.version": "Version",
       "connect.detail.version": "Version",
+      "connect.market.favoriteFailedTitle": "Favorite not saved",
       "connect.market.favoriteFailed": "Could not save the favorite. Try again shortly.",
       "connect.market.favoriteStatus": "Favorited",
       "connect.market.listed": "Listed app",
@@ -225,6 +228,13 @@ const connectResources: I18nPluginResources = {
       "connect.details.cumulativeLimit": "Cumulative limit (sat, 0 = off)",
       "connect.details.used": "Used",
       "connect.details.remaining": "Remaining automatic allowance",
+      "connect.details.saveFailedTitle": "Could not save",
+      "connect.details.limitsSaved": "Payment limits saved",
+      "connect.details.dataPublicationSaved": "Data publication setting saved",
+      "connect.details.cumulativeReset": "Cumulative amount reset",
+      "connect.details.intentEnabled": "Permanent intent signatures on",
+      "connect.details.intentDisabled": "Permanent intent signatures off",
+      "connect.details.focusFailedTitle": "Could not switch to the app",
       "connect.details.saveLimits": "Save limits",
       "connect.details.resetCumulative": "Reset cumulative amount",
       "connect.details.resetConfirm": "Reset the cumulative amount to zero? The limits stay unchanged.",
@@ -253,7 +263,7 @@ const connectResources: I18nPluginResources = {
       "connect.details.disconnect": "Disconnect all sessions for this app",
       "connect.details.disconnected": "Disconnected",
       "connect.details.currentSession": "Current session",
-      "connect.details.appClosed": "The app is closed and cannot be brought to the front.",
+      "connect.details.focusRetry": "Check that the app is still open and try again.",
       "connect.details.focus": "Switch to app",
       "connect.details.pastSession": "Past session",
       "connect.details.ended": "Ended",
@@ -269,7 +279,11 @@ const connectResources: I18nPluginResources = {
       "connect.activity.signCount": "{{count}} signatures",
       "connect.activity.spend": "Spent {{amount}} sat",
       "connect.activity.pendingSpend": "{{amount}} sat pending confirmation",
-      "connect.activity.more": "Load more",
+      "connect.activity.authorizations": "Authorization list",
+      "connect.activity.pagination": "Pagination",
+      "connect.activity.previous": "Previous",
+      "connect.activity.page": "Page {{number}}",
+      "connect.activity.next": "Next",
       "connect.activity.expand": "Expand",
       "connect.activity.collapse": "Collapse",
       "connect.activity.noOperations": "No operations in this session.",
@@ -612,8 +626,10 @@ const connectResources: I18nPluginResources = {
       "connect.domainOrder.id": "订单标识",
       "connect.domainOrder.note": "仅凭订单标记无法确认续费、购买或交易对手，须人工确认。",
       "connect.appAction.failed": "操作未完成，请稍后重试。",
-      "connect.appAction.openFailed": "应用未能打开，请稍后重试。",
-      "connect.appAction.openedExternally": "该应用已在钱包外打开，不能在钱包内重复打开。请先关闭外部页面，或继续在外部页面使用。",
+      "connect.appAction.openFailedTitle": "应用打开失败",
+      "connect.appAction.openFailed": "请稍后重试。",
+      "connect.appAction.openedExternallyTitle": "应用已在钱包外打开",
+      "connect.appAction.openedExternallyBody": "请继续在外部页面使用，或先关闭外部页面再从钱包打开。",
       "connect.command.confirmSaveFailed": "批准失败，请检查连接与许可存储后重试。",
       "connect.payment.preview.title": "冻结付款预览",
       "connect.payment.preview.origin": "App / 实际来源",
@@ -707,6 +723,7 @@ const connectResources: I18nPluginResources = {
       "connect.approval.identityNotReady": "钱包身份尚未就绪。",
       "connect.market.version": "版本",
       "connect.detail.version": "版本",
+      "connect.market.favoriteFailedTitle": "收藏失败",
       "connect.market.favoriteFailed": "收藏更改未能保存，请稍后重试。",
       "connect.market.favoriteStatus": "已收藏",
       "connect.market.listed": "已收录应用",
@@ -755,6 +772,13 @@ const connectResources: I18nPluginResources = {
       "connect.details.cumulativeLimit": "累计上限（sat，0 表示关闭）",
       "connect.details.used": "已用",
       "connect.details.remaining": "剩余自动额度",
+      "connect.details.saveFailedTitle": "保存失败",
+      "connect.details.limitsSaved": "支付上限已保存",
+      "connect.details.dataPublicationSaved": "数据发布设置已保存",
+      "connect.details.cumulativeReset": "累计金额已重置",
+      "connect.details.intentEnabled": "永久意图签名已开启",
+      "connect.details.intentDisabled": "永久意图签名已关闭",
+      "connect.details.focusFailedTitle": "切换失败",
       "connect.details.saveLimits": "保存上限",
       "connect.details.resetCumulative": "重置累计金额",
       "connect.details.resetConfirm": "将累计金额重置为零？上限保持不变。",
@@ -783,7 +807,7 @@ const connectResources: I18nPluginResources = {
       "connect.details.disconnect": "断开此应用的全部连接",
       "connect.details.disconnected": "已断开",
       "connect.details.currentSession": "当前会话",
-      "connect.details.appClosed": "应用已关闭，无法切回。",
+      "connect.details.focusRetry": "请确认应用仍在运行后重试。",
       "connect.details.focus": "切回应用",
       "connect.details.pastSession": "历史会话",
       "connect.details.ended": "已结束",
@@ -799,7 +823,11 @@ const connectResources: I18nPluginResources = {
       "connect.activity.signCount": "{{count}} 次签名",
       "connect.activity.spend": "支出 {{amount}} sat",
       "connect.activity.pendingSpend": "{{amount}} sat 待核实",
-      "connect.activity.more": "加载更多",
+      "connect.activity.authorizations": "授权列表",
+      "connect.activity.pagination": "分页",
+      "connect.activity.previous": "上一页",
+      "connect.activity.page": "第 {{number}} 页",
+      "connect.activity.next": "下一页",
       "connect.activity.expand": "展开",
       "connect.activity.collapse": "收起",
       "connect.activity.noOperations": "本次会话暂无操作。",
@@ -1089,6 +1117,8 @@ const connectPluginDefinition = {
   i18n: connectResources,
   async setup(ctx: PluginContext) {
     const apps = await createWindowConnect(ctx);
+    const message = ctx.capability(PAGE_MESSAGE_CAPABILITY);
+    const boundApps = { ...apps, message };
     const { host: applicationHost } = apps;
     ctx.extension.registerSettingsReset?.(() => applicationHost.resetApplicationOpenMode());
     ctx.provide(APPLICATION_AI_TOOLS_CAPABILITY, apps.aiTools);
@@ -1098,14 +1128,14 @@ const connectPluginDefinition = {
       load: async () => applicationHost.snapshot(), subscribe: (_args, _context, invalidate) => applicationHost.subscribe(invalidate), invalidation: "immediate",
     });
       const pages = ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view;
-      const Launcher = bindConnectUi(ctx, MarketPage, apps);
-      const Detail = bindConnectUi(ctx, AppDetailPage, apps);
-      const Home = bindConnectUi(ctx, AppsHomeWidget, apps);
+      const Launcher = bindConnectUi(ctx, MarketPage, boundApps);
+      const Detail = bindConnectUi(ctx, AppDetailPage, boundApps);
+      const Home = bindConnectUi(ctx, AppsHomeWidget, boundApps);
       pages.register({ ...views.connectLauncher, label: { key: "connect.market.label", fallback: "Market" }, render: () => createElement(Launcher) });
       pages.register({ ...views.connectDetail, label: { key: "connect.detail.title", fallback: "App details" }, render: location => createElement(Detail, { key: location.params.appId, appId: location.params.appId ?? "" }) });
       pages.register({ ...views.connectHome, label: { key: "connect.home.apps", fallback: "Apps" }, space: { id: resourcePorts.applications.id, label: { key: "connect.market.domain", fallback: "Applications" }, order: 400 }, order: 60, render: () => createElement(Home) });
       ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("protocol", "home", { id: "home.connect-apps", label: { key: "connect.market.label", fallback: "Market" }, order: 50, icon: "LayoutGrid", entry: { path: "/apps", routeId: "connect.launcher" } });
-      const DisplaySettings = bindConnectUi(ctx, ApplicationDisplaySettings, apps);
+      const DisplaySettings = bindConnectUi(ctx, ApplicationDisplaySettings, boundApps);
       pages.register({ ...views.connectApplicationDisplay, label: { key: "connect.applicationDisplay.title", fallback: "Application settings" }, render: () => createElement(DisplaySettings) });
       ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("protocol", "advanced", {
         id: "settings.application-display", label: { key: "connect.applicationDisplay.title", fallback: "Application settings" }, order: 30, icon: "PanelsTopLeft", entry: { path: "/settings/application-display", routeId: "connect.application-display", visibleWhen: ({ advanced }) => advanced },
@@ -1117,9 +1147,9 @@ const connectPluginDefinition = {
       ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("protocol", "advanced", {
         id: "settings.domain", label: { key: "connect.domain.title", fallback: "Domain services" }, order: 42, icon: "Globe", entry: { path: "/settings/domain", routeId: "connect.domain-services", visibleWhen: ({ advanced }) => advanced },
       });
-      const MaskStatus = bindConnectUi(ctx, ApplicationMaskStatus, apps);
+      const MaskStatus = bindConnectUi(ctx, ApplicationMaskStatus, boundApps);
       pages.register({ ...views.connectMaskStatus, label: "待审批数量", render: () => createElement(MaskStatus) });
-      const Controls = bindConnectUi(ctx, ApplicationConnectionControls, apps);
+      const Controls = bindConnectUi(ctx, ApplicationConnectionControls, boundApps);
       pages.register({ ...views.connectApplicationControls, order: 900, label: "应用处理记录", render: () => createElement(Controls) });
 
       return () => apps.dispose();
