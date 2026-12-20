@@ -13,13 +13,13 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "keymaster-connect": "0.8.0",
-    "@noble/hashes": "^2.0.1",
-    "cborg": "^5.1.6",
-    "webloom-framework": "0.7.1",
-    "bitcoin-libp2p": "0.3.2",
+    "@keymaster/dev-logging": "workspace:*",
     "@noble/curves": "^2.0.1",
-    "@keymaster/dev-logging": "workspace:*"
+    "@noble/hashes": "^2.0.1",
+    "bitcoin-libp2p": "0.3.2",
+    "cborg": "^5.1.6",
+    "keymaster-connect": "0.10.0",
+    "webloom-framework": "0.7.1"
   },
   "scripts": {}
 }
