@@ -1581,6 +1581,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
             onChange={(event) => { setEditDescription(event.target.value); setEditDescriptionTouched(true); }}
           />
           <p className="msfile-bucket__hint">{t("msfile.bucket.action.editDescriptionSyncHint", { defaultValue: "启用采集后，文件名和注释会同步到搜索服务器；在操作系统中改名或修改备注后会重新上报。" })}</p>
+          <p className="msfile-bucket__hint">{t("msfile.bucket.action.editDescriptionAppHint", { defaultValue: "能按文件哈希查询此文件的应用可以读取该备注；请勿在此填写私密内容。" })}</p>
         </div>
         {editError ? <p className="msfile-bucket__error" role="alert">{editError}</p> : null}
       </Modal>

@@ -32,6 +32,7 @@ export function createMsFileLocalContentSource(volume: MsFileVolume): MsFileLoca
         recommendedFilename: stat.fileName,
         fileSizeBytes: stat.fileSizeBytes,
         mediaType: stat.mediaType,
+        description: stat.description ?? "",
       };
     },
     readSeed: (seedHashHex, signal) => {

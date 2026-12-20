@@ -247,7 +247,7 @@ function msStatSource(value: unknown): unknown {
   const base = fields(source, "sourceId sourceKind status");
   if (source.status === "absent" || source.status === "network-error") return base;
   if (source.status === "discovering") return { ...base, retryAfterMs: source.retryAfterMs };
-  return { ...base, ...fields(source, "recommendedFilename fileSizeBytes mediaType minSeedPriceSatoshis maxSeedPriceSatoshis minFullBlockPriceSatoshis maxFullBlockPriceSatoshis") };
+  return { ...base, ...fields(source, "recommendedFilename fileSizeBytes mediaType description minSeedPriceSatoshis maxSeedPriceSatoshis minFullBlockPriceSatoshis maxFullBlockPriceSatoshis") };
 }
 const satSupplier = (value: unknown) => fields(value, "supplierId name supplierPublicKeyHex enabled", { multiaddrs: copy });
 const satOwner = (value: unknown) => fields(value, "ownerPublicKeyHex defaultPublishSupplierId", { receiveSupplierIds: copy });

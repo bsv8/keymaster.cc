@@ -64,6 +64,7 @@ function decisionLabelForCommand(
 ): string {
   if (command.paymentStatus) {
     if (command.paymentStatus === "accepted" || command.paymentStatus === "already_known") return t("connect.payment.execution.accepted", { defaultValue: "节点已接受" });
+    if (command.paymentStatus === "not_signed" && command.failureReason === "insufficient_balance") return t("connect.payment.execution.insufficient");
     if (command.paymentStatus === "not_signed") return t("connect.payment.execution.notSigned", { defaultValue: "未签名" });
     if (command.paymentStatus === "failed") return t("connect.payment.execution.failed", { defaultValue: "付款失败" });
     return t("connect.payment.execution.unresolved", { defaultValue: "付款待核实" });

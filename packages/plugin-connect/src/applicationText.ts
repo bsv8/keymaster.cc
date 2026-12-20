@@ -16,6 +16,7 @@ export function paymentNeedsVerification(command: ProtocolCommandRecord): boolea
 export function commandStatusText(t: Translate, command: ProtocolCommandRecord): string {
   if (command.paymentStatus) {
     if (["accepted", "already_known"].includes(command.paymentStatus)) return t("connect.payment.execution.accepted");
+    if (command.paymentStatus === "not_signed" && command.failureReason === "insufficient_balance") return t("connect.payment.execution.insufficient");
     if (command.paymentStatus === "not_signed") return t("connect.payment.execution.notSigned");
     if (command.paymentStatus === "failed") return t("connect.payment.execution.failed");
     return t("connect.payment.execution.unresolved");

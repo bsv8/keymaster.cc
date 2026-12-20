@@ -6,6 +6,7 @@ import { DomainQueryError, builtInDomainServer, queryDomain, resolveTrustedPubli
 import { withBudgetLease, applicationKey, permissionKeyFor, authorizationSettingsKey, defaultAuthorizationSettings, evaluatePaymentBudget, parseAuthorizationSats, relevantBudgetFacts, resolveEffectiveLimits, sameRelevantBudgetFacts, shouldAutoApprove } from "./applicationPermissions.js";
 import { classifyDomainIntent, DOMAIN_INTENT_CONTENT_TYPE, parseDomainIntent } from "./domainIntent.js";
 import { buildPaymentPlan, interpretFrozenPayment } from "./paymentInterpreters/index.js";
+import { paymentFailureReason } from "./paymentFailure.js";
 import { signBmapTemplateDigest, type BmapPlan } from "./paymentInterpreters/bmap.js";
 import { requireQuoteHeight, type DomainQuotePlan } from "./paymentInterpreters/domainQuote.js";
 import type { BuiltPayment } from "./paymentInterpreters/types.js";
@@ -5106,6 +5107,7 @@ export class ConnectServiceImpl implements ConnectService {
       if (claimed.record.requestDigest !== requestDigest) throw protocolError("id_conflict", "clientRequestId was already used with different payment facts");
       const existing = await this.refreshConnectPaymentFromSubmission(rec, claimed.record);
       rec.paymentStatus = existing.status;
+      if (paymentFailureReason(existing.status, existing.reason) === "insufficient_balance") rec.failureReason = "insufficient_balance";
       return paymentResultFromRecord(existing);
     }
     let current = claimed.record;
@@ -5662,6 +5664,7 @@ export class ConnectServiceImpl implements ConnectService {
       updatedAt: Date.now(),
     };
     current = await this.storePayment(this.deps.storageRepository!, current);
+    if (paymentFailureReason(current.status, current.reason) === "insufficient_balance") rec.failureReason = "insufficient_balance";
     rec.paymentStatus = current.status;
     if (this.isTerminalPhase(rec.phase)) await this.persistFeedCommandFor(rec);
     return paymentResultFromRecord(current);
@@ -7812,6 +7815,7 @@ function paymentRequestDigest(identity: Parameters<typeof paymentIdentityKey>[0]
   ]))));
 }
 
+
 function paymentResultFromRecord(record: ProtocolConnectPaymentRecord): PaymentPayResult {
   const terminal = record.status === "accepted" || record.status === "already_known";
   return {
@@ -7825,7 +7829,7 @@ function paymentResultFromRecord(record: ProtocolConnectPaymentRecord): PaymentP
     ...(record.approval === undefined ? {} : { approval: record.approval }),
     // Keep detailed failures in the local responsibility ledger, never disclose
     // wallet balances, input values or private backend diagnostics to an App.
-    ...(record.reason === undefined ? {} : { reason: record.reason === "cancelled" || record.reason === "input-conflict" ? record.reason : "payment-unresolved" }),
+    ...(record.reason === undefined ? {} : { reason: paymentFailureReason(record.status, record.reason) }),
     ...(record.release ? { release: { ...record.release } } : {}),
   };
 }
@@ -7845,28 +7849,6 @@ function localFailure(reason: ProtocolFailureReason, message: string): Error & {
   err.code = "user_rejected";
   err.localReason = reason;
   return err;
-}
-
-function classifyP2pkhFailure(err: unknown): ProtocolFailureReason {
-  if (err && typeof err === "object" && "localReason" in err) {
-    const r = (err as { localReason?: unknown }).localReason;
-    if (typeof r === "string") return r as ProtocolFailureReason;
-  }
-  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-  if (msg.includes("insufficient") || msg.includes("no-utxos") || msg.includes("no utxo")) {
-    return "insufficient_balance";
-  }
-  if (
-    msg.includes("recipient address") ||
-    msg.includes("invalid base58") ||
-    msg.includes("invalid p2pkh")
-  ) {
-    return "invalid_address";
-  }
-  if (msg.includes("amount") || msg.includes("fee rate")) {
-    return "invalid_amount";
-  }
-  return "internal_error";
 }
 
 function binaryFieldsToBytes(fields: BinaryField[]): Uint8Array {

@@ -191,6 +191,8 @@ export interface MsFileStatAvailableEntry {
   /** 十进制字符串形式的 uint64 字节数。 */
   fileSizeBytes: MsFileSatoshiAmount;
   mediaType: string;
+  /** 文件当前备注；未填写或已清空时为空字符串。 */
+  description: string;
 }
 
 export interface MsFileStatAbsentEntry {
