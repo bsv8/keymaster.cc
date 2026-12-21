@@ -12,11 +12,17 @@ export {
   startTrace,
   sanitizeDiagnosticText,
   sanitizeDiagnosticValue,
+  devLoggingEnabled,
+  getDevLogTargetInfo,
+  onDevLogTargetChange,
+  setDevLogAssociatedSessionIds,
+  startDevLogTransport,
   type Logger,
   type LogContext,
   type LogOptions,
   type StartedTrace,
   type TraceDevOptions,
+  type DevLogTargetInfo,
 } from "@keymaster/dev-logging";
 export { EMITTED_CONTRACT_EVENTS, isContractEventEmitted } from "@keymaster/dev-logging";
 export type { ContractEventDetails, ContractEventKey } from "@keymaster/dev-logging";

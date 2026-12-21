@@ -68,6 +68,13 @@ export * from "./runtimeDiagnostics.js";
 export * from "./scopedClients.js";
 
 export { BUILTIN_PLUGIN_DEFINITIONS } from "./generated/pluginDefinitions.js";
+export {
+  PUBLIC_FUNCTION_CATALOG,
+  type PublicFunctionCallSite,
+  type PublicFunctionCatalogEntry,
+  type PublicFunctionConsumer,
+  type PublicFunctionParameter,
+} from "./generated/publicFunctionCatalog.js";
 
 
 export * from "./workerTransfer.js";

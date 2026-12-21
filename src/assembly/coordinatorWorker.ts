@@ -70,7 +70,10 @@ import "../shims/buffer.js";
 import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorClientRequest, CoordinatorResponse, CoordinatorTopicEvent, CoordinatorBootstrapSnapshot, CoordinatorTopic, CoordinatorBackgroundSyncSettings, CoordinatorTopicBaseline, SessionStateEvent, P2pkhTransactionBroadcastProvider, P2pkhUtxoSnapshotResult, CoordinatorSatStateEvent, CoordinatorWorkerUnitStateEvent, CoordinatorWorkerUnitPublicSnapshot, CoordinatorAuthorityRecovery, CoordinatorRpcRequest, CoordinatorRpcResponse, CoordinatorRpcCommandRequest, CoordinatorSessionOpenRequest, CoordinatorSessionBinding, CoordinatorTopicSubscription, SqliteDomainClient} from "@keymaster/contracts";
 
 import { coordinatorClientRequestFromRpc, projectCoordinatorResponse, isValidBackgroundSyncIntervalMs, BACKGROUND_TRIGGER_REASON, isValidAutoLockTimeoutMs, normalizeAutoLockTimeoutMs, getSettingsDefaults, getVaultDefaults, getBackgroundDefaults } from "@keymaster/contracts";
-import { createLogContext } from "@keymaster/dev-logging";
+import { createLogContext, setDevLogAssociatedSessionIds } from "@keymaster/dev-logging";
+
+declare const __KEYMASTER_DEV_LOG_ENABLED__: boolean | undefined;
+import { registerDevLogConsumer } from "../devlog/consumerRegistry.js";
 import type { BsvNetwork, ChainFeePolicy } from "@keymaster/contracts";
 import { BUILTIN_PLUGIN_PRODUCT_ID_SET } from "@keymaster/contracts";
 
@@ -1636,6 +1639,19 @@ interface CoordinatorPeerState {
   openCommitOrder?: number;
   bridgeRequests: Set<CoordinatorBridgeRequest>;
   drainPromise?: Promise<void>;
+  /** Dev-log window session this peer belongs to (association for targets). */
+  devLogSessionId?: string;
+}
+
+/** Keep the collector's window↔SharedWorker association current (dev only). */
+function refreshDevLogAssociations(): void {
+  if (typeof __KEYMASTER_DEV_LOG_ENABLED__ === "undefined" || !__KEYMASTER_DEV_LOG_ENABLED__) return;
+  const ids = [...new Set(
+    [...coordinatorPeers.values()]
+      .map((state) => state.devLogSessionId)
+      .filter((value): value is string => typeof value === "string" && value.length > 0),
+  )];
+  setDevLogAssociatedSessionIds(ids);
 }
 
 /** WebLoom 0.5.0 endpoint 字段的领域侧窄投影；不把框架对象泄漏进持久化。 */
@@ -1817,6 +1833,7 @@ function fenceCoordinatorPeerSession(
   if (options.physical) {
     const peerId = state.peer.peerId;
     coordinatorPeers.delete(peerId);
+    refreshDevLogAssociations();
   }
   void drainCoordinatorPeer(state);
   return true;
@@ -3557,6 +3574,10 @@ async function handleCoordinatorRpc(
   const state = requireCoordinatorPeer(call);
   const peerId = state.peer.peerId;
   const parentDiagnostic = (request as { diagnostic?: import("@keymaster/dev-logging").LogContext }).diagnostic;
+  if (parentDiagnostic?.sessionId && state.devLogSessionId !== parentDiagnostic.sessionId) {
+    state.devLogSessionId = parentDiagnostic.sessionId;
+    refreshDevLogAssociations();
+  }
   const diagnostic = parentDiagnostic
     ? createLogContext({
       traceId: parentDiagnostic.traceId,
@@ -3592,6 +3613,10 @@ async function handleCoordinatorRpc(
         sessionEpoch: request.sessionEpoch,
         leaseId: request.leaseId,
       });
+      if (state.devLogSessionId !== undefined) {
+        state.devLogSessionId = undefined;
+        refreshDevLogAssociations();
+      }
       response = coordinatorRpcResponse(request, { sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "ok" } });
     } else if (request.kind === "session.activity") {
       handleActivity();
@@ -3705,6 +3730,14 @@ function withCoordinatorWorkerLifecycle(plugin: ReturnType<typeof definePlugin>)
   return {
     ...plugin, async setup(context: import("webloom-framework").PluginContext) {
       const unitId = plugin.descriptor.id;
+      if (typeof __KEYMASTER_DEV_LOG_ENABLED__ !== "undefined" && __KEYMASTER_DEV_LOG_ENABLED__) {
+        registerDevLogConsumer({
+          pluginId: context.pluginId,
+          unitId: context.unitId,
+          instanceId: context.instanceId,
+          consumer: context.consumer as never,
+        });
+      }
       const instance = activateCoordinatorWorkerUnitForRuntime(unitId, context.instanceId);
       context.scope.onRevoke(() => {
         stopCoordinatorWorkerUnit(unitId, context.instanceId);
@@ -3864,6 +3897,17 @@ export async function retireCoordinatorForUpgrade(
 
 export function attachCoordinatorHost(app: ReturnType<typeof startSharedWorkerApp>) {
   coordinatorRuntimeApp = app;
+  if (typeof __KEYMASTER_DEV_LOG_ENABLED__ !== "undefined" && __KEYMASTER_DEV_LOG_ENABLED__) {
+    void import("../devlog/install.js").then(({ installDevLogDebugExecutor, capabilityObjectResolverFromSources }) => {
+      installDevLogDebugExecutor({
+        realmRuntime: "shared-worker",
+        resolveCapabilityObject: capabilityObjectResolverFromSources([
+          () => [...coordinatorRuntimePlugins, coordinatorTransportPlugin]
+            .flatMap((plugin) => (plugin as { capabilities?: readonly unknown[] }).capabilities ?? []),
+        ]),
+      });
+    }).catch(() => undefined);
+  }
 
   let lastFrameworkReadyInstances = "";
   coordinatorRuntimeApp.subscribe(state => {

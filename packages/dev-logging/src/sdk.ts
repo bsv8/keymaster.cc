@@ -9,7 +9,14 @@ import {
 } from "./protocol.ts";
 import { sanitizeLogDetails, sanitizeLogRefs } from "./sanitize.ts";
 import { createEventId, devLoggingActive, devLogRuntime, type DevLogRuntime } from "./runtime.ts";
-import { DevLogTransport, type TransportStats } from "./transport.ts";
+import {
+  DevLogTransport,
+  type DevLogMessageHandler,
+  type DevLogTargetInfo,
+  type TransportStats,
+} from "./transport.ts";
+
+export type { DevLogMessageHandler, DevLogTargetInfo };
 import {
   CONTRACT_EVENTS,
   type ContractEventDetails,
@@ -57,10 +64,61 @@ function runtime(): DevLogRuntime {
   return activeRuntime;
 }
 
+let messageHandler: DevLogMessageHandler | undefined;
+
 function ensureTransport(): DevLogTransport {
   const current = runtime();
-  transport ??= new DevLogTransport(current);
+  if (!transport) {
+    transport = new DevLogTransport(current);
+    transport.setMessageHandler((message, reply) => messageHandler?.(message, reply));
+  }
   return transport;
+}
+
+/**
+ * Register the handler for transport messages this package does not
+ * interpret. The dev-only debug session (separate module, loaded only in
+ * dev builds) uses this for eval.request; production log transport never
+ * references evaluation code.
+ */
+export function installDevLogMessageHandler(handler: DevLogMessageHandler): () => void {
+  messageHandler = handler;
+  const current = ensureTransport();
+  current.start();
+  return () => {
+    if (messageHandler === handler) messageHandler = undefined;
+  };
+}
+
+/** Current online target identity for the Debug settings page. */
+export function getDevLogTargetInfo(): DevLogTargetInfo {
+  if (!devLoggingActive()) return { connected: false };
+  const current = ensureTransport();
+  current.start();
+  return current.targetInfo();
+}
+
+export function onDevLogTargetChange(listener: (info: DevLogTargetInfo) => void): () => void {
+  if (!devLoggingActive()) return () => undefined;
+  return ensureTransport().onTargetChange(listener);
+}
+
+/** Begin (or keep) the collector connection without emitting an event. */
+export function startDevLogTransport(): void {
+  if (!devLoggingActive()) return;
+  ensureTransport().start();
+}
+
+/**
+ * Declare which window sessions this runtime serves. The Coordinator
+ * SharedWorker calls this as windows open/close so the collector can
+ * associate it with each window's Dev Log ID.
+ */
+export function setDevLogAssociatedSessionIds(ids: readonly string[]): void {
+  if (!devLoggingActive()) return;
+  const current = ensureTransport();
+  current.start();
+  current.setAssociatedSessionIds(ids);
 }
 
 export function getDevLogTransportStats(): TransportStats | undefined {

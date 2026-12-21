@@ -7,12 +7,15 @@
     ".": "./src/index.ts",
     "./protocol": "./src/protocol.ts",
     "./contracts": "./src/contracts.ts",
-    "./vite": "./src/vite.ts"
+    "./vite": "./src/vite.ts",
+    "./eval": "./src/eval.ts",
+    "./debug-session": "./src/debugSession.ts"
   },
   "types": "./src/index.ts",
-  "dependencies": {},
   "devDependencies": {
-    "vite": "^5.4.2"
+    "@types/ws": "^8.18.2",
+    "vite": "^5.4.2",
+    "ws": "8.21.0"
   },
   "scripts": {}
 }

@@ -166,6 +166,12 @@
         "description": "page /settings/plugins",
         "kind": "page",
         "path": "/settings/plugins"
+      },
+      {
+        "id": "settings.debug.page",
+        "description": "page /settings/debug",
+        "kind": "page",
+        "path": "/settings/debug"
       }
     ],
     "runtime": "window-main",

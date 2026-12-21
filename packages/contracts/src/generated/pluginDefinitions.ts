@@ -73,6 +73,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             "kind": "local",
             "id": "view.settings.plugins.page",
             "version": "1"
+          },
+          {
+            "kind": "local",
+            "id": "view.settings.debug.page",
+            "version": "1"
           }
         ],
         "privateProvides": [],

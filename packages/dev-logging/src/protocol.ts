@@ -4,7 +4,11 @@
  * Never put transport or Node-only imports here.
  */
 
-export const DEV_LOG_PROTOCOL_VERSION = 1 as const;
+export const DEV_LOG_PROTOCOL_VERSION = 2 as const;
+/** Collector WebSocket endpoint path (the Go service accepts upgrades here). */
+export const DEV_LOG_WS_PATH = "/v1/ws" as const;
+/** Browser-side same-origin bridge path served by the Vite plugin. */
+export const DEV_LOG_BRIDGE_PATH = "/__dev/logs" as const;
 export const DEV_LOG_PROJECT = "keymaster.cc" as const;
 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal";
@@ -245,6 +249,176 @@ export interface ApiErrorBody {
     readonly message: string;
     readonly details?: unknown;
   };
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket v2 envelope. Every connection starts with a hello frame; the
+// service token only ever travels in that frame and browser connections are
+// terminated at the Vite bridge, which sends the token on their behalf.
+// ---------------------------------------------------------------------------
+
+export type DevLogConnectionKind = "browser" | "client" | "cli" | "lifecycle";
+
+export const DEV_LOG_OPS = {
+  health: "health",
+  runsList: "runs.list",
+  runsGet: "runs.get",
+  runRegister: "run.register",
+  runHeartbeat: "run.heartbeat",
+  runFinish: "run.finish",
+  eventsQuery: "events.query",
+  eventsTrace: "events.trace",
+  summary: "summary",
+  integrity: "integrity",
+  sessions: "sessions",
+  runtimes: "runtimes",
+  targetsList: "targets.list",
+  evalRequest: "eval.request",
+} as const;
+export type DevLogOp = (typeof DEV_LOG_OPS)[keyof typeof DEV_LOG_OPS];
+
+export interface DevLogHelloMsg {
+  readonly type: "hello";
+  readonly protocol: typeof DEV_LOG_PROTOCOL_VERSION;
+  readonly token?: string;
+  readonly kind: DevLogConnectionKind;
+  readonly runId?: string;
+  readonly owner?: string;
+  readonly runtimeId?: string;
+  readonly runtimeType?: RuntimeType;
+  readonly sessionId?: string;
+  readonly associatedSessionIds?: readonly string[];
+}
+
+export interface DevLogHelloAckMsg {
+  readonly type: "hello.ack";
+  readonly protocol: number;
+  readonly kind: DevLogConnectionKind;
+  readonly runtimeId?: string;
+  readonly devLogId?: string;
+  readonly serverTime: string;
+}
+
+export interface DevLogWireError {
+  readonly code: string;
+  readonly message: string;
+}
+
+export interface DevLogResponseMsg {
+  readonly type: "response";
+  readonly requestId: string;
+  readonly ok: boolean;
+  readonly payload?: unknown;
+  readonly error?: DevLogWireError;
+}
+
+export interface DevLogErrorMsg {
+  readonly type: "error";
+  readonly requestId?: string;
+  readonly code: string;
+  readonly message: string;
+}
+
+export interface DevLogBatchMsg {
+  readonly type: "batch";
+  readonly requestId: string;
+  readonly batch: LogBatch;
+}
+
+export interface DevLogBatchAckMsg {
+  readonly type: "batch.ack";
+  readonly requestId: string;
+  readonly result: IngestResult;
+}
+
+export interface DevLogSubscribeMsg {
+  readonly type: "subscribe";
+  readonly requestId: string;
+  readonly subscriptionId: string;
+  readonly query: LogQuery;
+}
+
+export interface DevLogSubscriptionCancelMsg {
+  readonly type: "subscription.cancel";
+  readonly requestId: string;
+  readonly subscriptionId: string;
+}
+
+export interface DevLogSubscriptionAckMsg {
+  readonly type: "subscription.ack";
+  readonly requestId?: string;
+  readonly subscriptionId: string;
+  readonly cancelled?: boolean;
+}
+
+export interface DevLogSubscriptionEventMsg {
+  readonly type: "subscription.event";
+  readonly subscriptionId: string;
+  readonly event: StoredLogEvent;
+}
+
+export interface DevLogAssociateMsg {
+  readonly type: "associate";
+  readonly associatedSessionIds: readonly string[];
+}
+
+export interface DevLogEvalTarget {
+  readonly devLogId: string;
+  readonly runtimeId?: string;
+  readonly runtimeType?: string;
+}
+
+export interface DevLogEvalRequestMsg {
+  readonly type: "eval.request";
+  readonly requestId: string;
+  readonly code: string;
+  readonly timeoutMs: number;
+}
+
+export interface DevLogEvalError {
+  readonly kind: string;
+  readonly name?: string;
+  readonly message: string;
+  readonly stack?: string;
+}
+
+export interface DevLogEvalResultMsg {
+  readonly type: "eval.result";
+  readonly requestId: string;
+  readonly status: "ok" | "error";
+  readonly value?: unknown;
+  readonly error?: DevLogEvalError;
+}
+
+export interface DevLogEvalPayload {
+  readonly runtimeId: string;
+  readonly status: "ok" | "error";
+  readonly value?: unknown;
+  readonly error?: DevLogEvalError;
+}
+
+export interface DevLogTargetWindow {
+  readonly devLogId: string;
+  readonly runtimeId: string;
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly connectedAt: string;
+}
+
+export interface DevLogTargetRuntime {
+  readonly runtimeId: string;
+  readonly runtimeType: string;
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly devLogId?: string;
+  readonly associatedSessionIds: readonly string[];
+  readonly windowDevLogIds: readonly string[];
+  readonly connectedAt: string;
+}
+
+export interface DevLogTargets {
+  readonly windows: readonly DevLogTargetWindow[];
+  readonly runtimes: readonly DevLogTargetRuntime[];
 }
 
 export const MAX_BATCH_EVENTS = 50;

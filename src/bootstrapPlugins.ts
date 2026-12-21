@@ -19,6 +19,7 @@ import { type PluginHost } from "@keymaster/runtime";
 import { attachKeymasterRemoteRuntime, createKeymasterPluginHost as createPluginHost, getWebLoomHost } from "@keymaster/runtime/assembly";
 import { WEB_PLUGIN_CATALOG } from "./pluginCatalog.js";
 import { createWebRuntimeUnitImplementationRegistry } from "./runtimeUnitImplementations.js";
+declare const __KEYMASTER_DEV_LOG_ENABLED__: boolean | undefined;
 import { SHELL_RESOURCES } from "./i18n/resources.js";
 import { registerApplicationBootstrapResource } from "./bootstrapResource.js";
 import { formatStartupErrorSummary } from "./startupErrorSummary.js";
@@ -535,6 +536,14 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     operation: "bind-window-app",
     context: { appId: "keymaster-window" }
   }, () => coordinatorClient.setWindowApp(pageWindowApp!));
+  if (typeof __KEYMASTER_DEV_LOG_ENABLED__ !== "undefined" && __KEYMASTER_DEV_LOG_ENABLED__) {
+    void import("./devlog/install.js").then(({ installDevLogDebugExecutor, capabilityObjectResolver }) => {
+      installDevLogDebugExecutor({
+        realmRuntime: "window-main",
+        resolveCapabilityObject: capabilityObjectResolver(host.capabilities),
+      });
+    }).catch(() => undefined);
+  }
   await connectCoordinatorWithStartupRetry(coordinatorClient);
   // `sendHello()` 把 Coordinator 的权威身份快照同步写入 client，但首次
   // `session.state` topic baseline 可能稍后才到达。若此时直接进入 owner

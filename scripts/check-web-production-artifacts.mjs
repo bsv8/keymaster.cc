@@ -10,6 +10,20 @@ const forbiddenMarkers = [
   "__lifecycleProductionE2E",
   "msfile-production-e2e-password",
   "lifecycle-production-e2e-password",
+  // Dev-only JS debug executor must be eliminated at build time from every
+  // production bundle (main, async chunks and workers alike).
+  "eval.request",
+  "eval.result",
+  "installDevLogDebugExecutor",
+  "installDevLogDebugSession",
+  "capabilityObjectResolver",
+  "devLogKind",
+  "debug-settings-page",
+  "no public function",
+  "$km.list",
+  "$km.describe",
+  "serializeEvalValue",
+  "executeDevLogSnippet",
 ];
 
 async function listFiles(directory) {
@@ -47,11 +61,11 @@ try {
     }
   }
   if (matches.length > 0) {
-    console.error("普通生产包包含 测试控制器标识：");
+    console.error("普通生产包包含测试控制器或调试执行器标识：");
     for (const match of matches) console.error(`- ${match}`);
     process.exitCode = 1;
   } else {
-    console.log(`生产产物扫描通过：${files.length} 个 HTML/JS/CSS 文件未包含测试控制器。`);
+    console.log(`生产产物扫描通过：${files.length} 个 HTML/JS/CSS 文件未包含测试控制器与调试执行器。`);
   }
 } catch (error) {
   console.error(`无法扫描 ${distDirectory}：${error instanceof Error ? error.message : String(error)}`);

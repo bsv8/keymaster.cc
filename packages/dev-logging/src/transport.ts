@@ -2,6 +2,8 @@ import {
   DEV_LOG_PROTOCOL_VERSION,
   MAX_BATCH_BYTES,
   MAX_BATCH_EVENTS,
+  type DevLogBatchMsg,
+  type DevLogHelloMsg,
   type LogBatch,
   type LogEvent,
 } from "./protocol.ts";
@@ -12,6 +14,11 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_QUEUE_EVENTS = 2_000;
 const MAX_QUEUE_BYTES = 2 * 1024 * 1024;
 const RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000] as const;
+const RECONNECT_BASE_MS = 250;
+const RECONNECT_MAX_MS = 5_000;
+const RETRYABLE_ERROR_CODES = new Set([
+  "run_capacity_exceeded", "ingest_failed", "store_error", "collector_unavailable",
+]);
 
 interface PendingEvent {
   readonly event: LogEvent;
@@ -36,9 +43,26 @@ export interface TransportStats {
   readonly queueEvents: number;
   readonly queueBytes: number;
   readonly inFlightEvents: number;
+  readonly connected: boolean;
+  readonly devLogId?: string;
   readonly lastError?: string;
   readonly lastSuccessAt?: string;
 }
+
+export interface DevLogTargetInfo {
+  readonly devLogId?: string;
+  readonly connected: boolean;
+}
+
+/** Generic hook for messages the transport itself does not handle (debug session registers here in dev builds only). */
+export type DevLogMessageHandler = (
+  message: Record<string, unknown>,
+  reply: (message: unknown) => void,
+) => void;
+
+type AckOutcome =
+  | { readonly kind: "ack" }
+  | { readonly kind: "error"; readonly code: string; readonly message: string };
 
 function utf8Length(value: string): number {
   try {
@@ -59,9 +83,10 @@ function schedule(callback: () => void, delay: number): ReturnType<typeof setTim
 }
 
 /**
- * Bounded, batched, same-origin transport. It never calls the logger and never
- * throws into business code; transport failures only update counters and retry
- * state.
+ * Bounded, batched, WebSocket transport. Batches are only dropped after the
+ * collector confirms ingestion (batch.ack); an unconfirmed batch is resent
+ * after reconnect with the same batchId and deduplicated server-side.
+ * It never calls the logger and never throws into business code.
  */
 export class DevLogTransport {
   private readonly runtime: DevLogRuntime;
@@ -70,10 +95,21 @@ export class DevLogTransport {
   private inFlight: Batch | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private reconnectDelay = RECONNECT_BASE_MS;
   private sending = false;
   private disposed = false;
   private readonly listeners: Array<() => void> = [];
+  private readonly targetListeners = new Set<(info: DevLogTargetInfo) => void>();
   private readonly lifecycleHandlers: Array<{ target: EventTarget; type: string; handler: () => void }> = [];
+
+  private socket: WebSocket | undefined;
+  private socketState: "connecting" | "online" | "disconnected" = "disconnected";
+  private devLogId: string | undefined;
+  private associatedSessionIds: string[] = [];
+  private messageHandler: DevLogMessageHandler | undefined;
+  private readonly pendingAcks = new Map<string, (outcome: AckOutcome) => void>();
+  private onlineWaiters: Array<(online: boolean) => void> = [];
 
   private dropped = 0;
   private overflow = 0;
@@ -94,6 +130,45 @@ export class DevLogTransport {
     return this.queue.length + (this.inFlight?.events.length ?? 0);
   }
 
+  targetInfo(): DevLogTargetInfo {
+    return {
+      connected: this.socketState === "online",
+      ...(this.devLogId ? { devLogId: this.devLogId } : {}),
+    };
+  }
+
+  onTargetChange(listener: (info: DevLogTargetInfo) => void): () => void {
+    this.targetListeners.add(listener);
+    return () => { this.targetListeners.delete(listener); };
+  }
+
+  private notifyTarget(): void {
+    const info = this.targetInfo();
+    for (const listener of [...this.targetListeners]) {
+      try { listener(info); } catch { /* listeners must not break transport */ }
+    }
+  }
+
+  setMessageHandler(handler: DevLogMessageHandler | undefined): void {
+    this.messageHandler = handler;
+  }
+
+  sendMessage(message: unknown): boolean {
+    return this.sendSocket(message);
+  }
+
+  /** Declare which window sessions this runtime serves (Coordinator side). */
+  setAssociatedSessionIds(ids: readonly string[]): void {
+    this.associatedSessionIds = [...ids];
+    if (this.socketState === "online") this.sendSocket({ type: "associate", associatedSessionIds: this.associatedSessionIds });
+  }
+
+  /** Begin connecting (idempotent); called by the SDK on first use. */
+  start(): void {
+    if (this.disposed) return;
+    this.startConnect();
+  }
+
   stats(): TransportStats {
     return {
       dropped: this.dropped,
@@ -106,6 +181,8 @@ export class DevLogTransport {
       queueEvents: this.queue.length,
       queueBytes: this.queueBytes,
       inFlightEvents: this.inFlight?.events.length ?? 0,
+      connected: this.socketState === "online",
+      ...(this.devLogId ? { devLogId: this.devLogId } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
       ...(this.lastSuccessAt ? { lastSuccessAt: this.lastSuccessAt } : {}),
     };
@@ -155,7 +232,7 @@ export class DevLogTransport {
   }
 
   /** Send one batch. Safe to call from pagehide; never throws. */
-  async flush(keepalive = false): Promise<void> {
+  async flush(_keepalive = false): Promise<void> {
     if (this.disposed || this.sending) return;
     if (this.retryTimer !== undefined) return;
     const batch = this.inFlight ?? this.takeBatch();
@@ -164,7 +241,7 @@ export class DevLogTransport {
     this.sending = true;
     let result: "ok" | "retry" | "drop";
     try {
-      result = await this.send(batch, keepalive);
+      result = await this.deliver(batch);
     } finally {
       this.sending = false;
     }
@@ -218,8 +295,6 @@ export class DevLogTransport {
       bytes = projected;
     }
     if (events.length === 0) {
-      // An oversized event must still leave the queue. The SDK limits event
-      // size before enqueue, so this path is a final safety valve.
       const next = this.queue.shift();
       if (next) {
         this.queueBytes -= next.bytes;
@@ -230,7 +305,7 @@ export class DevLogTransport {
     return { batchId: createEventId(), events, bytes, attempts: 0 };
   }
 
-  private async send(batch: Batch, keepalive: boolean): Promise<"ok" | "retry" | "drop"> {
+  private async deliver(batch: Batch): Promise<"ok" | "retry" | "drop"> {
     const payload: LogBatch = {
       version: DEV_LOG_PROTOCOL_VERSION,
       runId: this.runtime.runId,
@@ -255,36 +330,204 @@ export class DevLogTransport {
       this.lastError = "event batch could not be serialized";
       return "drop";
     }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    try {
-      const response = await fetch(this.runtime.endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body,
-        credentials: "same-origin",
-        // Chromium limits outstanding keepalive bytes. Reserve them for lifecycle flushes.
-        keepalive: keepalive && typeof window !== "undefined",
-        signal: controller.signal,
-      });
-      // Release the response pipe promptly, even when the page keeps running for hours.
-      await response.arrayBuffer().catch(() => undefined);
-      if (response.ok) return "ok";
+    if (!(await this.waitForOnline(REQUEST_TIMEOUT_MS))) {
       this.failedRequests += 1;
-      this.lastError = `collector HTTP ${response.status}`;
-      console.warn("[dev-logging] collector HTTP", response.status, batch.bytes);
-      if (response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500) {
-        return "retry";
-      }
-      return "drop";
-    } catch (error) {
-      this.failedRequests += 1;
-      this.lastError = error instanceof Error ? error.message : String(error);
-      console.warn("[dev-logging] send failed", error instanceof Error ? error.name : "unknown", batch.bytes);
+      this.lastError = "collector unavailable";
+      console.warn("[dev-logging] send deferred; collector offline", batch.bytes);
       return "retry";
-    } finally {
-      clearTimeout(timeout);
     }
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return "retry";
+    const message: DevLogBatchMsg = { type: "batch", requestId: batch.batchId, batch: payload };
+    const outcomePromise = new Promise<AckOutcome>((resolve) => {
+      this.pendingAcks.set(batch.batchId, resolve);
+    });
+    if (!this.sendSocket(message)) {
+      this.pendingAcks.delete(batch.batchId);
+      return "retry";
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), REQUEST_TIMEOUT_MS);
+      try { (timer as { unref?: () => void }).unref?.(); } catch { /* browser */ }
+    });
+    const outcome = await Promise.race([outcomePromise, timeoutPromise]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (outcome === "timeout") {
+      this.pendingAcks.delete(batch.batchId);
+      this.failedRequests += 1;
+      this.lastError = "collector acknowledgment timeout";
+      console.warn("[dev-logging] batch acknowledgment timeout", batch.bytes);
+      try { socket.close(); } catch { /* forced reconnect via onclose */ }
+      return "retry";
+    }
+    if (outcome.kind === "ack") return "ok";
+    this.failedRequests += 1;
+    this.lastError = `collector rejected the batch: ${outcome.code}`;
+    console.warn("[dev-logging] batch rejected", outcome.code, batch.bytes);
+    return RETRYABLE_ERROR_CODES.has(outcome.code) ? "retry" : "drop";
+  }
+
+  private sendSocket(message: unknown): boolean {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private wsUrl(): string {
+    const endpoint = this.runtime.endpoint;
+    if (/^wss?:\/\//u.test(endpoint)) return endpoint;
+    const location = (globalThis as { location?: { protocol?: string; host?: string } }).location;
+    const protocol = location?.protocol === "https:" ? "wss:" : "ws:";
+    const host = location?.host || "127.0.0.1";
+    return `${protocol}//${host}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
+  }
+
+  private waitForOnline(timeoutMs: number): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    if (this.socketState === "online") return Promise.resolve(true);
+    this.startConnect();
+    return new Promise((resolve) => {
+      const waiter = (online: boolean) => {
+        clearTimeout(timer);
+        resolve(online && !this.disposed);
+      };
+      const timer = schedule(() => {
+        this.onlineWaiters = this.onlineWaiters.filter((item) => item !== waiter);
+        resolve(false);
+      }, timeoutMs);
+      this.onlineWaiters.push(waiter);
+    });
+  }
+
+  private startConnect(): void {
+    if (this.disposed || this.socket) return;
+    this.socketState = "connecting";
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(this.wsUrl());
+    } catch {
+      this.socketState = "disconnected";
+      this.scheduleReconnect();
+      return;
+    }
+    this.socket = socket;
+    let gone = false;
+    const onGone = () => {
+      if (gone) return;
+      gone = true;
+      if (this.socket !== socket) return;
+      this.socket = undefined;
+      const wasOnline = this.socketState === "online";
+      this.socketState = "disconnected";
+      if (this.devLogId !== undefined || wasOnline) {
+        this.devLogId = undefined;
+        this.notifyTarget();
+      }
+      for (const resolve of this.pendingAcks.values()) {
+        resolve({ kind: "error", code: "collector_unavailable", message: "connection closed" });
+      }
+      this.pendingAcks.clear();
+      if (!this.disposed) this.scheduleReconnect();
+    };
+    socket.onopen = () => {
+      if (this.socket !== socket) return;
+      const hello: DevLogHelloMsg = {
+        type: "hello",
+        protocol: DEV_LOG_PROTOCOL_VERSION,
+        kind: "browser",
+        runtimeId: this.runtime.runtimeId,
+        runtimeType: this.runtime.runtimeType,
+        sessionId: this.runtime.sessionId,
+        associatedSessionIds: this.associatedSessionIds,
+      };
+      if (!this.sendSocket(hello)) onGone();
+    };
+    socket.onmessage = (event) => {
+      if (this.socket !== socket) return;
+      this.handleMessage(event.data);
+    };
+    socket.onerror = () => onGone();
+    socket.onclose = () => onGone();
+  }
+
+  private handleMessage(data: unknown): void {
+    if (typeof data !== "string") return;
+    let msg: {
+      type?: string; requestId?: string; code?: string; message?: string;
+      devLogId?: string; timeoutMs?: number;
+    };
+    try {
+      msg = JSON.parse(data) as typeof msg;
+    } catch {
+      return;
+    }
+    switch (msg.type) {
+      case "hello.ack": {
+        this.socketState = "online";
+        this.reconnectDelay = RECONNECT_BASE_MS;
+        this.devLogId = typeof msg.devLogId === "string" && msg.devLogId ? msg.devLogId : undefined;
+        this.lastError = undefined;
+        const waiters = this.onlineWaiters;
+        this.onlineWaiters = [];
+        for (const resolve of waiters) resolve(true);
+        this.notifyTarget();
+        // R3: association changes made while the handshake was in flight
+        // are not in the hello snapshot; after ack, always re-sync the
+        // complete current set (idempotent server-side replacement).
+        this.sendSocket({ type: "associate", associatedSessionIds: this.associatedSessionIds });
+        if (this.queue.length > 0 || this.inFlight) this.scheduleFlush(0);
+        return;
+      }
+      case "batch.ack": {
+        if (typeof msg.requestId !== "string") return;
+        const resolve = this.pendingAcks.get(msg.requestId);
+        if (resolve) {
+          this.pendingAcks.delete(msg.requestId);
+          resolve({ kind: "ack" });
+        }
+        return;
+      }
+      case "error": {
+        if (typeof msg.requestId !== "string" || !msg.requestId) return;
+        const resolve = this.pendingAcks.get(msg.requestId);
+        if (resolve) {
+          this.pendingAcks.delete(msg.requestId);
+          resolve({
+            kind: "error",
+            code: typeof msg.code === "string" ? msg.code : "collector_error",
+            message: typeof msg.message === "string" ? msg.message : "",
+          });
+        }
+        return;
+      }
+      default: {
+        if (this.messageHandler) {
+          try {
+            this.messageHandler(msg as Record<string, unknown>, (message) => { this.sendSocket(message); });
+          } catch {
+            // Debug-session handlers reply with their own errors; a throw
+            // here must never break log transport.
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.disposed || this.reconnectTimer !== undefined) return;
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_MAX_MS);
+    this.reconnectTimer = schedule(() => {
+      this.reconnectTimer = undefined;
+      this.startConnect();
+    }, delay);
   }
 
   /** Best-effort flush when a page is hidden or unloaded. */
@@ -297,8 +540,19 @@ export class DevLogTransport {
     this.disposed = true;
     if (this.timer !== undefined) clearTimeout(this.timer);
     if (this.retryTimer !== undefined) clearTimeout(this.retryTimer);
+    if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer);
     this.timer = undefined;
     this.retryTimer = undefined;
+    this.reconnectTimer = undefined;
+    for (const resolve of this.pendingAcks.values()) {
+      resolve({ kind: "error", code: "collector_unavailable", message: "transport disposed" });
+    }
+    this.pendingAcks.clear();
+    const waiters = this.onlineWaiters;
+    this.onlineWaiters = [];
+    for (const resolve of waiters) resolve(false);
+    try { this.socket?.close(); } catch { /* ignore */ }
+    this.socket = undefined;
     for (const listener of this.listeners) {
       try {
         listener();
@@ -307,6 +561,7 @@ export class DevLogTransport {
       }
     }
     this.listeners.length = 0;
+    this.targetListeners.clear();
     for (const { target, type, handler } of this.lifecycleHandlers) {
       try {
         target.removeEventListener(type, handler);

@@ -3,6 +3,9 @@ import { bindPageUi } from "../PageResourceContext.js";
 import { BsvChainSettingsPage } from "./BsvChainSettingsPage.js";
 import { createElement } from "react";
 import { PAGE_UI_REGISTRY_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, BREADCRUMB_REGISTRY_CAPABILITY, RUNTIME_DIAGNOSTICS_CAPABILITY, type PluginContext } from "@keymaster/contracts";
+import { DebugSettingsPage } from "./DebugSettingsPage.js";
+
+declare const __KEYMASTER_DEV_LOG_ENABLED__: boolean | undefined;
 import { SettingsDiagnosticsProvider } from "./SettingsDiagnosticsContext.js";
 import { PluginManagerPage } from "./PluginManagerPage.js";
 import { SystemStatusPage } from "./SystemStatusPage.js";
@@ -76,6 +79,28 @@ export function setupSettingsPages(ctx: PluginContext) {
       label: { key: "settings.route.plugins", fallback: "Plugins" },
       render: () => createElement(SettingsDiagnosticsProvider, { view: diagnostics, isActive: () => ctx.scope.state === "active" && ctx.consumer.status === "active", children: createElement(PluginManagerPage) }),
     });
+    // Debug 页仅在开发构建装配；构建期常量门禁使生产构建静态消除注册与页面代码。
+    if (typeof __KEYMASTER_DEV_LOG_ENABLED__ !== "undefined" && __KEYMASTER_DEV_LOG_ENABLED__) {
+      const DebugPage = bindPageUi(ctx, DebugSettingsPage);
+      ctx.capability(PAGE_UI_REGISTRY_CAPABILITY).bind(ctx.consumer, ctx.scope).view.register({
+        ...views.settingsDebugPage,
+        label: { key: "settings.debug.title", fallback: "Debug" },
+        render: () => createElement(DebugPage),
+      });
+      ctx.capability(BUSINESS_REGISTRY_CAPABILITY).registerFeature("page", "advanced", {
+        id: "settings.debug", label: { key: "settings.debug.title", fallback: "Debug" }, order: 60, icon: "Bug",
+        entry: { path: "/settings/debug", routeId: "settings.debug.page", visibleWhen: ({ advanced }) => advanced },
+      });
+      ctx.capability(BREADCRUMB_REGISTRY_CAPABILITY).register({
+        id: "settings.debug.crumbs",
+        order: 190,
+        match: path => path === "/settings/debug",
+        resolve: () => [
+          { label: { key: "settings.advanced.domain", fallback: "Advanced settings" } },
+          { label: { key: "settings.debug.title", fallback: "Debug" } },
+        ],
+      });
+    }
     // 面包屑：当前路径匹配时第一段固定为不可点击的"设置"分类节点。
     // 这样 plugin 的 settings breadcrumb 不再回指不存在的 /settings，
     // 同时与 /settings/example 等其它设置详情页保持一致的第一段样式。
