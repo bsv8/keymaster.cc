@@ -1371,6 +1371,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         ],
         "connect": {
           "providerMethods": [
+            "apps.launch",
             "domain.profiles",
             "domain.get_public_key",
             "chain.get_height",
@@ -1982,95 +1983,6 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "shared-worker",
             "reason": "读取本 Worker 当前 Vault 身份"
-          }
-        ],
-        "permissions": []
-      }
-    ]
-  },
-  {
-    "id": "apps",
-    "name": "Market",
-    "units": [
-      {
-        "id": "apps.window",
-        "runtime": "window-main",
-        "scopeKind": "root",
-        "provides": [
-          {
-            "kind": "local",
-            "id": "view.market.settings",
-            "version": "1"
-          }
-        ],
-        "privateProvides": [],
-        "dependencies": [
-          {
-            "capability": {
-              "kind": "local",
-              "id": "i18n.service",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "Market settings translations"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "page.ui.registry",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "注册 Market 设置页"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "business.registry",
-              "version": "1"
-            },
-            "sourceRuntime": "window-main",
-            "reason": "设置区入口"
-          }
-        ],
-        "permissions": []
-      },
-      {
-        "id": "apps.coordinator-worker",
-        "runtime": "shared-worker",
-        "scopeKind": "storage",
-        "provides": [],
-        "privateProvides": [
-          {
-            "kind": "rpc",
-            "id": "market.private.command",
-            "version": "1"
-          },
-          {
-            "kind": "stream",
-            "id": "market.private.events",
-            "version": "1"
-          }
-        ],
-        "dependencies": [
-          {
-            "capability": {
-              "kind": "local",
-              "id": "vault.wallet-state",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "按当前解锁身份读取市场目录缺省值"
-          },
-          {
-            "capability": {
-              "kind": "local",
-              "id": "connect.app-source-batch",
-              "version": "1"
-            },
-            "sourceRuntime": "shared-worker",
-            "reason": "提交已验证发布与来源失效；缺席时只记录同步失败，不阻止 Market 加载",
-            "optional": true
           }
         ],
         "permissions": []

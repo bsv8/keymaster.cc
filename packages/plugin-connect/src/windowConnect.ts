@@ -2,6 +2,8 @@ import type { DomainService, DomainServiceInput } from "./domain.js";
 import { PROTOCOL_VERSION, type ProtocolClosingMessage } from "keymaster-connect/protocol";
 import { PAGE_UI_RENDERER_CAPABILITY, traceDev, type PluginContext, type ApplicationConnections, type ApplicationConnectionsSnapshot, type ApplicationAiTools, type ApplicationView, type ConnectService, type LaunchAppViewInput } from "@keymaster/contracts";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, shouldApplyWorkerSnapshot, type ConnectWorkerSnapshot, type ConnectWorkerCommand, type WorkerConnectionView } from "./connectWorkerContract.js";
+import { sandboxLoaderDocument, sandboxCarrierInitMessage } from "keymaster-connect/sandbox";
+import { seedOfBytes } from "app-manifest-protocol";
 import type { WindowAppDirectory, AppDirectorySnapshot } from "./catalog.js";
 /** A Window has browser handles and read-only projections. Decisions and mutations go to the Worker. */
 export function createWindowConnect(ctx: PluginContext) {
@@ -25,13 +27,13 @@ export function createWindowConnect(ctx: PluginContext) {
  const listeners=new Set<()=>void>(),directoryListeners=new Set<()=>void>();
  const sources=new Map<string,{source:Window;view?:ApplicationView}>();
  const sourceIds=new Map<Window,string>(), services=new Map<string,ConnectService>();
- let state:ConnectWorkerSnapshot = {revision:-1,applications:{applications:[],connections:[],commands:[],events:[],historyAvailable:false},directory:{entries:[],favoriteKeys:[],deletedKeys:[],loading:false,error:null,persistError:null},opening:null,tools:[]};
+ let state:ConnectWorkerSnapshot = {revision:-1,applications:{applications:[],connections:[],commands:[],events:[],historyAvailable:false},directory:{entries:[],favoriteKeys:[],deletedKeys:[],loading:false,error:null,persistError:null},opening:null,tools:[],launchRecords:[]};
  let current:ApplicationConnectionsSnapshot={applications:[],connections:[],commands:[],events:[],historyAvailable:false};
  let stopped=false;
  function apply(next:ConnectWorkerSnapshot) {
   if(stopped||!shouldApplyWorkerSnapshot(state.revision,next.revision))return;
   state=next;
-  current={...next.applications,connections:next.applications.connections.map(c=>({...c,service:service(c.id)}))};
+  current={...next.applications,launchRecords:[...next.launchRecords],connections:next.applications.connections.map(c=>({...c,service:service(c.id)}))};
   listeners.forEach(listener=>listener());directoryListeners.forEach(listener=>listener());
  }
  const call=async(command:ConnectWorkerCommand,signal:AbortSignal=ctx.scope.signal)=>{
@@ -59,11 +61,61 @@ export function createWindowConnect(ctx: PluginContext) {
   } as Pick<ConnectService,"feedSnapshot"|"connectAuthSnapshot"|"confirmDeadlineMs"|"confirmByUser"|"rejectByUser"|"confirmConnectLogin"|"rejectConnectRequest">;
   services.set(id,result as ConnectService);return result as ConnectService;
  }
+ const sandboxSessions=new Map<string,{instanceId:string;sourceId:string;view:ReturnType<typeof renderer.openSandboxApplication>;cfg:import("keymaster-connect/sandbox").SandboxLoaderConfig;port:MessagePort|null;businessPort:MessagePort|null;listeningSeen:boolean;startRequested:boolean;startSent:boolean;portReady:boolean;fileQueue:{seedHashHex:string;mime:string;bytes:ArrayBuffer}[]}>();
+  // 文件端口必须等内层引导页真实就绪（sandbox-listening）后才交接；register/启动请求
+  // 先到时只记状态并缓冲文件，握手完整后按序冲刷，禁止定时重发。
+  function flushSandboxStart(session:typeof sandboxSessions extends Map<string,infer T>?T:never){
+   if(!session.listeningSeen||!session.startRequested||session.startSent)return;
+   session.startSent=true;
+   const channel=new MessageChannel();
+   session.port=channel.port1;
+   channel.port1.onmessage=(portEvent:MessageEvent)=>{
+    const message=portEvent.data as {type?:unknown;seedHashHex?:unknown}|null;
+    if(message?.type==="keymaster-sandbox-file-ack"&&typeof message.seedHashHex==="string"){fire({type:"sandbox-file-ack",instanceId:session.instanceId,seedHashHex:message.seedHashHex});return;}
+    if(message?.type==="keymaster-sandbox-port-ready"){session.portReady=true;flushSandboxFiles(session);}
+   };
+   session.view.source.postMessage({type:"sandbox-start",instanceId:session.instanceId},"*",[channel.port2]);
+  }
+  function flushSandboxFiles(session:typeof sandboxSessions extends Map<string,infer T>?T:never){
+   if(!session.portReady||!session.port)return;
+   for(const f of session.fileQueue.splice(0))session.port.postMessage({type:"keymaster-sandbox-file",seedHashHex:f.seedHashHex,mime:f.mime,bytes:f.bytes});
+  }
  function receive(event:import("./connectWorkerContract.js").ConnectWorkerEvent){
   if(stopped)return;
   if(event.type==="state"){apply(event.snapshot);return;}
+  if(event.type==="sandbox-open"){
+   const view=renderer.openSandboxApplication({id:`sandbox:${event.instanceId}`,title:event.title,aud:event.aud,onClose(){
+    const session=sandboxSessions.get(event.instanceId);
+    if(session){sandboxSessions.delete(event.instanceId);fire({type:"sandbox-abort",instanceId:event.instanceId});fire({type:"close-source",sourceId:session.sourceId});sources.delete(session.sourceId);sourceIds.delete(view.source);}
+   }});
+   view.deliverSandboxDocument(sandboxCarrierInitMessage(event.instanceId, event.cfg, sandboxLoaderDocument(event.cfg)));
+   const sourceId=register(view.source,view);
+   sandboxSessions.set(event.instanceId,{instanceId:event.instanceId,sourceId,view,cfg:event.cfg,port:null,businessPort:null,listeningSeen:false,startRequested:false,startSent:false,portReady:false,fileQueue:[]});
+   fire({type:"sandbox-register",sourceId,instanceId:event.instanceId});
+   return;
+  }
+  if(event.type==="sandbox-start"){
+    const session=sandboxSessions.get(event.instanceId);if(!session)return;
+    session.startRequested=true;
+    flushSandboxStart(session);
+    return;
+   }
+   if(event.type==="sandbox-file"){
+    const session=sandboxSessions.get(event.instanceId);if(!session)return;
+    if(session.portReady&&session.port)session.port.postMessage({type:"keymaster-sandbox-file",seedHashHex:event.seedHashHex,mime:event.mime,bytes:event.bytes});
+    else session.fileQueue.push({seedHashHex:event.seedHashHex,mime:event.mime,bytes:event.bytes});
+    return;
+   }
+   if(event.type==="sandbox-close"){
+   const session=sandboxSessions.get(event.instanceId);
+   if(session){sandboxSessions.delete(event.instanceId);session.view.close();sources.delete(session.sourceId);sourceIds.delete(session.view.source);}
+   return;
+  }
   const source=sources.get(event.sourceId);if(!source)return;
-  if(event.type==="post"){if(!source.source.closed)source.source.postMessage(event.message,event.origin);return;}
+  if(event.type==="post"){
+   const session=[...sandboxSessions.values()].find(item=>item.sourceId===event.sourceId);
+   if(session?.businessPort){try{session.businessPort.postMessage(event.message);}catch{/* 端口已失效 */}return;}
+   if(!source.source.closed)source.source.postMessage(event.message,event.origin);return;}
   if(event.action==="navigate")source.view?.navigate(event.url!);
   else if(event.action==="focus"){if(source.view)source.view.focus();else source.source.focus();}
   else{source.view?.close();sources.delete(event.sourceId);sourceIds.delete(source.source);}
@@ -115,6 +167,7 @@ export function createWindowConnect(ctx: PluginContext) {
   updateGlobalBudget:(patch)=>call({type:"global-budget-update",patch}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
   resetGlobalBudget:()=>call({type:"global-budget-reset"}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
   disconnect:key=>call({type:"disconnect",key}).then(()=>{}),
+  removeLaunchCard:async key=>{await call({type:"launcher-remove",key});},
   focus:async connectionId=>{await call({type:"focus",connectionId});},
   listActivitySessions:(key,cursor,limit)=>call({type:"activity-sessions",key,...(cursor?{cursor}:{}),...(limit?{limit}:{})}) as ReturnType<ApplicationConnections["listActivitySessions"]>,
   listActivityOperations:(key,sessionId,cursor,limit)=>call({type:"activity-operations",key,sessionId,...(cursor?{cursor}:{}),...(limit?{limit}:{})}) as ReturnType<ApplicationConnections["listActivityOperations"]>,
@@ -126,24 +179,71 @@ export function createWindowConnect(ctx: PluginContext) {
   toggleFavorite:(key)=>call({type:"favorite",key}).then(()=>{}),select:(key,selection)=>call({type:"select",key,selection}).then(()=>{}),
   deleteApp:key=>call({type:"delete-app",key}).then(()=>{}),
  };
- let launching=false;
+ // 按应用键单飞：同键并发共享同一次启动结果，不同应用互不阻塞；
+ // 不再用全局 launching 布尔互斥所有应用。
+ const launching=new Map<string,Promise<import("@keymaster/contracts").LaunchAppViewResult>>();
  async function launchAppView(input:LaunchAppViewInput) {
-  if(launching)throw new Error("Application is opening");launching=true;
-  let id:string|undefined,view:ApplicationView|undefined;
-  try {
-   const existing=state?.applications.connections.find(c=>!c.closedAt && (input.expectedAppPublicKeyHex ? (c.applicationKey || c.expectedAppPublicKeyHex) === input.expectedAppPublicKeyHex.toLowerCase() : c.launchUrl === new URL(input.appUrl).href));
-   if(existing){const reused=await call({type:"focus-launch",input});if(reused)return reused as import("@keymaster/contracts").LaunchAppViewResult;}
-   // Reserve in the click stack when no live view is known; RPC never opens a browser window.
-   const key=input.expectedAppPublicKeyHex?`app:${input.expectedAppPublicKeyHex.toLowerCase()}`:`url:${new URL(input.appUrl).href}`;
-   view=renderer.openApplication({id:key,title:new URL(input.appOrigin).host,origin:input.appOrigin,mode:host.applicationOpenMode(),onClose(){if(id){fire({type:"close-source",sourceId:id});const source=sources.get(id);if(source)sourceIds.delete(source.source);sources.delete(id)}}});
-   id=register(view.source,view);
-   return await call({type:"launch",sourceId:id,input}) as import("@keymaster/contracts").LaunchAppViewResult;
-  }catch(error){view?.close();throw error}finally{launching=false;}
+  const dedupKey=input.manifestSeedHashHex?`files:${input.manifestSeedHashHex.toLowerCase()}`:input.manifestBytes?`files:${seedOfBytes(input.manifestBytes).seedHashHex}`:`url:${new URL(input.appUrl).href}`;
+  const inflight=launching.get(dedupKey);
+  if(inflight)return inflight;
+  const task=(async()=>{
+   let id:string|undefined,view:ApplicationView|undefined;
+   try {
+    if(input.manifestBytes||input.manifestSeedHashHex){
+     const prepared=await call({type:"sandbox-launch",input:{...(input.manifestBytes?{manifestBytes:input.manifestBytes}:{}),...(input.manifestSeedHashHex?{manifestSeedHashHex:input.manifestSeedHashHex}:{})}}) as {status:"launched"|"focused";appPublicKeyHex:string;manifestSeedHashHex:string;networkIdentity:import("@keymaster/contracts").NetworkIdentity;walletPublicKeyHex:string};
+     return {appViewOpened:true,reused:prepared.status==="focused",appUrl:"",networkIdentity:prepared.networkIdentity,walletPublicKeyHex:prepared.walletPublicKeyHex,manifestSeedHashHex:prepared.manifestSeedHashHex,appPublicKeyHex:prepared.appPublicKeyHex} as import("@keymaster/contracts").LaunchAppViewResult;
+    }
+    // URL 请求始终打开新网页（同公钥冲突在 Connect 认证阶段拒绝），不聚焦既有连接；
+    // 视图 id 已被占用时使用独立 id，避免 openApplication 关掉原视图。
+    const baseKey=input.expectedAppPublicKeyHex?`app:${input.expectedAppPublicKeyHex.toLowerCase()}`:`url:${new URL(input.appUrl).href}`;
+    const key=[...sources.values()].some(item=>item.view?.id===baseKey)?`${baseKey}#${crypto.randomUUID()}`:baseKey;
+    view=renderer.openApplication({id:key,title:new URL(input.appOrigin).host,origin:input.appOrigin,mode:host.applicationOpenMode(),onClose(){if(id){fire({type:"close-source",sourceId:id});const source=sources.get(id);if(source)sourceIds.delete(source.source);sources.delete(id)}}});
+    id=register(view.source,view);
+    return await call({type:"launch",sourceId:id,input}) as import("@keymaster/contracts").LaunchAppViewResult;
+   }catch(error){view?.close();throw error}
+  })();
+  launching.set(dedupKey,task);
+  try{return await task;}finally{launching.delete(dedupKey);}
  }
  const connect={launchAppView} as Pick<ConnectService,"launchAppView">;
  const aiTools:ApplicationAiTools={list:()=>state?.tools??[],subscribe:host.subscribe,invoke:(id,args,signal)=>{if(signal?.aborted)return Promise.reject(new Error("Cancelled"));return call({type:"ai-invoke",id,args},signal) as Promise<import("@keymaster/contracts").JSONValue>}};
  const onMessage=(event:MessageEvent)=>{
-  if(event.source){const id=sourceIds.get(event.source as Window);if(id)fire({type:"message",sourceId:id,origin:event.origin,data:event.data});}
+  if(event.source){const id=sourceIds.get(event.source as Window);if(id){
+   const data=event.data as {type?:unknown;generation?:unknown;message?:unknown;instanceId?:unknown}|null;
+   if(data?.type==="sandbox-carrier-ready"){return;}
+    if(data?.type==="sandbox-listening"){
+     const byInstance=typeof data.instanceId==="string"?sandboxSessions.get(data.instanceId):undefined;
+     const session=byInstance??[...sandboxSessions.values()].find(item=>item.sourceId===id);
+     if(session){session.listeningSeen=true;flushSandboxStart(session);}
+     return;
+    }
+   if(data?.type==="sandbox-business-port"&&typeof data.instanceId==="string"){
+    const session=sandboxSessions.get(data.instanceId);
+    const port=event.ports?.[0] as MessagePort|undefined;
+    if(session&&port&&!session.businessPort){
+     session.businessPort=port;
+     port.addEventListener("message",(portEvent:MessageEvent)=>{
+      const msg=portEvent.data as {type?:unknown;message?:unknown}|null;
+      if(msg?.type==="keymaster-sandbox-entry-loaded"){fire({type:"sandbox-entry-loaded",instanceId:data.instanceId as string});return;}
+      if(msg?.type==="keymaster-sandbox-entry-error"){fire({type:"sandbox-entry-error",instanceId:data.instanceId as string,message:String(msg.message??"沙箱入口运行失败")});return;}
+      if(msg?.type==="keymaster-sandbox-port-bound"){return;}
+      const ua=(portEvent as MessageEvent & {userActivation?:{isActive?:unknown}|null}).userActivation;
+      fire({type:"sandbox-port-message",sourceId:session.sourceId,instanceId:data.instanceId as string,data:portEvent.data,userActivation:ua&&typeof ua==="object"?{isActive:ua.isActive===true}:null});
+     });
+     try{port.start?.();}catch{/* 已启动端口重复 start 无害 */}
+     fire({type:"sandbox-business-attached",sourceId:session.sourceId,instanceId:data.instanceId as string});
+    }
+    return;
+   }
+   if(data?.type==="sandbox-error"){
+    const session=[...sandboxSessions.entries()].find(([,s])=>s.sourceId===id);
+    if(session){sandboxSessions.delete(session[0]);fire({type:"sandbox-abort",instanceId:session[0]});session[1].view.close();}
+    traceDev("connect.sandbox","loader.error",()=>({message:String(data.message??"")}));
+    return;
+   }
+   const ua=(event as MessageEvent & {userActivation?:{isActive?:unknown}|null}).userActivation;
+   fire({type:"message",sourceId:id,origin:event.origin,data:event.data,userActivation:ua&&typeof ua==="object"?{isActive:ua.isActive===true}:null});
+  }}
   else if(event.data?.v===1&&event.data.type==="client_unloaded"&&event.data.bindingId){for(const id of sources.keys())fire({type:"message",sourceId:id,origin:event.origin,data:event.data});}
  };
  const timer=setInterval(()=>{for(const [id,s]of sources)if(s.source.closed){fire({type:"close-source",sourceId:id});sources.delete(id);sourceIds.delete(s.source)}},1000);

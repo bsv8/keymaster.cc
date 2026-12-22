@@ -17,8 +17,10 @@ export const PROTOCOL_DIRECTORY_META_KEY = "current";
 
 export const protocolSqliteDomain: SqliteDomainDefinition = {
   pluginId: "protocol",
-  version: 5,
+  version: 6,
   tables: [
+    "protocol_launch_records",
+    "protocol_launch_manifests",
     "protocol_applications",
     "protocol_events",
     "protocol_origins",
@@ -102,6 +104,14 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
       "DROP TABLE IF EXISTS protocol_activity_operations",
       "CREATE TABLE IF NOT EXISTS protocol_activity_operations(id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES protocol_activity_sessions(id), request_id TEXT, method TEXT, kind TEXT NOT NULL, received_at INTEGER NOT NULL, finished_at INTEGER, spend_sats INTEGER NOT NULL DEFAULT 0, pending_sats INTEGER NOT NULL DEFAULT 0, signature_count INTEGER NOT NULL DEFAULT 0, summary_json TEXT NOT NULL, request_message TEXT, result_message TEXT, event_message TEXT, network TEXT NOT NULL)",
       "CREATE INDEX IF NOT EXISTS idx_protocol_activity_operations_session ON protocol_activity_operations(session_id, received_at, id)",
+    ],
+    6: [
+      // 启动器记录与已验签应用单原文（钱包保存完整 CBOR；历史只引用原文）。
+      // 网络/钱包/App 公钥归属由 record_key 编码；版本下限与频次同行保存，
+      // 删除卡片只删记录行并保留下限行（见仓储层实现）。
+      "CREATE TABLE IF NOT EXISTS protocol_launch_records(record_key TEXT PRIMARY KEY, app_public_key_hex TEXT NOT NULL, network TEXT NOT NULL, record_json TEXT NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_launch_records_app ON protocol_launch_records(network, app_public_key_hex)",
+      "CREATE TABLE IF NOT EXISTS protocol_launch_manifests(record_key TEXT PRIMARY KEY, app_public_key_hex TEXT NOT NULL, manifest BLOB NOT NULL)",
     ],
   },
   statements: {
@@ -206,6 +216,15 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
     "protocol.listDirectoryFavorites": { kind: "read", sql: "SELECT app_public_key_hex FROM protocol_directory_favorites ORDER BY app_public_key_hex" },
     "protocol.insertDirectoryFavorite": { kind: "write", sql: "INSERT OR IGNORE INTO protocol_directory_favorites(app_public_key_hex) VALUES(?)" },
     "protocol.deleteDirectoryFavorite": { kind: "write", sql: "DELETE FROM protocol_directory_favorites WHERE app_public_key_hex = ?" },
+
+    // launch records（启动器卡片、版本下限与应用单原文索引）
+    "protocol.getLaunchRecord": { kind: "read", sql: "SELECT record_json FROM protocol_launch_records WHERE record_key = ?" },
+    "protocol.listLaunchRecords": { kind: "read", sql: "SELECT record_json FROM protocol_launch_records WHERE network = ? ORDER BY app_public_key_hex" },
+    "protocol.upsertLaunchRecord": { kind: "write", sql: "INSERT INTO protocol_launch_records(record_key, app_public_key_hex, network, record_json) VALUES(?, ?, ?, ?) ON CONFLICT(record_key) DO UPDATE SET app_public_key_hex = excluded.app_public_key_hex, network = excluded.network, record_json = excluded.record_json" },
+    "protocol.deleteLaunchRecord": { kind: "write", sql: "DELETE FROM protocol_launch_records WHERE record_key = ?" },
+    "protocol.getLaunchManifest": { kind: "read", sql: "SELECT manifest FROM protocol_launch_manifests WHERE record_key = ?" },
+    "protocol.upsertLaunchManifest": { kind: "write", sql: "INSERT INTO protocol_launch_manifests(record_key, app_public_key_hex, manifest) VALUES(?, ?, ?) ON CONFLICT(record_key) DO UPDATE SET app_public_key_hex = excluded.app_public_key_hex, manifest = excluded.manifest" },
+    "protocol.deleteLaunchManifest": { kind: "write", sql: "DELETE FROM protocol_launch_manifests WHERE record_key = ?" },
 
     // domain services
     "protocol.listDomainServices": { kind: "read", sql: "SELECT record_json FROM protocol_domain_services ORDER BY id" },

@@ -10,3 +10,7 @@
 
 /release.json
   Cache-Control: no-store
+
+/sandbox-carrier.html
+  Content-Security-Policy: frame-src 'none'
+  Cache-Control: no-cache

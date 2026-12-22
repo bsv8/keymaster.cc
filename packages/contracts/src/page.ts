@@ -49,6 +49,18 @@ export interface ApplicationView {
   focus(): void;
   close(): void;
 }
+/** 承载页初始化消息（与 SDK sandboxCarrierInitMessage 形状一致）。 */
+export interface SandboxCarrierInit {
+  type: "sandbox-carrier-init";
+  instanceId: string;
+  cfg: {
+    token: string;
+    generation: string;
+    entrySeedHashHex: string;
+    expected: { seedHashHex: string; mime: string; size: number }[];
+  };
+  loaderDocument: string;
+}
 export interface WorkspaceResultView {
   readonly id: string;
   readonly title: string;
@@ -61,6 +73,12 @@ export interface PageUiRenderer {
   activeResult(): string | null;
   selectResult(id: string | null): void;
   openApplication(input: { id: string; title: string; origin: string; mode: ApplicationOpenMode; onClose(): void }): ApplicationView;
+  /**
+   * Files 沙箱视图：不透明来源 iframe（sandbox 仅 allow-scripts），内容由
+   * deliverSandboxDocument 设置的受控引导 srcdoc 提供；origin 为逻辑
+   * 受众 `keymaster-app:<appPublicKeyHex>`，不是浏览器 origin。
+   */
+  openSandboxApplication(input: { id: string; title: string; aud: string; onClose(): void }): ApplicationView & { deliverSandboxDocument(init: SandboxCarrierInit): void };
   applicationViews(): readonly ApplicationView[];
   activeApplication(): string | null;
   selectApplication(id: string | null): void;

@@ -178,6 +178,73 @@ export function createPageRegistry(resolveText: (label: I18nText) => string = la
       updateFrames(); changed();
       return view;
     },
+    openSandboxApplication(input) {
+      active();
+      if (!outlet?.isConnected) throw new Error("Application workspace is not mounted");
+      if (!/^keymaster-app:(02|03)[0-9a-f]{64}$/.test(input.aud)) throw new Error("Sandbox audience is invalid");
+      appViews.get(input.id)?.view.close();
+      // 外层为钱包可信承载页（独立文档，响应头 frame-src 'none' 约束内层导航）；
+      // 应用只在承载页内的沙箱 iframe 中运行，承载页本身不执行应用脚本。
+      // 初始化握手以承载页显式就绪消息为准，不依赖初始空白文档的 load 状态。
+      const frame = document.createElement("iframe");
+      frame.title = input.title;
+      frame.setAttribute("src", "/sandbox-carrier.html");
+      frame.referrerPolicy = "no-referrer";
+      frame.className = "workspace-app-frame";
+      outlet!.append(frame);
+      const peer = frame.contentWindow;
+      if (!peer) { frame.remove(); throw new Error("Sandbox window unavailable"); }
+      let closed = false;
+      let delivered = false;
+      let carrierReady = false;
+      let pendingInit: { type: string; instanceId: string; cfg: unknown; loaderDocument: string } | null = null;
+      const flushInit = () => {
+        if (carrierReady && pendingInit && !closed) {
+          peer.postMessage(pendingInit, window.location.origin);
+          pendingInit = null;
+        }
+      };
+      const onCarrierMessage = (event: MessageEvent) => {
+        if (event.source !== peer) return;
+        if ((event.data as { type?: unknown } | null)?.type === "sandbox-carrier-ready") {
+          carrierReady = true;
+          flushInit();
+        }
+      };
+      window.addEventListener("message", onCarrierMessage);
+      const view: ApplicationView & { deliverSandboxDocument(init: { type: string; instanceId: string; cfg: unknown; loaderDocument: string }): void } = {
+        id: input.id, title: input.title, origin: input.aud, source: peer, mode: "iframe",
+        get closed() { return closed || !frame.isConnected; },
+        navigate() { throw new Error("Sandbox documents are not navigable by URL"); },
+        focus() {
+          active(); if (view.closed) throw new Error("Application has closed");
+          selectedApplication = input.id; selectedResult = null; updateFrames(); changed(); frame.focus();
+        },
+        close() {
+          if (closed) return;
+          closed = true;
+          window.removeEventListener("message", onCarrierMessage);
+          try { input.onClose(); } finally {
+            frame.remove();
+            appViews.delete(input.id);
+            if (selectedApplication === input.id) selectedApplication = null;
+            updateFrames(); changed();
+          }
+        },
+        deliverSandboxDocument(init) {
+          active();
+          if (view.closed) throw new Error("Application has closed");
+          if (delivered) throw new Error("Sandbox document already delivered");
+          delivered = true;
+          pendingInit = init;
+          flushInit();
+        },
+      };
+      appViews.set(input.id, { view, frame });
+      selectedApplication = input.id; selectedResult = null;
+      updateFrames(); changed();
+      return view;
+    },
     applicationViews() { active(); return [...appViews.values()].map(item => item.view); },
     activeApplication() { active(); return selectedApplication; },
     selectApplication(id) {

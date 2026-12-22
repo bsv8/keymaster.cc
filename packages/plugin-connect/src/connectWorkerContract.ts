@@ -1,13 +1,23 @@
 import type { DomainServiceInput } from "./domain.js";
 import { defineCapability } from "webloom-framework";
-import type { ApplicationConnectionsSnapshot, ConnectAuthSnapshot, ConnectCommandFeedState, ApplicationOpenMode, LaunchAppViewInput, ProtocolMethod, ConnectedAiTool } from "@keymaster/contracts";
+import type { ApplicationConnectionsSnapshot, ConnectAuthSnapshot, ConnectCommandFeedState, ApplicationOpenMode, LaunchAppViewInput, LaunchRecordView, ProtocolMethod, ConnectedAiTool } from "@keymaster/contracts";
+import type { SandboxLoaderConfig } from "keymaster-connect/sandbox";
 import type { AppDirectorySnapshot } from "./catalog.js";
 export type ConnectWorkerCommand =
  | { type: "snapshot" }
  | { type: "register-opener"; sourceId: string }
- | { type: "message"; sourceId: string; origin: string; data: unknown }
+ | { type: "message"; sourceId: string; origin: string; data: unknown; userActivation?: { isActive: boolean } | null }
+ | { type: "sandbox-launch"; input: { manifestBytes?: Uint8Array; manifestSeedHashHex?: string } }
+ | { type: "sandbox-register"; sourceId: string; instanceId: string }
+ | { type: "sandbox-file-ack"; instanceId: string; seedHashHex: string }
+ | { type: "sandbox-assembled"; instanceId: string; sourceId: string }
+ | { type: "sandbox-business-attached"; instanceId: string; sourceId: string }
+ | { type: "sandbox-entry-loaded"; instanceId: string }
+ | { type: "sandbox-entry-error"; instanceId: string; message: string }
+ | { type: "sandbox-port-message"; sourceId: string; instanceId: string; data: unknown; userActivation?: { isActive: boolean } | null }
+ | { type: "sandbox-abort"; instanceId: string }
+ | { type: "launcher-remove"; key: string }
  | { type: "close-source"; sourceId: string }
- | { type: "focus-launch"; input: LaunchAppViewInput }
  | { type: "launch"; sourceId: string; input: LaunchAppViewInput }
  | { type: "decide"; connectionId: string; recordId: string; decision: "approve" | "reject" | "login"; expectedPhase: import("@keymaster/contracts").ProtocolCommandPhase; approval?: import("@keymaster/contracts").ConnectApprovalDecision; approvalRevision?: number; settingsRevision?: number; globalRevision?: number; planDigest?: string }
   | { type: "authorization-settings"; key: string }
@@ -48,10 +58,16 @@ export interface ConnectWorkerSnapshot {
  directory: AppDirectorySnapshot;
  opening: ApplicationOpenMode | null;
  tools: readonly ConnectedAiTool[];
+ /** 启动器卡片（已验证成功使用记录的投影，按频次/最近时间排序）。 */
+ launchRecords: readonly LaunchRecordView[];
 }
 export type ConnectWorkerEvent = { type: "state"; snapshot: ConnectWorkerSnapshot }
  | { type: "post"; sourceId: string; origin: string; message: unknown }
- | { type: "view"; sourceId: string; action: "navigate" | "focus" | "close"; url?: string };
+ | { type: "view"; sourceId: string; action: "navigate" | "focus" | "close"; url?: string }
+ | { type: "sandbox-open"; instanceId: string; title: string; aud: string; cfg: SandboxLoaderConfig }
+ | { type: "sandbox-start"; sourceId: string; instanceId: string }
+ | { type: "sandbox-file"; sourceId: string; instanceId: string; seedHashHex: string; mime: string; bytes: ArrayBuffer }
+ | { type: "sandbox-close"; sourceId: string; instanceId: string };
 export interface ConnectWorkerResponse { snapshot: ConnectWorkerSnapshot; value?: unknown }
 function command(value: unknown): ConnectWorkerCommand {
  if (!value || typeof value !== "object" || typeof (value as {type?:unknown}).type !== "string") throw new TypeError("Invalid Connect command");

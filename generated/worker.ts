@@ -16,8 +16,6 @@ import factory16 from "../packages/plugin-woc/src/internal/worker.js";
 import contract16 from "../packages/plugin-woc/src/public/worker.js";
 import factory18 from "../packages/plugin-p2pkh/src/internal/worker.js";
 import contract18 from "../packages/plugin-p2pkh/src/public/worker.js";
-import factory20 from "../packages/plugin-market/src/internal/worker.js";
-import contract20 from "../packages/plugin-market/src/public/worker.js";
 import type { PluginContract } from "webloom-framework";
 type Unit = Pick<RuntimeUnitDescriptor, "id" | "runtime" | "provides" | "dependencies" | "permissions">;
 function checked<T extends { capabilities?: readonly CapabilityDescriptor[]; manifest: { id: string; units?: readonly Unit[] }; setup: (...args: never[]) => unknown }>(plugin: T, contract: PluginContract): T {
@@ -46,7 +44,6 @@ export function createPlugins(inputs: {
   readonly "protocol": Parameters<typeof factory13>[0];
   readonly "woc": Parameters<typeof factory16>[0];
   readonly "p2pkh": Parameters<typeof factory18>[0];
-  readonly "apps": Parameters<typeof factory20>[0];
 }) {
   return Object.freeze([
     checked(factory3(inputs["vault"]), contract3),
@@ -57,6 +54,5 @@ export function createPlugins(inputs: {
     checked(factory13(inputs["protocol"]), contract13),
     checked(factory16(inputs["woc"]), contract16),
     checked(factory18(inputs["p2pkh"]), contract18),
-    checked(factory20(inputs["apps"]), contract20),
   ] as const);
 }

@@ -36,9 +36,6 @@ importers:
       '@keymaster/plugin-db-explorer':
         specifier: '*'
         version: link:packages/plugin-db-explorer
-      '@keymaster/plugin-market':
-        specifier: '*'
-        version: link:packages/plugin-market
       '@keymaster/plugin-msfile':
         specifier: '*'
         version: link:packages/plugin-msfile
@@ -188,8 +185,8 @@ importers:
         specifier: ^5.1.6
         version: 5.1.6
       keymaster-connect:
-        specifier: 0.10.0
-        version: 0.10.0
+        specifier: file:../../../KeymasterConnect
+        version: file:../KeymasterConnect
       webloom-framework:
         specifier: 0.7.1
         version: 0.7.1(react@18.3.1)
@@ -295,9 +292,12 @@ importers:
       '@noble/hashes':
         specifier: ^2.2.0
         version: 2.4.0
+      app-manifest-protocol:
+        specifier: file:../../../AppManifestProtocol/typescript
+        version: file:../AppManifestProtocol/typescript
       keymaster-connect:
-        specifier: 0.10.0
-        version: 0.10.0
+        specifier: file:../../../KeymasterConnect
+        version: file:../KeymasterConnect
       keymaster-multisig-pool:
         specifier: 1.5.0
         version: 1.5.0
@@ -319,33 +319,6 @@ importers:
       react:
         specifier: ^18.3.1
         version: 18.3.1
-      webloom-framework:
-        specifier: 0.7.1
-        version: 0.7.1(react@18.3.1)
-
-  packages/plugin-market:
-    dependencies:
-      '@keymaster/contracts':
-        specifier: '*'
-        version: link:../contracts
-      '@keymaster/runtime':
-        specifier: '*'
-        version: link:../runtime
-      '@keymaster/ui':
-        specifier: '*'
-        version: link:../ui
-      '@noble/curves':
-        specifier: ^2.2.0
-        version: 2.4.0
-      '@noble/hashes':
-        specifier: ^2.2.0
-        version: 2.4.0
-      keymaster-market-protocol:
-        specifier: 0.1.1
-        version: 0.1.1
-      lucide-react:
-        specifier: ^0.468.0
-        version: 0.468.0(react@18.3.1)
       webloom-framework:
         specifier: 0.7.1
         version: 0.7.1(react@18.3.1)
@@ -1676,6 +1649,10 @@ packages:
     resolution: {integrity: sha512-LndMvYuAPf4rC195lk7oSFuHOYFpOszIYrNYv0gHAvz+aEhE9qPZLhmrIz5pXP2BSsPOXvsuHDXEGaiQhIh9wA==}
     engines: {node: '>=16.0.0', npm: '>=7.0.0'}
 
+  app-manifest-protocol@file:../AppManifestProtocol/typescript:
+    resolution: {directory: ../AppManifestProtocol/typescript, type: directory}
+    engines: {node: '>=20.19'}
+
   asap@2.0.6:
     resolution: {integrity: sha512-BSHWgDSAiKs50o2Re8ppvp3seVHXSRM44cdSsT9FfNEUUZLOGWVCsiWaRPWM1Znn+mqZ1OfVZ3z3DWEzSp7hRA==}
 
@@ -2186,12 +2163,9 @@ packages:
     resolution: {integrity: sha512-fFsjV/29kTqa6J2Ve9dsfzS3cWUL6/5+cJUedp0YqwVkAGk/sOVVGIi6jUH+UhJ1EzTC2KH2L/asTQNmU/BMew==}
     hasBin: true
 
-  keymaster-connect@0.10.0:
-    resolution: {integrity: sha512-D7AH30+FEgfThYNB7stxu414vNXUYSvJUmPSKhJfDxpgNMNbFlWzLS5DKmKcFAaC1MYWMxsIXBVpDM2DdC729Q==}
+  keymaster-connect@file:../KeymasterConnect:
+    resolution: {directory: ../KeymasterConnect, type: directory}
     engines: {node: '>=20.19'}
-
-  keymaster-market-protocol@0.1.1:
-    resolution: {integrity: sha512-+5EaRJw4xV7xWeTj9iw3cIvH9EkBuepoEapcD4oHxNsd5diwSYVxya2IiB3w3MMqrG0boh2vwLV3ZNCK+FE8Hw==}
 
   keymaster-multisig-pool@1.5.0:
     resolution: {integrity: sha512-858FmzP0wK7KuOPosuH3dso//PNI+7VIqgx62swqyA+Hnco4nlnDEdqEPCwpIpwB/3qHyBNRt3RkGRd+ys6soQ==}
@@ -4299,6 +4273,12 @@ snapshots:
 
   any-signal@4.2.0: {}
 
+  app-manifest-protocol@file:../AppManifestProtocol/typescript:
+    dependencies:
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.4.0
+      cborg: 5.1.6
+
   asap@2.0.6:
     optional: true
 
@@ -4972,14 +4952,12 @@ snapshots:
       - react-native-webrtc
       - utf-8-validate
 
-  keymaster-connect@0.10.0:
+  keymaster-connect@file:../KeymasterConnect:
     dependencies:
       '@adraffy/ens-normalize': 1.11.1
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
       cborg: 5.1.6
-
-  keymaster-market-protocol@0.1.1: {}
 
   keymaster-multisig-pool@1.5.0:
     dependencies:

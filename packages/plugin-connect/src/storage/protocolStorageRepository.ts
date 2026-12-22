@@ -1,12 +1,18 @@
 import { DomainSettingsError, validateDomainDirectory, type DomainDirectory, type DomainService } from "../domain.js";
 import type { AppDirectoryDocument, AppDirectoryRepository } from "../appDirectoryTypes.js";
+import { compareAppVersions } from "app-manifest-protocol";
 import { sameNetworkIdentity, type AppSourceEntry, type NetworkIdentity, type SqliteDomainClient, type SqliteStep, type SqliteValue, type SettingsService } from "@keymaster/contracts";
 import type {
   ApplicationAuthorizationSettings, ApplicationActivityOperationRecord, ApplicationActivitySessionRecord, ApplicationActivitySessionSummary,
   ConnectSessionRecord, ProtocolCommandRecord, ProtocolFeePoolDeliveryRecord,
   ProtocolFeePoolRecord, ProtocolConnectPaymentRecord, ProtocolOriginSettingsRecord, ConnectStorageRepository,
-  ApplicationConnectionEvent, ConnectedApplication, ProtocolMethod, ConnectMsFileReadRecord,
+  ApplicationConnectionEvent, ConnectedApplication, LaunchRecord, ProtocolMethod, ConnectMsFileReadRecord,
 } from "@keymaster/contracts";
+
+/** 启动记录键：网络 + 钱包公钥 + App 公钥（与授权设置同构的 JSON 数组键）。 */
+export function launchRecordKey(network: string, walletPublicKeyHex: string, appPublicKeyHex: string): string {
+  return JSON.stringify(["keymaster.launch-record.v1", network, walletPublicKeyHex.toLowerCase(), appPublicKeyHex.toLowerCase()]);
+}
 
 export const CONNECT_STORAGE_VERSION = 1;
 
@@ -123,6 +129,13 @@ export function openConnectApplicationRepository(
     const rows = await client.query(DOMAIN, "protocol.getConnectRead", [key]);
     return rows[0] ? parseRecord<ConnectMsFileReadRecord>(rows[0].record_json) : undefined;
   };
+  let launchCommitTail: Promise<void> = Promise.resolve();
+  // 启动记录全部写入（候选/成功提交/移除）共用同一串行仲裁，事务内读最新记录合并。
+  const serializeLaunchWrite = <T,>(run: () => Promise<T>): Promise<T> => {
+    const op = launchCommitTail.then(run, run);
+    launchCommitTail = op.then(() => undefined, () => undefined);
+    return op;
+  };
   const repository: ConnectStorageRepository = {
     async getApplicationOpenMode() {
       if (!settings) throw new Error("Application open mode settings unavailable");
@@ -162,6 +175,125 @@ export function openConnectApplicationRepository(
         application.key,
         JSON.stringify(application),
       ]);
+    },
+    async getLaunchRecord(key) {
+      const rows = await client.query(DOMAIN, "protocol.getLaunchRecord", [key]);
+      return rows[0] ? parseRecord<LaunchRecord>(rows[0].record_json) : null;
+    },
+    async listLaunchRecords(network) {
+      const rows = await client.query(DOMAIN, "protocol.listLaunchRecords", [network]);
+      return rows.map((row) => parseRecord<LaunchRecord>(row.record_json));
+    },
+    async upsertLaunchRecord(record) {
+      const key = launchRecordKey(record.network, record.walletPublicKeyHex, record.appPublicKeyHex);
+      await client.execute(DOMAIN, "protocol.upsertLaunchRecord", [
+        key,
+        record.appPublicKeyHex.toLowerCase(),
+        record.network,
+        JSON.stringify(record),
+      ]);
+    },
+    async getLaunchManifest(key) {
+      const rows = await client.query(DOMAIN, "protocol.getLaunchManifest", [key]);
+      if (!rows[0]) return null;
+      const value = rows[0].manifest as Uint8Array | ArrayBuffer | null;
+      if (!value) return null;
+      return value instanceof Uint8Array ? value : new Uint8Array(value);
+    },
+    async putLaunchManifest(key, appPublicKeyHex, manifest) {
+      await client.execute(DOMAIN, "protocol.upsertLaunchManifest", [key, appPublicKeyHex.toLowerCase(), manifest as unknown as SqliteValue]);
+    },
+    async deleteLaunchManifest(key) {
+      await client.execute(DOMAIN, "protocol.deleteLaunchManifest", [key]);
+    },
+    async commitSuccessfulLaunch(input) {
+      const run = async (): Promise<{ counted: boolean }> => {
+        const key = launchRecordKey(input.network, input.walletPublicKeyHex, input.appPublicKeyHex);
+        const rows = await client.query(DOMAIN, "protocol.getLaunchRecord", [key]);
+        const existing: LaunchRecord | null = rows[0] ? parseRecord<LaunchRecord>(rows[0].record_json) : null;
+        if (existing?.floorVersion && compareAppVersions(input.version, existing.floorVersion) < 0) {
+          throw Object.assign(new Error("app_version_downgrade: 应用版本低于本地最低版本"), { code: "app_version_downgrade" });
+        }
+        const alreadyCounted = !!input.instanceId && existing?.lastCommitInstanceId === input.instanceId;
+        const floorVersion = existing?.floorVersion && compareAppVersions(existing.floorVersion, input.version) > 0 ? existing.floorVersion : input.version;
+        let currentVersion = existing?.currentVersion;
+        let url = existing?.removed ? undefined : existing?.url;
+        let files = existing?.removed ? undefined : existing?.files;
+        if (!currentVersion || compareAppVersions(input.version, currentVersion) > 0) {
+          currentVersion = input.version;
+          url = undefined;
+          files = undefined;
+        }
+        if (input.channel === "url" && input.url) url = input.url;
+        if (input.channel === "files" && input.files) files = input.files;
+        const record: LaunchRecord = {
+          appPublicKeyHex: input.appPublicKeyHex.toLowerCase(),
+          network: input.network,
+          walletPublicKeyHex: input.walletPublicKeyHex.toLowerCase(),
+          currentVersion,
+          floorVersion,
+          lastChannel: input.channel,
+          ...(url ? { url } : {}),
+          ...(files ? { files } : {}),
+          successCount: alreadyCounted ? (existing?.successCount ?? 0) : ((existing?.removed ? 0 : (existing?.successCount ?? 0)) + 1),
+          lastSuccessAt: alreadyCounted ? (existing?.lastSuccessAt ?? Date.now()) : Date.now(),
+          ...(input.instanceId ? { lastCommitInstanceId: input.instanceId } : existing?.lastCommitInstanceId ? { lastCommitInstanceId: existing.lastCommitInstanceId } : {}),
+        };
+        const steps: { statementId: string; params: SqliteValue[] }[] = [];
+        if (input.manifest) {
+          steps.push({ statementId: "protocol.upsertLaunchManifest", params: [key, input.appPublicKeyHex.toLowerCase(), input.manifest as unknown as SqliteValue] });
+        }
+        steps.push({ statementId: "protocol.upsertLaunchRecord", params: [key, input.appPublicKeyHex.toLowerCase(), input.network, JSON.stringify(record)] });
+        await client.transact(DOMAIN, steps);
+        return { counted: !alreadyCounted };
+      };
+      return serializeLaunchWrite(run);
+    },
+    async recordLaunchPending(input) {
+      return serializeLaunchWrite(async () => {
+        const key = launchRecordKey(input.network, input.walletPublicKeyHex, input.appPublicKeyHex);
+        const rows = await client.query(DOMAIN, "protocol.getLaunchRecord", [key]);
+        const existing: LaunchRecord | null = rows[0] ? parseRecord<LaunchRecord>(rows[0].record_json) : null;
+        const record: LaunchRecord = {
+          appPublicKeyHex: input.appPublicKeyHex.toLowerCase(),
+          network: input.network,
+          walletPublicKeyHex: input.walletPublicKeyHex.toLowerCase(),
+          ...(existing?.currentVersion ? { currentVersion: existing.currentVersion } : {}),
+          floorVersion: existing?.floorVersion ?? "",
+          ...(existing?.lastChannel ? { lastChannel: existing.lastChannel } : {}),
+          ...(existing?.removed ? { removed: true } : {}),
+          ...(existing?.removed ? {} : existing?.url ? { url: existing.url } : {}),
+          ...(existing?.removed ? {} : existing?.files ? { files: existing.files } : {}),
+          successCount: existing?.successCount ?? 0,
+          lastSuccessAt: existing?.lastSuccessAt ?? 0,
+          ...(existing?.lastCommitInstanceId ? { lastCommitInstanceId: existing.lastCommitInstanceId } : {}),
+          pending: { manifestSeedHashHex: input.pending.manifestSeedHashHex, version: input.pending.version, channel: input.pending.channel, at: input.pending.at },
+        };
+        await client.execute(DOMAIN, "protocol.upsertLaunchRecord", [key, input.appPublicKeyHex.toLowerCase(), input.network, JSON.stringify(record)]);
+        return record;
+      });
+    },
+    async removeLaunchCardRecord(input) {
+      return serializeLaunchWrite(async () => {
+        const key = launchRecordKey(input.network, input.walletPublicKeyHex, input.appPublicKeyHex);
+        const rows = await client.query(DOMAIN, "protocol.getLaunchRecord", [key]);
+        if (!rows[0]) return null;
+        const existing: LaunchRecord = parseRecord<LaunchRecord>(rows[0].record_json);
+        const record: LaunchRecord = {
+          appPublicKeyHex: input.appPublicKeyHex.toLowerCase(),
+          network: input.network,
+          walletPublicKeyHex: input.walletPublicKeyHex.toLowerCase(),
+          floorVersion: existing.floorVersion,
+          successCount: 0,
+          lastSuccessAt: 0,
+          removed: true,
+        };
+        await client.transact(DOMAIN, [
+          { statementId: "protocol.upsertLaunchRecord", params: [key, input.appPublicKeyHex.toLowerCase(), input.network, JSON.stringify(record)] },
+          { statementId: "protocol.deleteLaunchManifest", params: [key] },
+        ]);
+        return record;
+      });
     },
     async getApplicationAuthorizationSettings(key) {
       const rows = await client.query(DOMAIN, "protocol.getApplicationSettings", [key]);

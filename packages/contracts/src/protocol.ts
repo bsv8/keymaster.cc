@@ -1268,15 +1268,22 @@ export type ChannelSubscriptionSetResultV1 = ChannelSubscriptionSetResult;
 export interface LaunchAppViewInput {
   /** 目录目标的比对条件，不能替代连接证明。 */
   expectedAppPublicKeyHex?: string;
-  /** app 的 exact origin（必须等于 `new URL(appUrl).origin`）。 */
+  /** app 的 exact origin（必须等于 `new URL(appUrl).origin`）。URL 渠道必填；Files 沙箱渠道为空字符串。 */
   appOrigin: string;
-  /** client app 真正打开的 URL（appView bootstrap 后会带上 `?launchToken=`）。 */
+  /** client app 真正打开的 URL（appView bootstrap 后会带上 `?launchToken=`）。Files 沙箱渠道为空字符串。 */
   appUrl: string;
   /**
    * 期望在 connect.login 快照的 claim 列表；与 `connect.login.claims`
    * 同语义。V1 不传时取空数组。
    */
   claims?: string[];
+  /**
+   * Files 沙箱启动（二选一）：已验签应用单原始 CBOR 字节，或其规范
+   * Seed Hash（钱包按哈希获取应用单并校验）。给出后不再走 URL 路径，
+   * 沙箱内执行、逻辑受众 `keymaster-app:<appPublicKeyHex>`。
+   */
+  manifestBytes?: Uint8Array;
+  manifestSeedHashHex?: string;
 }
 
 /**
@@ -1304,8 +1311,11 @@ export interface LaunchAppViewResult {
   reused?: true;
   /** 复用的运行连接属于外部打开的应用（非钱包内视图），未创建钱包内视图；界面应提示应用已在钱包外打开。 */
   reusedExternal?: true;
-  /** 新启动时为带 token 的导航 URL；复用时为现有应用的原始入口。 */
+  /** 新启动时为带 token 的导航 URL；复用时为现有应用的原始入口。Files 沙箱渠道为空字符串。 */
   appUrl: string;
+  /** Files 沙箱渠道：已验证应用公钥与应用单 Seed Hash（仅公开引用）。 */
+  appPublicKeyHex?: string;
+  manifestSeedHashHex?: string;
 }
 
 /**
@@ -1513,6 +1523,7 @@ export interface MethodParamsMap {
   "bitfs.streamseed.read": ConnectPublic.MethodParamsMap["bitfs.streamseed.read"] & { walletPublicKeyHex: string };
   "feepool.prepare": FeepoolPrepareParams;
   "feepool.commit": FeepoolCommitParams;
+  "apps.launch": ConnectPublic.MethodParamsMap["apps.launch"] & { walletPublicKeyHex: string };
   "connect.login": ConnectLoginParams;
   "connect.logout": ConnectLogoutParams;
   "connect.launch": ConnectLaunchParams;
@@ -1557,6 +1568,7 @@ export interface MethodResultMap {
   "bitfs.streamseed.read": ConnectPublic.MethodResultMap["bitfs.streamseed.read"];
   "feepool.prepare": FeepoolPrepareResult;
   "feepool.commit": FeepoolCommitResult;
+  "apps.launch": ConnectPublic.MethodResultMap["apps.launch"];
   "connect.login": ConnectLoginResult;
   "connect.logout": ConnectLogoutResult;
   "connect.launch": ConnectLaunchResult;
@@ -2034,6 +2046,19 @@ export interface ConnectStorageRepository {
   putApplicationEvent?(event: import("./applicationConnections.js").ApplicationConnectionEvent): Promise<void>;
   listApplications?(): Promise<import("./applicationConnections.js").ConnectedApplication[]>;
   putApplication?(application: import("./applicationConnections.js").ConnectedApplication): Promise<void>;
+  /* ----- launch records（启动器卡片、版本下限与应用单原文；必需依赖，缺失时启动 fail-closed） ----- */
+  getLaunchRecord?(key: string): Promise<import("./applicationConnections.js").LaunchRecord | null>;
+  listLaunchRecords?(network: string): Promise<import("./applicationConnections.js").LaunchRecord[]>;
+  upsertLaunchRecord?(record: import("./applicationConnections.js").LaunchRecord): Promise<void>;
+  /** 原子提交一次成功启动：同事务写入应用单原文与合并后的启动记录；版本低于下限抛 app_version_downgrade。 */
+  commitSuccessfulLaunch?(input: import("./applicationConnections.js").LaunchCommitInput): Promise<{ counted: boolean }>;
+  /** 串行仲裁内只更新候选字段：读取最新记录后合并，不覆盖下限/入口/频次/移除状态。 */
+  recordLaunchPending?(input: { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string; pending: { manifestSeedHashHex: string; version: string; channel: import("./applicationConnections.js").LaunchChannel; at: number } }): Promise<import("./applicationConnections.js").LaunchRecord>;
+  /** 串行仲裁内移除卡片并删除应用单原文；无记录返回 null。 */
+  removeLaunchCardRecord?(input: { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string }): Promise<import("./applicationConnections.js").LaunchRecord | null>;
+  getLaunchManifest?(key: string): Promise<Uint8Array | null>;
+  putLaunchManifest?(key: string, appPublicKeyHex: string, manifest: Uint8Array): Promise<void>;
+  deleteLaunchManifest?(key: string): Promise<void>;
   /** Connect 外部应用许可；独立于钱包内部审批和会话。 */
   /** 版本化授权设置（双额度、累计、永久签名开关）；缺失此能力时付款与永久签名必须 fail-closed。 */
   getApplicationAuthorizationSettings?(key: string): Promise<ApplicationAuthorizationSettings | null>;

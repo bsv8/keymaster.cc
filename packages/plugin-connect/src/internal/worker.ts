@@ -78,7 +78,34 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
     } };
     try { await execute(lease); } finally { if (held) release(); }
   };
-  const deps: ConnectServiceDeps = { vault, walletState: wallet, storageRepository: repository, settings: settingsService, domains, walletOrigin: globalThis.location.origin, runConnectRequest, runtimeSignal: ctx.scope.signal, hostedApplication: true, runChainBroadcast: ports.runChainBroadcast, getP2pkhService: () => adapter,
+  const sandboxOpenPending = new Map<string, { owner: string; resolve: (value: { sourceId: string }) => void; reject: (error: unknown) => void; timer: ReturnType<typeof setTimeout> }>();
+  const sandboxAckPending = new Map<string, { owner: string; resolve: () => void; reject: (error: unknown) => void; timer: ReturnType<typeof setTimeout> }>();
+  const sandboxBridge: NonNullable<ConnectServiceDeps["sandboxBridge"]> = {
+    ownerForSource(source) {
+      for (const item of sources.values()) if (item.window === source) return item.owner;
+      return undefined;
+    },
+    openSandbox(owner, request) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { sandboxOpenPending.delete(request.instanceId); reject(new Error("Sandbox window did not register")); }, 60_000);
+        sandboxOpenPending.set(request.instanceId, { owner, resolve, reject, timer });
+        try { send(owner, { type: "sandbox-open", instanceId: request.instanceId, title: request.title, aud: request.aud, cfg: request.cfg }); }
+        catch (error) { clearTimeout(timer); sandboxOpenPending.delete(request.instanceId); reject(error); }
+      });
+    },
+    startSandbox(owner, request) { send(owner, { type: "sandbox-start", sourceId: request.sourceId, instanceId: request.instanceId }); },
+    sendSandboxFile(owner, request) {
+      const key = `${request.instanceId}:${request.seedHashHex}`;
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { sandboxAckPending.delete(key); reject(new Error("Sandbox file delivery timed out")); }, 60_000);
+        sandboxAckPending.set(key, { owner, resolve, reject, timer });
+        try { send(owner, { type: "sandbox-file", sourceId: request.sourceId, instanceId: request.instanceId, seedHashHex: request.seedHashHex, mime: request.mime, bytes: request.bytes }); }
+        catch (error) { clearTimeout(timer); sandboxAckPending.delete(key); reject(error); }
+      });
+    },
+    closeSandbox(owner, request) { try { send(owner, { type: "sandbox-close", sourceId: request.sourceId, instanceId: request.instanceId }); } catch { /* 窗口已退出 */ } },
+  };
+  const deps: ConnectServiceDeps = { vault, walletState: wallet, storageRepository: repository, settings: settingsService, domains, walletOrigin: globalThis.location.origin, runConnectRequest, runtimeSignal: ctx.scope.signal, hostedApplication: true, runChainBroadcast: ports.runChainBroadcast, getP2pkhService: () => adapter, sandboxBridge,
     chainHeight: bindChainHeight(ctx), getChain: () => ctx.optionalCapability(WOC_CAPABILITY),
     getChainBroadcast: () => ctx.optionalCapability(WOC_WORKER_BROADCAST_CAPABILITY), getMsfileService: () => ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY), getMsfileFiles: () => ctx.optionalCapability(MSFILE_CONNECT_FILES_CAPABILITY),
     getBitfsService: () => ctx.optionalCapability(BITFS_CONNECT_SERVICE_CAPABILITY), connectChannelRuntime: bindConnectChannel(ctx) };
@@ -92,7 +119,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   let revision = 0, disposed = false;
   function snapshot(): ConnectWorkerSnapshot {
    const state = host.snapshot();
-   return { revision, applications: { ...state, connections: state.connections.map(c => ({ id: c.id, applicationKey: c.applicationKey, createdAt: c.createdAt, ...(c.closedAt ? {closedAt:c.closedAt}:{}), launchUrl: (c as {launchUrl?:string}).launchUrl, expectedAppPublicKeyHex: (c as {expectedAppPublicKeyHex?:string}).expectedAppPublicKeyHex, feed: c.service.feedSnapshot(), auth: c.service.connectAuthSnapshot(), deadlines: Object.fromEntries(c.service.feedSnapshot().commands.map(command => [command.id, c.service.confirmDeadlineMs(command.id)])) })) }, directory: directory.getSnapshot(), opening: host.applicationOpenModeSnapshot(), tools: host.aiTools.list() };
+   return { revision, applications: { ...state, connections: state.connections.map(c => ({ id: c.id, applicationKey: c.applicationKey, createdAt: c.createdAt, ...(c.closedAt ? {closedAt:c.closedAt}:{}), launchUrl: (c as {launchUrl?:string}).launchUrl, expectedAppPublicKeyHex: (c as {expectedAppPublicKeyHex?:string}).expectedAppPublicKeyHex, feed: c.service.feedSnapshot(), auth: c.service.connectAuthSnapshot(), deadlines: Object.fromEntries(c.service.feedSnapshot().commands.map(command => [command.id, c.service.confirmDeadlineMs(command.id)])) })) }, directory: directory.getSnapshot(), opening: host.applicationOpenModeSnapshot(), tools: host.aiTools.list(), launchRecords: host.launchRecordViews() };
   }
   function emit() { if (disposed) return; revision++; const event: ConnectWorkerEvent = {type:"state", snapshot:snapshot()}; for (const sink of peers.values()) sink.push(event); }
   const offHost = host.subscribe(emit), offDirectory = directory.subscribe(emit);
@@ -107,7 +134,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
    sources.set(key,source);return source;
   }
   function closeSource(source:Source) { if(source.closed)return; source.closed=true; host.closeView(source.window); sources.delete(sourceKey(source.owner,source.id)); }
-  function closePeer(owner:string) { peers.get(owner)?.stop(); peers.delete(owner); for(const source of [...sources.values()])if(source.owner===owner)closeSource(source); }
+  function closePeer(owner:string) { peers.get(owner)?.stop(); peers.delete(owner); for(const source of [...sources.values()])if(source.owner===owner)closeSource(source); for(const [id,pending] of [...sandboxOpenPending])if(pending.owner===owner){clearTimeout(pending.timer);sandboxOpenPending.delete(id);pending.reject(new Error("Sandbox window disconnected"));} for(const [key,pending] of [...sandboxAckPending])if(pending.owner===owner){clearTimeout(pending.timer);sandboxAckPending.delete(key);pending.reject(new Error("Sandbox window disconnected"));} }
   void directory.list().catch(error=>traceDev("connect.worker","directory.failed",()=>({error})));
   let controlTail:Promise<void>=Promise.resolve();
   const serial=<T>(run:()=>Promise<T>|T):Promise<T>=>{const work=controlTail.then(()=>{ctx.scope.assertActive();return run()});controlTail=work.then(()=>{},()=>{});return work;};
@@ -115,7 +142,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
    const source=ownSource(owner,id); source.origin=input.appOrigin;
    const view:ApplicationView={id,source:source.window,origin:input.appOrigin,mode:host.applicationOpenMode(),title:new URL(input.appOrigin).host,get closed(){return source.closed},navigate:url=>send(owner,{type:"view",sourceId:id,action:"navigate",url}),focus:()=>send(owner,{type:"view",sourceId:id,action:"focus"}),close:()=>{send(owner,{type:"view",sourceId:id,action:"close"});closeSource(source)}};
    source.view=view;
-   const service=createConnectService({...deps,resolveOpener:()=>null,focusExistingApplication:input=>host.focusExistingApplication(input),getApplicationOpenMode:()=>host.applicationOpenMode(),reserveApplicationView:()=>view,acceptApplicationLaunch:(payload,window,v)=>host.acceptLaunch(payload,window,v),closeApplicationView:window=>host.closeView(window)});
+   const service=createConnectService({...deps,resolveOpener:()=>null,getApplicationOpenMode:()=>host.applicationOpenMode(),reserveApplicationView:()=>view,acceptApplicationLaunch:(payload,window,v)=>host.acceptLaunch(payload,window,v),closeApplicationView:window=>host.closeView(window),sandboxLaunch:(launchInput: { manifestRaw?: Uint8Array; manifestSeedHashHex?: string; callerAppPublicKeyHex?: string; signal?: AbortSignal }) => host.prepareSandboxLaunch({ callerSource: source.window, ...launchInput })});
    try { const result=await service.launchAppView(input); if(result.reused){view.close()} return result; } finally { service.dispose(); }
   }
   interface DecisionOutcome { value: { accepted?: true; alreadyProcessed?: true }; work?: Promise<void> }
@@ -153,13 +180,39 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
    switch(command.type) {
     case "snapshot": return;
     case "register-opener": { const source=registerSource(owner,command.sourceId);host.acceptOpener(source.window);return; }
-    case "message": {const source=ownSource(owner,command.sourceId);void host.handleMessage({source:source.window,origin:command.origin,data:command.data} as MessageEvent).catch(error=>traceDev("connect.worker","message.failed",()=>({error})));return;}
-    case "close-source": {const source=sources.get(sourceKey(owner,command.sourceId));if(source)closeSource(source);return;}
-    case "focus-launch": {
-     const existing=host.focusExistingApplication(command.input);if(!existing)return;
-     const key=requireUnlockedWalletIdentity(wallet.snapshot());
-     return {appViewOpened:true,reused:true,...(existing.external?{reusedExternal:true}:{}),appUrl:existing.appUrl,networkIdentity:{bsvNetwork:key.bsvNetwork,publicKeyHex:key.publicKeyHex},walletPublicKeyHex:key.publicKeyHex};
+    case "message": {const source=ownSource(owner,command.sourceId);void host.handleMessage({source:source.window,origin:command.origin,data:command.data,userActivation:command.userActivation ?? null} as unknown as MessageEvent).catch(error=>traceDev("connect.worker","message.failed",()=>({error})));return;}
+    case "sandbox-launch": {
+     const prepared = await host.prepareSandboxLaunch({ owner, signal, ...(command.input.manifestBytes ? { manifestRaw: command.input.manifestBytes } : {}), ...(command.input.manifestSeedHashHex ? { manifestSeedHashHex: command.input.manifestSeedHashHex } : {}) });
+     const key = requireUnlockedWalletIdentity(wallet.snapshot());
+     return { ...prepared, networkIdentity: { bsvNetwork: key.bsvNetwork, publicKeyHex: key.publicKeyHex }, walletPublicKeyHex: key.publicKeyHex };
     }
+    case "sandbox-register": {
+     const source = registerSource(owner, command.sourceId);
+     const view: ApplicationView = { id: command.sourceId, source: source.window, origin: "null", mode: "iframe", title: "", get closed() { return source.closed; }, navigate: () => { throw new Error("Sandbox documents are not navigable by URL"); }, focus: () => send(owner, { type: "view", sourceId: command.sourceId, action: "focus" }), close: () => { send(owner, { type: "view", sourceId: command.sourceId, action: "close" }); closeSource(source); } };
+     source.view = view;
+     host.registerSandboxSource(source.window, view, command.instanceId, command.sourceId);
+     const pending = sandboxOpenPending.get(command.instanceId);
+     if (pending) { clearTimeout(pending.timer); sandboxOpenPending.delete(command.instanceId); pending.resolve({ sourceId: command.sourceId }); }
+     return;
+    }
+    case "sandbox-file-ack": {
+     const key = `${command.instanceId}:${command.seedHashHex}`;
+     const pending = sandboxAckPending.get(key);
+     if (pending) { clearTimeout(pending.timer); sandboxAckPending.delete(key); pending.resolve(); }
+     return;
+    }
+    case "sandbox-assembled": host.markSandboxAssembled(command.instanceId); return;
+    case "sandbox-business-attached": host.attachSandboxBusiness(command.instanceId); return;
+    case "sandbox-entry-loaded": host.completeSandboxEntry(command.instanceId); return;
+    case "sandbox-entry-error": host.failSandboxEntry(command.instanceId, command.message); return;
+    case "sandbox-port-message": {
+     const source = ownSource(owner, command.sourceId);
+     void host.handleMessage({ source: source.window, origin: "null", data: command.data, userActivation: command.userActivation ?? null } as unknown as MessageEvent).catch(error => traceDev("connect.worker", "sandbox.port.failed", () => ({ error })));
+     return;
+    }
+    case "sandbox-abort": host.abortSandboxInstance(command.instanceId); return;
+    case "launcher-remove": return host.removeLaunchCard(command.key);
+    case "close-source": {const source=sources.get(sourceKey(owner,command.sourceId));if(source)closeSource(source);return;}
     case "launch": {registerSource(owner,command.sourceId);try{return await launch(owner,command.sourceId,command.input)}catch(error){const source=sources.get(sourceKey(owner,command.sourceId));if(source)closeSource(source);throw error}}
     case "decide": return claimDecision(command);
      case "authorization-settings": return host.authorizationSettings(command.key);
@@ -209,8 +262,8 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   }
   ctx.handlePrivate(CONNECT_PRIVATE_COMMAND,async(command,call)=>{
    const owner=ports.authorize(call); if(!peers.has(owner))throw new Error("Connect subscription is not ready");
-   // Ingress and decisions never hold the control queue while waiting for an App response or user.
-   const result = await (["ai-invoke", "domain-add", "domain-edit"].includes(command.type) ? execute(owner, command, call.signal) : serial(() => execute(owner, command)));
+   // sandbox-launch 等待同队列的 register、文件 ACK 和文档 load，不能占住 controlTail。
+   const result = await (["sandbox-launch", "ai-invoke", "domain-add", "domain-edit"].includes(command.type) ? execute(owner, command, call.signal) : serial(() => execute(owner, command)));
    // Keep the selected promise in the response scope even after its claim is released.
    // Waiting outside controlTail leaves cancellation and other tabs' decisions available.
    let value = result;

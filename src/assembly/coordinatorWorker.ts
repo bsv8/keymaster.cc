@@ -3,10 +3,8 @@ import { createPlugins as createWorkerPlugins } from "../../generated/worker.js"
 import { isBitfsControl, type CoordinatorMsFileControl } from "@keymaster/contracts";
 import { serviceBaseUrl, serviceOverride } from "@keymaster/contracts";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS } from "@keymaster/plugin-connect/assembly";
-import { MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS } from "@keymaster/plugin-market/assembly";
 import { openWalletSettings, type WalletSettings, SETTINGS_PRIVATE_COMMAND, SETTINGS_PRIVATE_EVENTS } from "@keymaster/plugin-settings/assembly";
 import { connectPrivateCapabilities } from "./connectPrivateCapabilities.js";
-import { marketPrivateCapabilities } from "./marketPrivateCapabilities.js";
 import { settingsPrivateCapabilities } from "./settingsPrivateCapabilities.js";
 import { createRuntimeExit, RuntimeRestartRequiredError } from "../coordinator/runtimeExit.js";
 import { runtimeNetworkFromBuildEnv, traceDev } from "@keymaster/contracts";
@@ -3416,9 +3414,6 @@ const COORDINATOR_SESSION_EXPOSURES = [
 const CONNECT_PRIVATE_EXPOSURES = [
   CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS,
 ] as const;
-const MARKET_PRIVATE_EXPOSURES = [
-  MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS,
-] as const;
 const SETTINGS_PRIVATE_EXPOSURES = [
   SETTINGS_PRIVATE_COMMAND, SETTINGS_PRIVATE_EVENTS,
 ] as const;
@@ -3460,7 +3455,6 @@ function coordinatorSessionGrantId(state: CoordinatorPeerState, capabilityId: st
 /** 可选私有暴露组：label → 能力组。缺失组由 reconcile 补齐。 */
 const SESSION_OPTIONAL_EXPOSURE_GROUPS = [
   ["connect", CONNECT_PRIVATE_EXPOSURES],
-  ["market", MARKET_PRIVATE_EXPOSURES],
   ["settings", SETTINGS_PRIVATE_EXPOSURES],
 ] as const;
 
@@ -3894,7 +3888,6 @@ function runFileControl(operation: "read" | "write", signal: AbortSignal, execut
 
 // 只传已有宿主端口。单元的创建、契约核验与顺序由 WebLoom 生成。
 const coordinatorRuntimePlugins = createWorkerPlugins({
-  apps: undefined,
   settings: currentSettings,
   protocol: { authorize: authorizeSession, runChainBroadcast, closeWallet: closeWalletRuntime },
   vault: vaultWorkerRuntime,
@@ -3929,13 +3922,13 @@ export function coordinatorHostOptions() {
   return {
     id: "keymaster-coordinator",
     plugins: [coordinatorTransportPlugin, ...coordinatorRuntimePlugins],
-    privateCapabilities: [...connectPrivateCapabilities(), ...marketPrivateCapabilities(), ...settingsPrivateCapabilities()],
+    privateCapabilities: [...connectPrivateCapabilities(), ...settingsPrivateCapabilities()],
     expose: [
       COORDINATOR_RPC_CAPABILITY,
       COORDINATOR_TOPIC_STREAM_CAPABILITY,
     ],
     peerExposureAllowlist: [
-      CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, MARKET_PRIVATE_COMMAND, MARKET_PRIVATE_EVENTS, SETTINGS_PRIVATE_COMMAND, SETTINGS_PRIVATE_EVENTS,
+      CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, SETTINGS_PRIVATE_COMMAND, SETTINGS_PRIVATE_EVENTS,
       COORDINATOR_CRYPTO_RPC_CAPABILITY,
     ],
     configurePeer: configureCoordinatorPeer,

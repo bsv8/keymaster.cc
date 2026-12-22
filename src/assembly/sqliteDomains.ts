@@ -6,7 +6,6 @@ import { settingsSqliteDomain } from "@keymaster/plugin-settings";
 import { satSqliteDomain } from "@keymaster/plugin-sat-subscription/coordinator";
 import { vaultSqliteDomain } from "@keymaster/plugin-vault/coordinator";
 import { protocolSqliteDomain } from "@keymaster/plugin-connect/coordinator";
-import { appsSqliteDomain } from "@keymaster/plugin-market/database";
 import { p2pkhSqliteDomain } from "@keymaster/plugin-p2pkh/coordinator";
 import { aiSqliteDomain } from "@keymaster/plugin-ai/database";
 import { msfileSqliteDomain, bitfsSqliteDomain } from "@keymaster/plugin-msfile/coordinator";
@@ -16,7 +15,6 @@ export const SQLITE_DOMAIN_DEFINITIONS: readonly SqliteDomainDefinition[] = Obje
   satSqliteDomain,
   vaultSqliteDomain,
   protocolSqliteDomain,
-  appsSqliteDomain,
   p2pkhSqliteDomain,
   aiSqliteDomain,
   msfileSqliteDomain,

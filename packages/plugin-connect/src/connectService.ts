@@ -13,6 +13,8 @@ import type { BuiltPayment } from "./paymentInterpreters/types.js";
 import { verifyLoginPublicationProof, PublicationProofValidationError } from "./publicationProof.js";
 import { projectNetworkIdentity, sameNetworkIdentity, type NetworkIdentity } from "@keymaster/contracts";
 import { requireUnlockedWalletIdentity, traceDev, assertMsFileFileName, MsFileVolumeError } from "@keymaster/contracts";
+import { compareAppVersions } from "app-manifest-protocol";
+import { launchRecordKey } from "./storage/protocolStorageRepository.js";
 import { createProviderDispatch } from "./providerDispatch.js";
 import { KeymasterConnectReceiver, type ReceiverRequest } from "keymaster-connect/server";
 import type * as ConnectPublic from "keymaster-connect/protocol";
@@ -316,9 +318,44 @@ export interface ConnectServiceDeps {
    * 设计缘由：mode 在启动期由 URL `?boot=appView` 一次性解析；service
    * 不再次解析——避免 URL 被中途篡改。
    */
-  bootMode?: "connect" | "appView";
+  bootMode?: "connect" | "appView" | "sandbox";
+  /**
+   * 沙箱实例身份（仅 bootMode=sandbox）：来自宿主已验证应用单与实例认领，
+   * 不是应用自报。login 直接以此为已验证身份（无 URL 证明），会话受众为
+   * 逻辑 aud `keymaster-app:<appPublicKeyHex>`。
+   */
+  sandboxIdentity?: {
+    instanceId?: string;
+    appPublicKeyHex: string;
+    appVersion: string;
+    name: string;
+    description: string;
+    manifestSeedHashHex: string;
+    manifestRaw: Uint8Array;
+  };
+  /**
+   * apps.launch 宿主实现：验证应用单、版本下限、实例仲裁、完整获取启动
+   * 资源并在调用方所属钱包窗口建立沙箱实例。失败以带 code 的错误抛出
+   * （apps_launch_* 码），由服务映射为协议错误。
+   */
+  sandboxLaunch?: (input: {
+    manifestRaw?: Uint8Array;
+    manifestSeedHashHex?: string;
+    callerAppPublicKeyHex?: string;
+    signal?: AbortSignal;
+  }) => Promise<{ status: "launched" | "focused"; appPublicKeyHex: string; manifestSeedHashHex: string }>;
+  /**
+   * 沙箱窗口桥（仅宿主装配注入）：按来源窗口找到所属钱包页面，
+   * 在该页面创建沙箱 iframe 并经端口顺序交付已验证文件。
+   */
+  sandboxBridge?: {
+    ownerForSource(source: unknown): string | undefined;
+    openSandbox(owner: string, request: { instanceId: string; title: string; aud: string; cfg: import("keymaster-connect/sandbox").SandboxLoaderConfig }): Promise<{ sourceId: string }>;
+    startSandbox(owner: string, request: { sourceId: string; instanceId: string }): void;
+    sendSandboxFile(owner: string, request: { sourceId: string; instanceId: string; seedHashHex: string; mime: string; bytes: ArrayBuffer }): Promise<void>;
+    closeSandbox(owner: string, request: { sourceId: string; instanceId: string }): void;
+  };
   /** 主钱包接管新 App 的独立 Receiver/运行上下文，不经窗口 bootstrap。 */
-  focusExistingApplication?: (input: LaunchAppViewInput) => { appUrl: string; external?: boolean } | undefined;
   getApplicationOpenMode?: () => import("@keymaster/contracts").ApplicationOpenMode;
   reserveApplicationView?: (input: { id: string; title: string; origin: string; mode: import("@keymaster/contracts").ApplicationOpenMode; onClose(): void }) => import("@keymaster/contracts").ApplicationView;
   acceptApplicationLaunch?: (payload: AppBootstrapPayload, source: Window, view: import("@keymaster/contracts").ApplicationView) => Promise<void>;
@@ -334,6 +371,10 @@ export interface ConnectServiceDeps {
   /** 接收端确认应用身份后通知主钱包宿主；身份信息不从未验证消息直接展示。 */
   applicationIdentified?: (origin: string, appPublicKeyHex: string, verifiedUrl?: string,display?:{name:string;description:string;icon:string}, publication?:import("@keymaster/contracts").AppSourceEntry) => Promise<void>;
   applicationSessionEstablished?: (origin: string, appPublicKeyHex: string, verifiedUrl?: string, display?: { name: string; description: string; icon: string }, publication?: import("@keymaster/contracts").AppSourceEntry) => void;
+  /** 同公钥运行占用检查：同步原子声明，冲突时抛错拒绝新的 Connect 认证（Files 自身实例登录除外）。 */
+  assertAppLoginAllowed?: (appPublicKeyHex: string, sandboxInstanceId?: string) => void;
+  /** 认证在占用声明后失败时释放本次临时占用（宿主核对占用者后才删除）。 */
+  releaseAppLoginClaim?: (appPublicKeyHex: string, sandboxInstanceId?: string) => void;
   /** 永久活动记录变更通知（仅标识与修订信号，不含报文正文），供详情页增量刷新。 */
   onActivityChanged?: (change: { applicationKey?: string; sessionId: string; operationId?: string }) => void;
 
@@ -617,7 +658,7 @@ export class ConnectServiceImpl implements ConnectService {
    *     解析一次并通过 deps.bootMode 注入；service 不再二次解析 URL。
    *   - 缺省 `connect`。
    */
-  private readonly bootModeValue: "connect" | "appView";
+  private readonly bootModeValue: "connect" | "appView" | "sandbox";
 
   /**
    * 当前 appView 上下文；仅在 appView mode + bootstrap 成功后非空。
@@ -771,7 +812,9 @@ export class ConnectServiceImpl implements ConnectService {
     this.historyAvailableFlag = Boolean(deps.storageRepository);
     this.bootModeValue = deps.bootMode ?? "connect";
     this.receiver = new KeymasterConnectReceiver({
-      peer: () => this.bootModeValue === "appView"
+      peer: () => this.bootModeValue === "sandbox" && deps.sandboxIdentity
+        ? { mode: "sandbox", source: this.getOpener() as never, aud: `keymaster-app:${deps.sandboxIdentity.appPublicKeyHex.toLowerCase()}` }
+        : this.bootModeValue === "appView"
         ? { mode: "appView", origin: this.currentAppViewContext?.appOrigin ?? "", source: this.currentAppClientSource }
         : { mode: "popup", source: this.getOpener() },
       lifecycle: () => {
@@ -1717,18 +1760,13 @@ export class ConnectServiceImpl implements ConnectService {
     const lifecycle = this.deps.walletState.snapshot();
     const launchKey = JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.activeKeyIdentity?.bsvNetwork, lifecycle.runGeneration,
       input.expectedAppPublicKeyHex ? `app:${input.expectedAppPublicKeyHex.toLowerCase()}` : `url:${url.href}`]);
-    const reusedResult = (appUrl: string, external?: boolean): LaunchAppViewResult => ({ appViewOpened: true, reused: true, ...(external ? { reusedExternal: true as const } : {}), appUrl,
-      networkIdentity: projectNetworkIdentity(wallet.identity), walletPublicKeyHex: wallet.identity.publicKeyHex });
     const pending = this.applicationLaunches.get(launchKey);
     if (pending) {
+      // 同键并发只等待前次打开窗口完成，随后照常打开新网页；同公钥冲突由
+      // Connect 认证阶段的占用检查拒绝，不在此处聚焦或拦截。
       await pending;
       wallet.assertActive();
-      const focused = this.deps.focusExistingApplication?.(input);
-      if (!focused) throw new LaunchAppViewError("open_session_window_failed", "Application closed during launch");
-      return reusedResult(focused.appUrl, focused.external);
     }
-    const existing = this.deps.focusExistingApplication?.(input);
-    if (existing) { wallet.assertActive(); return reusedResult(existing.appUrl, existing.external); }
     // The first invocation reserves a window before its first await, preserving popup activation.
     const work = this.createAppView(input);
     this.applicationLaunches.set(launchKey, work);
@@ -2235,7 +2273,7 @@ export class ConnectServiceImpl implements ConnectService {
    */
   private async acceptRequest(
     event: MessageEvent,
-    parsed: { protocol: ReceiverRequest; id: string; networkIdentity: NetworkIdentity; method: ProtocolMethod; params: MethodParams<ProtocolMethod>; walletGeneration: string; runGeneration: string; bindingId?: string }
+    parsed: { protocol: ReceiverRequest; id: string; networkIdentity: NetworkIdentity; method: ProtocolMethod; params: MethodParams<ProtocolMethod>; walletGeneration: string; runGeneration: string; bindingId?: string; aud?: string }
   ): Promise<void> {
     // origin 切换：触发历史载入 + 立即清空旧 origin 视图（施工单 2026-06-27
     // origin 切换：触发历史载入 + 立即清空旧 origin 视图（施工单 2026-06-27
@@ -2248,18 +2286,22 @@ export class ConnectServiceImpl implements ConnectService {
     //     存活记录的投影"；旧 origin 数据仍保留在 `requestsByRecordId` 里
     //     便于切回，但当前视图只显示新 origin。`loadHistoryForOrigin`
     //     完成后再用 业务文档 历史重建当前 origin 视图。
-    if (this.currentOriginValue !== event.origin) {
-      this.currentOriginValue = event.origin;
+    // 有效来源取 Receiver 的可信受众：网站为真实 origin，沙箱实例为逻辑
+    // aud（keymaster-app:<pubkey>）。会话/信封一律以此为准，浏览器不透明
+    // origin（"null"）不进入会话记录。
+    const effectiveOrigin = parsed.aud ?? event.origin;
+    if (this.currentOriginValue !== effectiveOrigin) {
+      this.currentOriginValue = effectiveOrigin;
       this.feedCommands = this.buildFeedDisplay(
-        this.currentOriginLiveCommands(event.origin)
+        this.currentOriginLiveCommands(effectiveOrigin)
       );
-      void this.loadHistoryForOrigin(event.origin);
+      void this.loadHistoryForOrigin(effectiveOrigin);
     }
 
     const recordId = this.nextRecordId();
     const now = Date.now();
     const source = event.source as Window;
-    const origin = event.origin;
+    const origin = effectiveOrigin;
     const method = parsed.method;
 
     const rec: RequestRecord = {
@@ -2347,7 +2389,22 @@ export class ConnectServiceImpl implements ConnectService {
       // 可信来源；证明 origin 与实际来源不一致、签名无效一律 fail-fast，
       // 不得用受害者证明在另一来源建连。无证明时保持未验证，不继承许可。
       const loginParams = parsed.params as ConnectLoginParams & { publicationProof?: unknown };
-      if (loginParams.publicationProof === undefined) {await this.scheduleFailFastRequest(recordId,"invalid_request","internal_error");return;}
+      if (this.bootModeValue === "sandbox") {
+        // 沙箱身份只来自宿主已验证应用单绑定的实例上下文，不接受页面自报。
+        const identity = this.deps.sandboxIdentity;
+        if (!identity) {await this.scheduleFailFastRequest(recordId,"invalid_request","internal_error");return;}
+        rec.verifiedAppPublicKeyHex = identity.appPublicKeyHex;
+        rec.verifiedDisplay = { name: identity.name, description: identity.description, icon: "" };
+        rec.verifiedPublication = {
+          appVersion: identity.appVersion,
+          appPublicKeyHex: identity.appPublicKeyHex,
+          name: identity.name,
+          description: identity.description,
+          icon: "",
+          urls: [],
+          files: [],
+        };
+      } else if (loginParams.publicationProof === undefined) {await this.scheduleFailFastRequest(recordId,"invalid_request","internal_error");return;}
       if (loginParams.publicationProof !== undefined) {
         try {
           const verified = verifyLoginPublicationProof(loginParams.publicationProof, origin);
@@ -2360,6 +2417,16 @@ export class ConnectServiceImpl implements ConnectService {
           await this.scheduleFailFastRequest(recordId, code, "internal_error");
           return;
         }
+      }
+      // 版本防降级：低于本地已成功使用过的最高签名版本直接拒绝建连。
+      try {
+        if (rec.verifiedAppPublicKeyHex && rec.verifiedPublication && await this.launchFloorViolated(rec.verifiedAppPublicKeyHex, rec.verifiedPublication.appVersion, rec.networkIdentity)) {
+          await this.scheduleFailFastRequest(recordId, "app_version_downgrade", "internal_error");
+          return;
+        }
+      } catch {
+        await this.scheduleFailFastRequest(recordId, "internal_error", "storage_error");
+        return;
       }
       rec.applicationKey = permissionKeyFor(origin,rec.verifiedAppPublicKeyHex);
       await this.bootstrapConnectLoginRecord(rec, parsed.params as ConnectLoginParams);
@@ -2387,6 +2454,16 @@ export class ConnectServiceImpl implements ConnectService {
           await this.scheduleFailFastRequest(recordId, code, "internal_error");
           return;
         }
+      }
+      // 版本防降级（URL 渠道）：低于本地下限拒绝执行。
+      try {
+        if (rec.verifiedAppPublicKeyHex && rec.verifiedPublication && await this.launchFloorViolated(rec.verifiedAppPublicKeyHex, rec.verifiedPublication.appVersion, rec.networkIdentity)) {
+          await this.scheduleFailFastRequest(recordId, "app_version_downgrade", "internal_error");
+          return;
+        }
+      } catch {
+        await this.scheduleFailFastRequest(recordId, "internal_error", "storage_error");
+        return;
       }
       this.setRecordPhase(recordId, "queued");
       rec.enteredPhaseAt = Date.now();
@@ -2461,7 +2538,7 @@ export class ConnectServiceImpl implements ConnectService {
         if (session.appPublicKeyHex) rec.verifiedAppPublicKeyHex = session.appPublicKeyHex;
         if (!this.deps.hostedApplication && this.deps.storageRepository?.putApplication) {
           try {
-            await this.deps.storageRepository.putApplication({ key: rec.applicationKey, origin, name: new URL(origin).host, updatedAt: now });
+            await this.deps.storageRepository.putApplication({ key: rec.applicationKey, origin, name: (() => { try { return new URL(origin).host; } catch { return origin; } })(), updatedAt: now });
           } catch {
             await this.scheduleFailFastRequest(recordId, "internal_error", "storage_error"); return;
           }
@@ -2503,7 +2580,7 @@ export class ConnectServiceImpl implements ConnectService {
     }
     // Payment must first obtain a real frozen preview; its external approval is requested before submit, not at the internal wallet signer.
     // 公开协议已移除 payment.prepare/commit/cancel：SDK 校验层拒绝未知方法，不会进入此处。
-    if (method === "payment.pay" || method === "application.sign_payment" || method === "application.sign_message" || method === "msfile.import" || method === "bitfs.purchase" || method === "bitfs.purchase.open" || method === "bitfs.streamseed.follow") {
+    if (method === "payment.pay" || method === "application.sign_payment" || method === "application.sign_message" || method === "msfile.import" || method === "bitfs.purchase" || method === "bitfs.purchase.open" || method === "bitfs.streamseed.follow" || method === "apps.launch") {
       rec.autoExecuteAfterUnlock = true;
       this.applyManualPhaseDecision(recordId, origin, true);
       return;
@@ -3448,6 +3525,7 @@ export class ConnectServiceImpl implements ConnectService {
     "application.sign_payment": rec => this.executeApplicationPayment(rec),
     "feepool.prepare": async rec => { await this.executeFeepoolPrepareAndFinalize(rec); return null; },
     "feepool.commit": async rec => { await this.executeFeepoolCommitAndFinalize(rec); return null; },
+    "apps.launch": rec => this.executeAppsLaunch(rec),
     "connect.login": rec => this.executeConnectLogin(rec),
     "connect.logout": rec => this.executeConnectLogout(rec),
     "connect.launch": rec => this.executeConnectLaunch(rec),
@@ -4601,6 +4679,124 @@ export class ConnectServiceImpl implements ConnectService {
     return { loginProof: { envelope: toBinaryField(envelope, "application/cbor"), signature: toBinaryField(signature) } };
   }
 
+  /**
+   * 版本下限检查：已验证签名版本低于钱包本地下限时拒绝建连/执行。
+   * 仓储方法缺失（测试替身）时跳过；生产仓储读取失败按错误上报不放行
+   * （由调用方 fail-fast）。返回 true 表示违反下限。
+   */
+  private async launchFloorViolated(appPublicKeyHex: string, version: string, networkIdentity: NetworkIdentity): Promise<boolean> {
+    const repo = this.deps.storageRepository;
+    if (!repo?.getLaunchRecord || !repo.upsertLaunchRecord) return false;
+    const key = launchRecordKey(networkIdentity.bsvNetwork, networkIdentity.publicKeyHex, appPublicKeyHex);
+    const existing = await repo.getLaunchRecord(key);
+    if (!existing?.floorVersion) return false;
+    try {
+      return compareAppVersions(version, existing.floorVersion) < 0;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * 记录一次真实启动成功：同公钥一张卡，只保留最高成功版本的渠道资料，
+   * 同版本合并渠道并更新默认渠道；频次/最近时间只在此处增加（同一绑定
+   * 建立只调用一次）。写失败只记日志，不关闭已运行实例。
+   */
+  /**
+   * 记录一次真实启动成功并返回是否落盘成功。Files 实例由 Sandbox Runtime
+   * 宿主唯一提交，登录路径不写启动记录；
+   * 仓储缺失（测试替身）视为跳过成功，真实写入失败返回 false。
+   */
+  private async recordLaunchSuccess(rec: RequestRecord): Promise<boolean> {
+    const repo = this.deps.storageRepository;
+    const appHex = rec.verifiedAppPublicKeyHex;
+    const version = rec.verifiedPublication?.appVersion;
+    if (!repo?.getLaunchRecord || !repo.upsertLaunchRecord || !appHex || !version) return true;
+    const sandbox = this.bootModeValue === "sandbox" ? this.deps.sandboxIdentity : undefined;
+    if (!sandbox && this.bootModeValue === "sandbox") return false;
+    if (sandbox) {
+      // Files 启动成功的唯一写入者是 Sandbox Runtime 宿主（入口求值完成后提交）；
+      // Connect 登录只做授权，不单独写启动成功、频次与版本下限。
+      return true;
+    }
+    const channel = "url" as const;
+    const display = rec.verifiedDisplay ?? { name: "", description: "", icon: "" };
+    const url = { url: rec.verifiedPublication?.urls.find((u) => u.origin === rec.origin)?.url ?? rec.verifiedPublication?.urls[0]?.url ?? "", display };
+    try {
+      if (repo.commitSuccessfulLaunch) {
+        await repo.commitSuccessfulLaunch({
+          network: rec.networkIdentity.bsvNetwork,
+          walletPublicKeyHex: rec.networkIdentity.publicKeyHex,
+          appPublicKeyHex: appHex,
+          version,
+          channel,
+          ...(url.url ? { url } : {}),
+        });
+        return true;
+      }
+      // 无原子提交能力的仓储替身：旧两步写路径（生产仓储恒提供原子入口）。
+      const key = launchRecordKey(rec.networkIdentity.bsvNetwork, rec.networkIdentity.publicKeyHex, appHex);
+      const existing = await repo.getLaunchRecord(key);
+      const now = Date.now();
+      const floorVersion = existing?.floorVersion && compareAppVersions(existing.floorVersion, version) > 0 ? existing.floorVersion : version;
+      let currentVersion = existing?.currentVersion;
+      let mergedUrl = existing?.removed ? undefined : existing?.url;
+      let mergedFiles = existing?.removed ? undefined : existing?.files;
+      if (!currentVersion || compareAppVersions(version, currentVersion) > 0) {
+        currentVersion = version;
+        mergedUrl = undefined;
+        mergedFiles = undefined;
+      }
+      if (url?.url) mergedUrl = url;
+      await repo.upsertLaunchRecord({
+        appPublicKeyHex: appHex.toLowerCase(),
+        network: rec.networkIdentity.bsvNetwork,
+        walletPublicKeyHex: rec.networkIdentity.publicKeyHex.toLowerCase(),
+        currentVersion,
+        floorVersion,
+        lastChannel: channel,
+        ...(mergedUrl ? { url: mergedUrl } : {}),
+        ...(mergedFiles ? { files: mergedFiles } : {}),
+        successCount: (existing?.removed ? 0 : (existing?.successCount ?? 0)) + 1,
+        lastSuccessAt: now,
+        ...(existing?.lastCommitInstanceId ? { lastCommitInstanceId: existing.lastCommitInstanceId } : {}),
+      });
+      return true;
+    } catch (error) {
+      console.error("Connect launch record write failed", error);
+      return false;
+    }
+  }
+
+  private async executeAppsLaunch(rec: RequestRecord): Promise<ConnectPublic.AppsLaunchResult> {
+    const params = rec.params as ConnectPublic.AppsLaunchParams;
+    const browserVerdict = rec.protocol.userActivation;
+    if (params.userActivation?.isActive !== true || (browserVerdict && browserVerdict.isActive !== true)) {
+      throw protocolError("apps_launch_gesture_required", "apps.launch requires a user gesture");
+    }
+    if (!this.deps.sandboxLaunch) {
+      throw protocolError("apps_launch_unavailable", "Sandbox launching is unavailable in this wallet");
+    }
+    const manifestRaw = params.manifest ? new Uint8Array(params.manifest.bytes) : undefined;
+    try {
+      return await this.deps.sandboxLaunch({
+        ...(manifestRaw ? { manifestRaw } : {}),
+        ...(params.manifestSeedHashHex ? { manifestSeedHashHex: params.manifestSeedHashHex } : {}),
+        callerAppPublicKeyHex: rec.verifiedAppPublicKeyHex ?? rec.applicationKey,
+        signal: rec.protocol.signal,
+      });
+    } catch (error) {
+      const code = (error as { code?: unknown })?.code;
+      if (code === "apps_launch_no_seller" || code === "apps_launch_invalid_manifest" || code === "apps_launch_gesture_required" || code === "apps_launch_unavailable" || code === "app_version_downgrade") {
+        throw protocolError(code, error instanceof Error ? error.message : "apps.launch failed");
+      }
+      if (error instanceof Error && error.name === "AbortError") {
+        throw protocolError("user_rejected", "apps.launch cancelled");
+      }
+      throw error;
+    }
+  }
+
   private async executeConnectLogin(rec: RequestRecord): Promise<ConnectLoginResult> {
     const params = rec.params as ConnectLoginParams;
     const ownerPublicKeyHex = rec.ownerPublicKeyHex;
@@ -4640,6 +4836,8 @@ export class ConnectServiceImpl implements ConnectService {
     };
     // 目录身份与版本检查先于授权提交：applicationIdentified 只做发布验证与目录
     // 归并，抛错时不创建会话、不设置当前授权，也不登记连接。
+    this.deps.assertAppLoginAllowed?.(record.appPublicKeyHex!, this.bootModeValue === "sandbox" ? this.deps.sandboxIdentity?.instanceId : undefined);
+    try {
     await this.deps.applicationIdentified?.(rec.origin,permissionKeyFor(rec.origin,record.appPublicKeyHex),undefined,record.appDisplay,rec.verifiedPublication);
     const loginProof = await this.createLoginProof(record, params.loginChallenge, rec.transportRequestId);
     this.assertWalletRunCurrent(rec);
@@ -4647,6 +4845,12 @@ export class ConnectServiceImpl implements ConnectService {
     await this.deps.storageRepository.putConnectSession(record);
     this.currentAuthorizationId = record.authorizationId;
     this.deps.applicationSessionEstablished?.(rec.origin, record.appPublicKeyHex!, undefined, record.appDisplay, rec.verifiedPublication);
+    if (!await this.recordLaunchSuccess(rec)) {
+      // 必需状态落盘失败：撤销刚建立的会话，不返回成功授权。
+      await this.deps.storageRepository.putConnectSession({ ...record, revokedAt: Date.now() }).catch(() => undefined);
+      this.currentAuthorizationId = undefined;
+      throw protocolError("internal_error", "Launch record persistence failed");
+    }
     return {
       ...loginProof,
       authorizationId: record.authorizationId!,
@@ -4656,6 +4860,11 @@ export class ConnectServiceImpl implements ConnectService {
       resolvedClaims: resolvedClaims,
       resolvedAt: now
     };
+    } catch (error) {
+      // 认证失败：释放本次临时占用（失败页面不关闭也不残留公钥占用）。
+      this.deps.releaseAppLoginClaim?.(record.appPublicKeyHex!, this.bootModeValue === "sandbox" ? this.deps.sandboxIdentity?.instanceId : undefined);
+      throw error;
+    }
   }
 
   /**
@@ -4838,6 +5047,8 @@ export class ConnectServiceImpl implements ConnectService {
     // 目录身份与版本检查先于会话提交：applicationIdentified 只做发布验证与目录
     // 归并，抛错时不写入会话、不消费一次性启动令牌、不设置当前授权，
     // 也不登记连接。
+    this.deps.assertAppLoginAllowed?.(verifiedAppHex);
+    try {
     await this.deps.applicationIdentified?.(rec.origin,verifiedAppHex,record.directoryUrl,rec.verifiedDisplay,rec.verifiedPublication);
     const now = Date.now();
     const loginProof = await this.createLoginProof(session, params.loginChallenge, rec.transportRequestId);
@@ -4848,6 +5059,11 @@ export class ConnectServiceImpl implements ConnectService {
     this.launchTokensByToken.set(params.launchToken, { ...record, consumed: true });
     this.currentAuthorizationId = session.authorizationId;
     this.deps.applicationSessionEstablished?.(rec.origin, verifiedAppHex, record.directoryUrl, rec.verifiedDisplay, rec.verifiedPublication);
+    if (!await this.recordLaunchSuccess(rec)) {
+      await this.deps.storageRepository.putConnectSession({ ...next, revokedAt: Date.now() }).catch(() => undefined);
+      this.currentAuthorizationId = undefined;
+      throw protocolError("internal_error", "Launch record persistence failed");
+    }
     return {
       ...loginProof,
       authorizationId: session.authorizationId!,
@@ -4858,6 +5074,10 @@ export class ConnectServiceImpl implements ConnectService {
       resolvedAt: now,
       ...(session.origin ? { origin: session.origin } : {})
     };
+    } catch (error) {
+      this.deps.releaseAppLoginClaim?.(verifiedAppHex);
+      throw error;
+    }
   }
 
   /* ============== channel.*（施工单 2026-09-02） ==============

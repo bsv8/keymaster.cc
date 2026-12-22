@@ -10,6 +10,10 @@ export function reportLaunchExternal(message: PageMessageSender, result: LaunchA
 /** 启动真实失败时发送本地化错误摘要，不显示底层异常原文。 */
 export function reportLaunchFailure(message: PageMessageSender, translate: Translate, error: unknown): void {
   traceDev("connect.apps", "launch.failed", () => ({ error }));
+  if (error instanceof Error && error.message.includes("已有相同应用在运行")) {
+    message.show("已有相同应用在运行，请先关闭后再试。", "已有相同应用在运行，请先关闭后再试。");
+    return;
+  }
   message.show(translate("connect.appAction.openFailedTitle"), translate("connect.appAction.openFailed"));
 }
 

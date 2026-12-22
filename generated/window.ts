@@ -22,12 +22,10 @@ import factory15 from "../packages/plugin-woc/src/internal/window.js";
 import contract15 from "../packages/plugin-woc/src/public/window.js";
 import factory17 from "../packages/plugin-p2pkh/src/internal/window.js";
 import contract17 from "../packages/plugin-p2pkh/src/public/window.js";
-import factory19 from "../packages/plugin-market/src/internal/window.js";
-import contract19 from "../packages/plugin-market/src/public/window.js";
-import factory21 from "../packages/plugin-ai/src/internal/window.js";
-import contract21 from "../packages/plugin-ai/src/public/window.js";
-import factory22 from "../packages/plugin-db-explorer/src/internal/window.js";
-import contract22 from "../packages/plugin-db-explorer/src/public/window.js";
+import factory19 from "../packages/plugin-ai/src/internal/window.js";
+import contract19 from "../packages/plugin-ai/src/public/window.js";
+import factory20 from "../packages/plugin-db-explorer/src/internal/window.js";
+import contract20 from "../packages/plugin-db-explorer/src/public/window.js";
 import type { PluginContract } from "webloom-framework";
 type Unit = Pick<RuntimeUnitDescriptor, "id" | "runtime" | "provides" | "dependencies" | "permissions">;
 function checked<T extends { capabilities?: readonly CapabilityDescriptor[]; manifest: { id: string; units?: readonly Unit[] }; setup: (...args: never[]) => unknown }>(plugin: T, contract: PluginContract): T {
@@ -61,7 +59,6 @@ export function createPlugins() {
     checked(factory15(), contract15),
     checked(factory17(), contract17),
     checked(factory19(), contract19),
-    checked(factory21(), contract21),
-    checked(factory22(), contract22),
+    checked(factory20(), contract20),
   ] as const);
 }

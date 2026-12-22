@@ -8,7 +8,7 @@ import { Button, PageHeader, Select } from "@keymaster/ui";
 /** 钱包统一的打开方式；落盘成功后才更新界面，不迁移已打开应用。 */
 export function ApplicationDisplaySettings() {
   const { controller: reminders, sound, notification } = useApplicationReminders();
-  const { host, directory, entries, applications } = useAppsModel();
+  const { host, entries, applications } = useAppsModel();
   const { t } = usePluginI18n();
 
   const [busy, setBusy] = useState(false);
@@ -138,7 +138,7 @@ export function ApplicationDisplaySettings() {
       <span>{app.name || t("connect.display.unnamed")}</span>
       <Button type="button" variant="secondary" disabled={busy} onClick={async () => {
         setBusy(true); setError("");
-        try { await directory.deleteApp(app.appPublicKeyHex); }
+        try { await host.removeLaunchCard?.(app.appPublicKeyHex); }
         catch { setError(t("connect.display.deleteFailed")); }
         finally { setBusy(false); }
       }}>{t("connect.display.delete")}</Button>

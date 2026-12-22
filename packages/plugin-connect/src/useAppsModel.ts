@@ -1,15 +1,17 @@
 import { usePluginI18n } from "@keymaster/runtime";
-import { useAppDirectory } from "./useAppDirectory.js";
 import { useConnectApps } from "./AppContext.js";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type AppDirectoryEntry, type AppLaunchTarget } from "./catalog.js";
+import type { LaunchRecordView } from "@keymaster/contracts";
 import { reportLaunchExternal, reportLaunchFailure } from "./messageFeedback.js";
+import { seedOfBytes } from "app-manifest-protocol";
 
-/** 市场和详情共用目录、历史投影及启动宿主，不复制持久化状态。 */
+/**
+ * 启动器与详情共用视图：卡片只来自钱包本地已验证成功使用记录
+ * （同公钥一张、最高成功版本），不联网同步市场目录、不采购。
+ */
 export function useAppsModel() {
   const { t: translate } = usePluginI18n();
-  const { directory, connect, host, message } = useConnectApps();
-  const { snapshot, reload, loading, loadFailed } = useAppDirectory(directory);
+  const { connect, host, message } = useConnectApps();
   const store = useMemo(() => {
     let current = host.snapshot();
     return { snapshot: () => current, subscribe: (listener: () => void) => {
@@ -18,23 +20,69 @@ export function useAppsModel() {
     } };
   }, [host]);
   const applications = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
-  const [busy, setBusy] = useState(false);
-  const launching = useRef(false);
-  const entries: AppDirectoryEntry[] = [...snapshot.entries];
-  for (const app of applications.applications) {
-    if (snapshot.deletedKeys.includes(app.key) || entries.some(entry => entry.appPublicKeyHex === app.key)) continue;
-    entries.push({ appVersion:app.publication?.appVersion??"", appPublicKeyHex: app.key, name: app.display?.name ?? app.name, description: app.display?.description, icon: app.display?.icon, urls: app.verifiedUrl && app.display ? [{ url: app.verifiedUrl, origin: new URL(app.verifiedUrl).origin, display: app.display }] : [], files: [], favorite: snapshot.favoriteKeys.includes(app.key) });
-  }
-  async function open(target: AppLaunchTarget) {
-    if (launching.current) return;
-    launching.current = true; setBusy(true);
+  const [busyKey, setBusyKey] = useState<string>();
+  const launching = useRef(new Set<string>());
+
+  const entries: LaunchRecordView[] = applications.launchRecords ?? [];
+
+  async function run(key: string, start: () => Promise<unknown>) {
+    if (launching.current.has(key)) return;
+    launching.current.add(key);
+    setBusyKey(key);
     try {
-      const result = await connect.launchAppView({ appOrigin: new URL(target.url).origin, appUrl: target.url, expectedAppPublicKeyHex: target.expectedAppPublicKeyHex });
-      // 应用已在钱包外打开时不新建钱包内视图，弹窗只提示继续在外部使用。
-      reportLaunchExternal(message, result, translate);
+      const result = await start() as { reused?: boolean; reusedExternal?: boolean } | undefined;
+      if (result) reportLaunchExternal(message, result as never, translate);
+    } catch (error) {
+      reportLaunchFailure(message, translate, error);
+    } finally {
+      launching.current.delete(key);
+      setBusyKey(undefined);
     }
-    catch (error) { reportLaunchFailure(message, translate, error); }
-    finally { launching.current = false; setBusy(false); }
   }
-  return { directory, host, message, snapshot, reload, loading, loadFailed, applications, entries, busy, setBusy, open };
+
+  async function openUrl(url: string, expectedAppPublicKeyHex?: string) {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+      if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("invalid");
+    } catch {
+      message.show(translate("connect.launcher.invalidUrl"), translate("connect.launcher.invalidUrl"));
+      return;
+    }
+    await run(expectedAppPublicKeyHex?.toLowerCase() ?? `url:${parsed.href}`, () =>
+      connect.launchAppView({ appOrigin: parsed.origin, appUrl: parsed.href, ...(expectedAppPublicKeyHex ? { expectedAppPublicKeyHex } : {}) }),
+    );
+  }
+
+  async function openFiles(manifestSeedHashHex: string, appPublicKeyHex?: string) {
+    await run(appPublicKeyHex?.toLowerCase() ?? `files:${manifestSeedHashHex.toLowerCase()}`, () =>
+      connect.launchAppView({ appOrigin: "", appUrl: "", manifestSeedHashHex, ...(appPublicKeyHex ? { expectedAppPublicKeyHex: appPublicKeyHex } : {}) }),
+    );
+  }
+
+  /** 打开卡片默认渠道（同版本默认 = 上次成功渠道）。 */
+  async function openManifestBytes(bytes: Uint8Array) {
+    await run(`files:${seedOfBytes(bytes).seedHashHex}`, () =>
+      connect.launchAppView({ appOrigin: "", appUrl: "", manifestBytes: bytes }),
+    );
+  }
+
+  async function openRecord(record: LaunchRecordView) {
+    if (record.channel === "files" && record.manifestSeedHashHex) {
+      await openFiles(record.manifestSeedHashHex, record.appPublicKeyHex);
+    } else if (record.url) {
+      await openUrl(record.url, record.appPublicKeyHex);
+    }
+  }
+
+  async function removeCard(key: string) {
+    try {
+      await host.removeLaunchCard?.(key);
+      message.show(translate("connect.launcher.removed"), translate("connect.launcher.removed"));
+    } catch {
+      message.show(translate("connect.market.saveFailed"), translate("connect.market.saveFailed"));
+    }
+  }
+
+  return { host, message, applications, entries, busyKey, openUrl, openFiles, openManifestBytes, openRecord, removeCard };
 }

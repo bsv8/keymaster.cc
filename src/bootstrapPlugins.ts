@@ -4,7 +4,6 @@ import { coordinatorClientBindings } from "./assembly/coordinatorClientBindings.
 // src/bootstrapPlugins.ts
 // 全部插件由依赖图登记和启动；阶段只描述页面可观察的启动状态。
 
-import { marketPrivateCapabilities, marketPrivateSlotBindings } from "./assembly/marketPrivateCapabilities.js";
 import { settingsPrivateCapabilities, settingsPrivateSlotBindings } from "./assembly/settingsPrivateCapabilities.js";
 import { isBitfsControl, APPLICATION_BOOTSTRAP_READY_CAPABILITY, COORDINATOR_ACTIVITY_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, VAULT_SERVICE_CAPABILITY, type PluginManifest, type SessionCoordinatorClient, type VaultCoordinatorControl, type BackgroundCoordinatorControl, type P2pkhCoordinatorControl, type WocCoordinatorControl, type MsFileCoordinatorControl, type SatCoordinatorControl, type PluginPermission, type RuntimeIdentityTransition } from "@keymaster/contracts";
 import { createPluginDatabaseRegistry } from "./assembly/pluginDatabases.js";
@@ -496,8 +495,8 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
   }, () => createPluginHost({
     initialI18nResources: [SHELL_RESOURCES],
     i18nDebug: !isProd,
-    privateCapabilities: [...connectPrivateCapabilities(), ...marketPrivateCapabilities(), ...settingsPrivateCapabilities()],
-    runtimeSlotBindings: { ...connectPrivateSlotBindings("default"), ...marketPrivateSlotBindings("default"), ...settingsPrivateSlotBindings("default") },
+    privateCapabilities: [...connectPrivateCapabilities(), ...settingsPrivateCapabilities()],
+    runtimeSlotBindings: { ...connectPrivateSlotBindings("default"), ...settingsPrivateSlotBindings("default") },
     capabilities: [...coordinatorClientBindings(pluginId => createPluginCoordinatorFacade(coordinatorClient, pluginId))],
     // 真实 RuntimeHandle 在 WindowApp 建立后再 attach；Host 创建阶段不读取
     // Worker、不会把尚未完成的远端目录当成本地 capability。

@@ -32,12 +32,22 @@ if (process.env.KEYMASTER_TESTNET !== undefined) {
 const connectPrivateGrant = randomBytes(32).toString("hex");
 /** Vite preview 不读取 Pages 的 `_headers` 文件；仅给真实媒体 SW 补部署响应头。 */
 function msFilePreviewHeaders(): Plugin {
+  const applyCarrierHeader = (request: { url?: string }, response: { setHeader: (name: string, value: string) => void }) => {
+    if (request.url?.split("?", 1)[0] === "/sandbox-carrier.html") {
+      response.setHeader("Content-Security-Policy", "frame-src 'none'");
+      response.setHeader("Cache-Control", "no-cache");
+    }
+  };
   return {
     name: "keymaster-msfile-preview-headers",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => { applyCarrierHeader(request, response); next(); });
+    },
     configurePreviewServer(server) {
       server.middlewares.use((request, response, next) => {
         response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
         response.setHeader("X-Frame-Options", "DENY");
+        applyCarrierHeader(request, response);
         const pathname = request.url?.split("?", 1)[0];
         if (pathname === "/msfile-media-sw.js") {
           response.setHeader("Content-Type", "application/javascript; charset=utf-8");
@@ -66,7 +76,6 @@ export default defineConfig({
   define: {
     __KEYMASTER_PRODUCT_SERVICES__: "true",
     __KEYMASTER_CONNECT_PRIVATE_GRANT__: JSON.stringify(connectPrivateGrant),
-    __KEYMASTER_MARKET_PRIVATE_GRANT__: JSON.stringify(randomBytes(32).toString("hex")),
     __KEYMASTER_SETTINGS_PRIVATE_GRANT__: JSON.stringify(randomBytes(32).toString("hex")),
 
   },

@@ -20,6 +20,7 @@ export default definePluginContract({
   runtime: "shared-worker",
   scopeKind: "storage",
   connect: { providerMethods: [
+    "apps.launch",
     "domain.profiles",
     "domain.get_public_key",
     "chain.get_height",

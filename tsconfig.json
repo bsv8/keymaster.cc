@@ -41,9 +41,6 @@
       "path": "./packages/plugin-sat-subscription"
     },
     {
-      "path": "./packages/plugin-market"
-    },
-    {
       "path": "./packages/msfile-media"
     },
     {
