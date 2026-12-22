@@ -36,7 +36,7 @@ function ownerOperation(
 export function createConnectChannelRuntime(
   coordinator: Pick<ConnectCoordinatorControl, "channelOperation"> & {
     subscribePublic(listener: (event: ChannelMessageReceivedEventData) => void): () => void;
-    sessionEpoch(): string;
+    runGeneration(): string;
   }
 ): ConnectChannelRuntime {
   return {
@@ -67,7 +67,7 @@ export function createConnectChannelRuntime(
     },
     subscribe: (handler: (event: ChannelMessageReceivedEvent) => void): (() => void) =>
       coordinator.subscribePublic(({ channel, publisherPublicKeyHex, messageId, content }) => {
-        handler({ channel, publisherPublicKeyHex, messageId, content, sessionEpoch: coordinator.sessionEpoch() });
+        handler({ channel, publisherPublicKeyHex, messageId, content, runGeneration: coordinator.runGeneration() });
       }),
   };
 }

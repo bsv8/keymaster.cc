@@ -1,15 +1,18 @@
 // 单 Key 钱包生命周期服务。
 //
-// 这是「创建/导入、解锁、锁定、改密、改名、导出 KeyHold、重置」的唯一实现，
+// 这是「创建/导入、解锁、锁定、退出、改密、改名、导出 KeyHold、重置」的唯一实现，
 // 由 Coordinator Worker 持有。页面只能通过受限命令驱动它，拿不到私钥、
 // 也不决定写入授权。
 //
 // 三个关键约束在这里落地：
-//   - 初始化是**一次** WalletStore.batch：最终 Key 和网络文件同事务提交，事务完成才算成功；取消或失败不留半成品。
-//   - 每个句柄绑定钱包身份世代、会话 epoch 和 Worker 运行世代；重置、锁定和
-//     Worker 重启都会改变其中一项，旧句柄和迟到结果在这里被拒绝。
-//   - 重置先撤销授权，再原子清空新格式数据；失败不报告完成，且旧授权不因
-//     失败而自动恢复。
+//   - 初始化是**一次**条件提交：标准 KeyHold 与启动库实例绑定同事务落盘，
+//     事务完成才算成功；取消或失败不留半成品；
+//   - 每个句柄绑定统一运行代次（由 Coordinator 在建立会话时签发）：建立/
+//     终止钱包运行、重置、退出与 Worker 重启都会换代，旧句柄和迟到结果在
+//     这里被拒绝；遮罩、改密、改名不换代；
+//   - 退出只条件删除当前 Key 与绑定，业务数据按网络与公钥保留；重置先
+//     撤销授权，再按清理意图逐库删除，失败不报告完成、旧授权不自动恢复。
+//   - 运行网络不来自草稿或文件，由装配注入的本次运行值决定。
 
 import type {
   StorageErrorCode,
@@ -23,37 +26,35 @@ import type {
   WalletUnlockResult,
   WalletUserFacingError,
 } from "@keymaster/contracts";
-import {
-  validateBsvNetwork,
-  KEYHOLD_LIMITS,
-} from "@keymaster/contracts";
+import { KEYHOLD_LIMITS } from "@keymaster/contracts";
 import * as secp256k1 from "@noble/secp256k1";
 import type { WalletVaultLifecycleStore } from "@keymaster/contracts/storage-internal";
 import type { WalletKeyRepository } from "./walletKeyRepository.js";
 import { createKeyHoldDocument, serializeKeyHoldDocument, serializeVaultFiles, parseKeyHoldDocument } from "./keyholdDocument.js";
 import { StorageRuntimeError, storageErrorCode } from "@keymaster/contracts/storage-internal";
 
-/** 解锁后建立的会话世代前缀。 */
-const SESSION_EPOCH_PATTERN = /^[0-9a-f-]{36}$/u;
-
 export interface WalletLifecycleDeps {
   /** 正式本地介质。 */
   store: WalletVaultLifecycleStore;
-  /** 固定路径的单 Key 仓储；只用于解锁、改密、改名和导出。 */
+  /** 固定路径的单 Key 仓储；只用于解锁、退出、改密、改名和导出。 */
   keys: WalletKeyRepository;
-  /** 生成会话 epoch。 */
-  generateSessionEpoch: () => string;
+  /** 本次运行网络（装配边界统一解析；dev 固定测试网）。 */
+  network: () => import("@keymaster/contracts").BsvNetwork;
   /** 生成公开地址（用于 Key 摘要展示）。 */
   deriveAddress: (publicKeyHex: string, bsvNetwork: import("@keymaster/contracts").BsvNetwork) => string | undefined;
   /**
    * 撤销运行期授权。
    *
-   * 重置与锁定必须先撤销会话、grant 与任务权限，再动数据；否则迟到的写入
+   * 重置与退出必须先撤销会话、grant 与任务权限，再动数据；否则迟到的写入
    * 可能在清空之后落到新钱包里。
    */
-  revokeGrants: (reason: "lock" | "reset") => void;
-  /** 授予全新运行期绑定（会话 epoch 变化）。 */
-  establishSession: (input: { sessionEpoch: string; walletGeneration: string; publicKeyHex: string }) => void;
+  revokeGrants: (reason: "lock" | "reset" | "exit") => void;
+  /**
+   * 授予全新运行期绑定并返回该运行的统一运行代次。代次由 Coordinator
+   * 集中签发：每次建立钱包运行都换代（即使同一把 Key、同一 Worker），
+   * Vault 不自行生成世代。
+   */
+  establishSession: (input: { publicKeyHex: string }) => string;
   /**
    * Coordinator Worker 内部回调：在私钥被清零之前接管一份副本。
    *
@@ -69,22 +70,17 @@ export interface WalletLifecycleDeps {
     identity: import("@keymaster/contracts").KeyIdentity;
     privateKeyBytes: Uint8Array;
     publicKeyHex: string;
-    walletGeneration: string;
-    sessionEpoch: string;
+    runGeneration: string;
   }) => void;
   /** 广播生命周期事件给各 Tab。 */
   publish: (event: WalletLifecycleEvent) => void;
   /** 当前时钟；可注入以便测试。 */
   now?: () => number;
-  /** 当前运行世代。 */
+  /** 当前运行代次（Coordinator 权威值）。 */
   runGeneration: () => string;
-  /** 当前会话 epoch；锁定状态下为空串。 */
-  currentSessionEpoch: () => string;
+  /** 当前运行代次快照；锁定状态下仍由 Coordinator 持有（无钱包运行时为启动占位值）。 */
+  currentRunGeneration: () => string;
   /** 删除一个已撤销 App 的独立目录；只作用于该目录。 */
-}
-
-function encode(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(value));
 }
 
 function privateKeyFromHex(hex: string): Uint8Array {
@@ -127,42 +123,27 @@ function userFacingError(input: {
 
 /** 构造绑定新钱包引擎的生命周期服务。 */
 export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletLifecycleService & {
-  /** 当前钱包身份世代；未初始化时为空串。 */
-  walletGeneration(): string;
-  /** 校验某个 grant 的世代是否仍然是当前的。 */
-  isGrantLive(input: { walletGeneration: string; sessionEpoch: string; runGeneration: string }): boolean;
+  /** 校验某个 grant 的运行代次是否仍然是当前的。 */
+  isGrantLive(input: { runGeneration: string }): boolean;
 } {
   const now = deps.now ?? (() => Date.now());
   const listeners = new Set<(event: WalletLifecycleEvent) => void>();
-  let walletGeneration = "";
 
   const emit = (event: WalletLifecycleEvent): void => {
     for (const listener of [...listeners]) listener(event);
     deps.publish(event);
   };
 
-  function requireWalletGeneration(key: { walletGeneration?: string }): string {
-    // 代次必须来自 network.json 的有效 UUID；缺失或无效判损坏，
-    // 绝不从网络/公钥派生一个看似可信的代次（细则 §二恢复设计）。
-    const generation = key.walletGeneration;
-    if (!generation || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(generation)) {
-      throw new StorageRuntimeError("storage_wallet_corrupt", "Wallet generation is missing or invalid");
-    }
-    return generation;
-  }
-
   async function coldStart(): Promise<WalletColdStartSnapshot> {
     try {
       const file = await deps.keys.read();
-      if (!file) { walletGeneration = ""; return { state: "uninitialized" }; }
-      walletGeneration = requireWalletGeneration(file.document);
-      return { state: "ready", walletGeneration, key: {
-        bsvNetwork: file.document.bsvNetwork, publicKeyHex: file.document.publicKeyHex,
+      if (!file) return { state: "uninitialized" };
+      return { state: "ready", key: {
+        publicKeyHex: file.document.publicKeyHex,
         label: file.document.label, backend: file.backend,
       } };
-    } catch (error) {
-      walletGeneration = "";
-      return { state: "corrupt", reason: error instanceof Error ? error.message : "Wallet Key is unreadable" };
+    } catch {
+      return { state: "corrupt", reason: "Wallet Key is unreadable" };
     }
   }
 
@@ -190,20 +171,21 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
   /**
    * 创建或导入唯一 Key。
    *
-   * 最终 Key 字节在 WalletStore.batch 中原子提交。
-   * 失败或取消时整批 abort，IndexedDB 里不会留下可被当作完整钱包使用的
-   * 半成品。
+   * 最终 Key 字节在装配的单事务中条件提交（Key 与实例绑定）。失败或取消时
+   * 整批 abort，IndexedDB 里不会留下可被当作完整钱包使用的半成品。
    */
   async function initialize(plan: WalletInitializePlan): Promise<WalletInitializeResult> {
     let draft: WalletInitializePlan["firstKey"];
     try {
       draft = plan.firstKey;
-      validateBsvNetwork(draft.bsvNetwork);
       if (!draft || (draft.kind !== "generate" && draft.kind !== "import")) {
         throw new StorageRuntimeError("storage_identity_required", "Wallet draft is invalid");
       }
       if (typeof draft.password !== "string" || draft.password.length === 0) {
         throw new StorageRuntimeError("storage_identity_required", "Key password is required");
+      }
+      if (typeof draft.label !== "string" || draft.label.length === 0) {
+        throw new StorageRuntimeError("storage_identity_required", "Key label is required");
       }
     } catch (caught) {
       return {
@@ -218,10 +200,7 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
       };
     }
 
-    // 已有 Key 的钱包不允许覆盖：只能走重置流程。
-    //
-    // 重置会留下 initialized:false 的 meta 墓碑，那是「有意清空」的证据而不是
-    // 已存在的钱包。若把它当作已有钱包，用户重置后就再也无法创建或导入。
+    // 已有 Key 的钱包不允许覆盖：只能走退出或重置流程（退出后回到未初始化）。
     const existing = await coldStart();
     if (existing.state !== "uninitialized") {
       return {
@@ -230,12 +209,13 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
           phase: "validate",
           code: "storage_conflict",
           summary: "当前钱包已存在唯一 Key。",
-          action: "如需更换身份，请先重置钱包。",
+          action: "如需更换身份，请先退出当前钱包或重置钱包。",
           diagnostic: "wallet meta already exists",
         }),
       };
     }
 
+    const bsvNetwork = deps.network();
     let privateKeyBytes: Uint8Array;
     let format: string;
     let source: string | undefined;
@@ -265,10 +245,9 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
     let keyHoldBytes: Uint8Array;
     let publicKeyHex: string;
     let documentLabel: string;
-    let initialWalletGeneration: string;
     try {
       const document = await createKeyHoldDocument(
-        { bsvNetwork: draft.bsvNetwork, label: draft.label, privateKey: privateKeyBytes },
+        { label: draft.label, privateKey: privateKeyBytes },
         draft.password,
       );
       // 身份一致性校验：派生出的公钥必须与文档声明一致，否则拒绝提交。
@@ -278,7 +257,6 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
       }
       publicKeyHex = document.publicKeyHex;
       documentLabel = document.label;
-      initialWalletGeneration = document.walletGeneration;
       const serialized = serializeKeyHoldDocument(document);
       if (new TextEncoder().encode(serialized).byteLength > KEYHOLD_LIMITS.maxSerializedBytes) {
         throw new StorageRuntimeError("storage_limit_exceeded", "Key hold exceeds its size limit");
@@ -300,8 +278,9 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
 
 
     try {
-      // 唯一的提交边界：固定 Key 与网络文件在 Storage 的事务内条件创建。
-      // 条件创建保证并发初始化只有一个成功，另一方得到 conflict 而不是覆盖。
+      // 唯一的提交边界：标准 Key 与实例绑定在同一事务内条件创建。条件创建
+      // 保证并发初始化只有一个成功，另一方得到 conflict 而不是覆盖。同公钥
+      // 退出后重导时业务库按公钥续用，装配层不得删除既有业务存储。
       await deps.store.initializeKey(serializeVaultFiles(parseKeyHoldDocument(keyHoldBytes)));
     } catch (caught) {
       privateKeyBytes.fill(0);
@@ -324,27 +303,25 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
       };
     }
 
-    walletGeneration = initialWalletGeneration;
-    const sessionEpoch = deps.generateSessionEpoch();
-    // 初始化直接进入已解锁：用户刚设的密码在本会话内有效。
-    deps.establishSession({ sessionEpoch, walletGeneration: initialWalletGeneration, publicKeyHex });
+    // 初始化直接进入已解锁：用户刚设的密码在本会话内有效。运行代次由
+    // Coordinator 在建立会话时集中签发并换代。
+    const runGeneration = deps.establishSession({ publicKeyHex });
     // 提交已经成功；此时才把私钥副本交给 Worker，随后本方法立即清零。
-    // 交接必须是独占副本：Worker 会一直持有它到锁定或换 Key。
+    // 交接必须是独占副本：Worker 会一直持有它到锁定、退出或换 Key。
     deps.adoptUnlockedKey?.({
-      identity: { bsvNetwork: draft.bsvNetwork, publicKeyHex, label: documentLabel, capabilities: [...draft.capabilities], createdAt },
+      identity: { bsvNetwork, publicKeyHex, label: documentLabel, capabilities: [...draft.capabilities], createdAt },
       privateKeyBytes: new Uint8Array(privateKeyBytes),
       publicKeyHex,
-      walletGeneration: initialWalletGeneration,
-      sessionEpoch,
+      runGeneration,
     });
     privateKeyBytes.fill(0);
-    emit({ type: "initialized", walletGeneration: initialWalletGeneration });
-    emit({ type: "unlocked", sessionEpoch, walletGeneration: initialWalletGeneration });
+    emit({ type: "initialized" });
+    emit({ type: "unlocked", runGeneration });
 
     return {
       ok: true,
       key: summarize({
-      bsvNetwork: draft.bsvNetwork,
+      bsvNetwork,
         publicKeyHex,
         label: documentLabel,
         format,
@@ -352,13 +329,12 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
         createdAt,
         ...(source === undefined ? {} : { source }),
       }),
-      walletGeneration: initialWalletGeneration,
     };
   }
 
   /** 用 Key 密码解锁唯一 Key。 */
   async function unlock(password: string): Promise<WalletUnlockResult> {
-    const requestedEpoch = deps.currentSessionEpoch();
+    const requestedRunGeneration = deps.currentRunGeneration();
     const snapshot = await coldStart();
     if (snapshot.state === "unsupported") {
       throw new StorageRuntimeError("storage_wallet_unsupported", "Local wallet schema is newer than this build");
@@ -371,29 +347,23 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
     }
     const unlocked = await deps.keys.unlock(password);
     try {
-      // 密码解密可能与锁定交错；已撤销的解锁请求不得重新建立会话。
-      if (deps.currentSessionEpoch() !== requestedEpoch) throw new StorageRuntimeError("storage_unavailable", "Wallet unlock was revoked by a session transition");
-      const sessionEpoch = deps.generateSessionEpoch();
-      // 每次解锁都换新 epoch：旧 grant、任务和句柄立即失效。
-      deps.establishSession({
-        sessionEpoch,
-        walletGeneration: snapshot.walletGeneration ?? walletGeneration,
-        publicKeyHex: unlocked.document.publicKeyHex,
-      });
+      // 密码解密可能与退出/重置交错；已撤销的解锁请求不得重新建立会话：
+      // 运行代次已被 Coordinator 在封闭入口时轮换。
+      if (deps.currentRunGeneration() !== requestedRunGeneration) throw new StorageRuntimeError("storage_unavailable", "Wallet unlock was revoked by a session transition");
+      const bsvNetwork = deps.network();
+      const runGeneration = deps.establishSession({ publicKeyHex: unlocked.document.publicKeyHex });
       // 认证通过后才把私钥副本交给 Worker；本方法随即清零，不向外泄漏。
       // 交接的是独占副本：下面的 finally 只清零本服务的缓冲区。
       deps.adoptUnlockedKey?.({
-        identity: { bsvNetwork: unlocked.document.bsvNetwork, publicKeyHex: unlocked.document.publicKeyHex, label: unlocked.document.label, capabilities: ["p2pkh"], createdAt: new Date(now()).toISOString() },
+        identity: { bsvNetwork, publicKeyHex: unlocked.document.publicKeyHex, label: unlocked.document.label, capabilities: ["p2pkh"], createdAt: new Date(now()).toISOString() },
         privateKeyBytes: new Uint8Array(unlocked.privateKeyBytes),
         publicKeyHex: unlocked.document.publicKeyHex,
-        walletGeneration: snapshot.walletGeneration ?? walletGeneration,
-        sessionEpoch,
+        runGeneration,
       });
-      emit({ type: "unlocked", sessionEpoch, walletGeneration: snapshot.walletGeneration ?? walletGeneration });
+      emit({ type: "unlocked", runGeneration });
       return {
-        bsvNetwork: unlocked.document.bsvNetwork,
-        sessionEpoch,
-        walletGeneration: snapshot.walletGeneration ?? walletGeneration,
+        bsvNetwork,
+        runGeneration,
         publicKeyHex: unlocked.document.publicKeyHex,
       };
     } finally {
@@ -408,10 +378,25 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
   }
 
   /**
+   * 退出当前钱包：调用方（Coordinator）已在同一生命周期锁内复核身份与运行
+   * 代次、封闭入口、撤销授权并排空写入；这里只做条件删除——Key revision 或
+   * 公钥与读取时不一致就拒绝，绝不删除后来导入的 Key。不写清理意图，
+   * 不删除任何业务存储；同身份重新导入后按网络与公钥续用。
+   */
+  async function exitWallet(): Promise<void> {
+    const file = await deps.keys.read();
+    if (!file) {
+      throw new StorageRuntimeError("storage_not_found", "There is no current wallet to exit");
+    }
+    await deps.store.exitWallet({ publicKeyHex: file.document.publicKeyHex, revision: file.revision });
+    emit({ type: "exited" });
+  }
+
+  /**
    * 只校验 Key 密码，不改变任何状态。
    *
    * 校验路径与 `unlock` 完全一致（同一个 `key.json`、同一套 KeyHold 解密），
-   * 但刻意不做三件事：不换会话世代、不建立会话、不授予任何 grant。解出的
+   * 但刻意不做三件事：不换运行代次、不建立会话、不授予任何 grant。解出的
    * 私钥在方法返回前立刻清零，因此本方法没有「密码验证会顺带解锁」的副作用。
    * 未初始化、损坏或 schema 过新都在这里 fail closed，而不是当成密码错误。
    */
@@ -440,9 +425,8 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
   }
 
   async function rename(label: string): Promise<void> {
-    const updated = await deps.keys.rename(label);
-    walletGeneration = requireWalletGeneration(updated.document);
-    emit({ type: "renamed", label: updated.document.label });
+    await deps.keys.rename(label);
+    emit({ type: "renamed", label });
   }
 
   async function exportKeyHold(recovery?: true): Promise<Uint8Array> {
@@ -460,10 +444,10 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
    *
    * 顺序：先撤销（迟到的写入在任何数据层检查之前就已经被拒）→ 持久化清理
    * 意图（失败不得开始删库）→ 关闭连接并逐库删除确认 → 启动库最后删除
-   * （delete-all）或保留双文件并全量重建插件库（keep-wallet）。中断后冷
-   * 启动先恢复未完成的清理意图，完成前不开放旧钱包。
+   * （delete-all）或保留 Key 与绑定并全量重建业务存储（keep-wallet）。
+   * 中断后冷启动先恢复未完成的清理意图，完成前不开放旧钱包。
    */
-  async function resetWallet(input: { confirmationLabel: string; recovery?: "keep-wallet" | "all" }): Promise<{ walletGeneration: string; clearedAt: string }> {
+  async function resetWallet(input: { confirmationLabel: string; recovery?: "keep-wallet" | "all" }): Promise<{ clearedAt: string }> {
     const snapshot = await coldStart();
     if (snapshot.state === "uninitialized") {
       throw new StorageRuntimeError("storage_not_found", "There is no wallet to reset");
@@ -480,8 +464,7 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
     // 先撤销会话、grant 与任务权限。
     deps.revokeGrants("reset");
     const cleared = await deps.store.resetWallet({ keepWallet: input.recovery === "keep-wallet" });
-    walletGeneration = "";
-    emit({ type: "reset", walletGeneration: cleared.walletGeneration });
+    emit({ type: "reset" });
     return cleared;
   }
 
@@ -492,6 +475,7 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
     unlock,
     verifyPassword,
     lock,
+    exitWallet,
     changePassword,
     rename,
     exportKeyHold,
@@ -500,21 +484,13 @@ export function createWalletLifecycleService(deps: WalletLifecycleDeps): WalletL
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    walletGeneration(): string {
-      return walletGeneration;
-    },
     /**
-     * grant 世代校验。
-     *
-     * 四个绑定项里任意一项与当前不符都判为失效：钱包世代（重置）、会话 epoch
-     * （锁定/解锁）、运行世代（Worker 重启）。
+     * grant 运行代次校验：代次与当前不符（运行终止、退出、重置、身份替换
+     * 或 Worker 重启后已换代）即判失效。持久身份不在此比较——同公钥两网
+     * 或重导续用由存储层按网络与公钥处理，不靠代次分割数据。
      */
-    isGrantLive(input: { walletGeneration: string; sessionEpoch: string; runGeneration: string }): boolean {
-      if (!input.walletGeneration || input.walletGeneration !== walletGeneration) return false;
-      if (!SESSION_EPOCH_PATTERN.test(input.sessionEpoch)) return false;
-      if (input.sessionEpoch !== deps.currentSessionEpoch()) return false;
-      if (input.runGeneration !== deps.runGeneration()) return false;
-      return true;
+    isGrantLive(input: { runGeneration: string }): boolean {
+      return Boolean(input.runGeneration) && input.runGeneration === deps.runGeneration();
     },
   };
 }

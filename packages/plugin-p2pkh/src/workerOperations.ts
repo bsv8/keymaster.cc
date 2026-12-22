@@ -20,7 +20,7 @@ export interface P2pkhWorkerOperationPorts {
  changed(event: {type: "asset.data-changed"; providerId: string; publicKeyHex: string; kinds: string[]; utxoSeqs?: {main?: number; test?: number}}): void;
 }
 export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
- const epoch = () => ports.walletState.snapshot().sessionEpoch;
+ const epoch = () => ports.walletState.snapshot().runGeneration;
  function requestDiagnostic(request: unknown): LogContext | undefined {
   return (request as {diagnostic?: LogContext}).diagnostic;
  }
@@ -56,7 +56,7 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
  function capture(owner: string) {
   const session = ports.walletState.snapshot(), snapshots = ports.domain.snapshots();
   return {snapshots, assertFresh() {const now = ports.walletState.snapshot();
-   if (now.status !== "unlocked" || now.sessionEpoch !== session.sessionEpoch || now.activePublicKeyHex?.toLowerCase() !== owner.toLowerCase()
+   if (now.status !== "unlocked" || now.runGeneration !== session.runGeneration || now.activePublicKeyHex?.toLowerCase() !== owner.toLowerCase()
     || ports.domain.snapshots() !== snapshots) throw new Error("P2PKH operation session revoked"); ports.domain.binding()?.assertActive();}};
  }
  const ensureResources = (owner: string, network: "main" | "test") => ensureWorkerP2pkhResources(ports.database(), owner, network);
@@ -94,13 +94,13 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
     const retained = transactions.assertExact(exact);
     if (retained.state === "accepted" || retained.state === "already-known") {
      logRequest(request, "broadcast.completed", () => ({ submissionId: request.submissionId, txid: retained.txid, status: retained.state, reused: true }), "info");
-     return {requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: {status: retained.state === "already-known" ? "already-known" : "local-confirmed", txid: retained.txid}};
+     return {requestId, runGeneration: epoch(), ack: {status: "ok"}, operationResult: {status: retained.state === "already-known" ? "already-known" : "local-confirmed", txid: retained.txid}};
     }
     captured.assertFresh();
     transactions.beginDispatch(exact);
     const response = await executeWorkerP2pkhBroadcast(requestId, {...request, submission: {...submission, managerAllocationId: submission.managerAllocationId}}, {
      assertFresh: captured.assertFresh, provider: ports.provider() ?? ports.domain.registry()?.getBroadcastProvider("woc", request.network),
-     database: ports.database, sessionEpoch: epoch, abortNotDispatched, publishChanged: ports.changed,
+     database: ports.database, runGeneration: epoch, abortNotDispatched, publishChanged: ports.changed,
     });
     captured.assertFresh();
     const outcome = response.operationResult as {status?: string; providerCode?: string} | undefined;
@@ -120,7 +120,7 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
     } else {
      transactions.outcome({...scope, state: "unknown"});
      if (retained.state === "unknown") {
-       return {requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: {status: "isolated", txid: retained.txid, reason: "prior-dispatch-unresolved"}};
+       return {requestId, runGeneration: epoch(), ack: {status: "ok"}, operationResult: {status: "isolated", txid: retained.txid, reason: "prior-dispatch-unresolved"}};
      }
     }
     ports.changed({type: "asset.data-changed", providerId: "p2pkh", publicKeyHex: request.ownerPublicKeyHex, kinds: ["utxo", "balance", "submission"]});
@@ -133,19 +133,19 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
      if (transactions.read(scope).state === "dispatching") transactions.outcome({...scope, state: "unknown"});
     } catch { /* Revoked runtime or failure before a dispatch attempt. */ }
     logRequest(request, "broadcast.failed", () => ({ submissionId: request.submissionId, error }), "error");
-    return {requestId, sessionEpoch: epoch(), ack: {status: "error", message: `P2PKH broadcast failed: ${error instanceof Error ? error.message : String(error)}`}};
+    return {requestId, runGeneration: epoch(), ack: {status: "error", message: `P2PKH broadcast failed: ${error instanceof Error ? error.message : String(error)}`}};
    }
   });
  }
  async function paymentStatus(requestId: string, request: Request<"p2pkh.payment.status">): Promise<CoordinatorResponse> {
   try {const captured = capture(request.input.ownerPublicKeyHex); captured.assertFresh();
    const result = createP2pkhSubmissionRuntime(ports.database()).paymentStatus(request.input); captured.assertFresh();
-   return {requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: result};
-  } catch (error) {return {requestId, sessionEpoch: epoch(), ack: {status: "error", message: String(error)}};}
+   return {requestId, runGeneration: epoch(), ack: {status: "ok"}, operationResult: result};
+  } catch (error) {return {requestId, runGeneration: epoch(), ack: {status: "error", message: String(error)}};}
  }
  async function protocolCommand(requestId: string, request: Request<"p2pkh.protocol.command">): Promise<CoordinatorResponse> {
   if (!ports.available()) return ports.blocked(requestId);
-  try {const command = request.input, input = command.input; if (request.expectedSessionEpoch !== epoch() || input.network !== ports.network()) throw new Error("Protocol RPC scope changed");
+  try {const command = request.input, input = command.input; if (request.expectedRunGeneration !== epoch() || input.network !== ports.network()) throw new Error("Protocol RPC scope changed");
    const captured = capture(input.ownerPublicKeyHex); captured.assertFresh(); const service = await ports.domain.transfer.ensureProtocol(); captured.assertFresh();
    let result: P2pkhProtocolCommandResult;
    switch (command.type) {
@@ -155,8 +155,8 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
     case "release-submission": await service.executor.releasePreparedSubmission(command.input); result = {type: "release-submission", value: {released: true}}; break;
     case "funding-plan": result = {type: "funding-plan", value: await service.planFundingCommand(command.input)}; break;
    }
-   captured.assertFresh(); return {requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: result};
-  } catch (error) {return {requestId, sessionEpoch: epoch(), ack: {status: "error", message: String(error)}};}
+   captured.assertFresh(); return {requestId, runGeneration: epoch(), ack: {status: "ok"}, operationResult: result};
+  } catch (error) {return {requestId, runGeneration: epoch(), ack: {status: "error", message: String(error)}};}
  }
  async function transferPrepare(requestId: string, request: Request<"p2pkh.transfer.prepare">): Promise<CoordinatorResponse> {
   if (!ports.available()) return ports.blocked(requestId);
@@ -168,11 +168,11 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
    const result = await service.prepareTransfer(input, { diagnostic: requestDiagnostic(request) }); captured.assertFresh();
    logRequest(request, "transfer.prepare.completed", () => ({ previewId: result.previewId, allocationId: result.managerAllocationId }), "info");
    ports.changed({type: "asset.data-changed", providerId: "p2pkh", publicKeyHex: request.input.ownerPublicKeyHex, kinds: ["utxo", "balance"]});
-   return {requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: result};
+   return {requestId, runGeneration: epoch(), ack: {status: "ok"}, operationResult: result};
   } catch (error) {
    logRequest(request, "transfer.prepare.failed", () => ({ error }), "error");
    contractFor(request).contract("keymaster.p2pkh:transfer.failed", () => ({ network: request.input.network, error }), { level: "error" });
-   return {requestId, sessionEpoch: epoch(), ack: {status: "error", message: String(error)}};
+   return {requestId, runGeneration: epoch(), ack: {status: "error", message: String(error)}};
   }
  }
  async function transferSubmit(requestId: string, request: Request<"p2pkh.transfer.submit">): Promise<CoordinatorResponse> {
@@ -182,28 +182,28 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
    const result = await service.submitPreparedTransfer!(request.input.previewId); captured.assertFresh();
    logRequest(request, "transfer.submit.completed", () => ({ submissionId: result.submissionId, txid: result.txid, status: result.status }), "info");
    logTransferOutcome(request, result, ports.network());
-   return {requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: result};
+   return {requestId, runGeneration: epoch(), ack: {status: "ok"}, operationResult: result};
   } catch (error) {
    logRequest(request, "transfer.submit.failed", () => ({ error }), "error");
    contractFor(request).contract("keymaster.p2pkh:transfer.failed", () => ({ network: ports.network(), error }), { level: "error" });
-   return {requestId, sessionEpoch: epoch(), ack: {status: "error", message: String(error)}};
+   return {requestId, runGeneration: epoch(), ack: {status: "error", message: String(error)}};
   }
  }
  async function transferExecute(requestId: string, request: Request<"p2pkh.transfer.execute">): Promise<CoordinatorResponse> {
   if (!ports.available()) return ports.blocked(requestId);
   logRequest(request, "transfer.execute.started", () => ({ network: request.input.network }));
   try {
-   if (request.expectedSessionEpoch !== epoch() || request.input.network !== ports.network()) throw new Error("Transfer RPC scope changed");
+   if (request.expectedRunGeneration !== epoch() || request.input.network !== ports.network()) throw new Error("Transfer RPC scope changed");
    const captured = capture(request.input.ownerPublicKeyHex); captured.assertFresh();
    const service = await ports.domain.transfer.ensure(); captured.assertFresh();
    const result = await service.transfer(request.input, { diagnostic: requestDiagnostic(request) }); captured.assertFresh();
    logRequest(request, "transfer.execute.completed", () => ({ submissionId: result.submissionId, txid: result.txid, status: result.status }), "info");
    logTransferOutcome(request, result, request.input.network);
-   return {requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: result};
+   return {requestId, runGeneration: epoch(), ack: {status: "ok"}, operationResult: result};
   } catch (error) {
    logRequest(request, "transfer.execute.failed", () => ({ error }), "error");
    contractFor(request).contract("keymaster.p2pkh:transfer.failed", () => ({ network: request.input.network, error }), { level: "error" });
-   return {requestId, sessionEpoch: epoch(), ack: {status: "error", message: String(error)}};
+   return {requestId, runGeneration: epoch(), ack: {status: "error", message: String(error)}};
   }
  }
  type Kinds = "p2pkh.transfer.execute" | "p2pkh.utxos.get" | "p2pkh.utxos.refresh" | "p2pkh.broadcast" | "p2pkh.transfer.prepare" | "p2pkh.transfer.submit" | "p2pkh.payment.status" | "p2pkh.protocol.command";
@@ -219,7 +219,7 @@ export function createP2pkhWorkerOperations(ports: P2pkhWorkerOperationPorts) {
    return snapshot(call.requestId, request, request.kind === "p2pkh.utxos.refresh");
   },
   async stale(request, call) {if (request.kind !== "p2pkh.broadcast") return undefined; await abortNotDispatched(request, "stale-session-epoch");
-   return {requestId: call.requestId, sessionEpoch: epoch(), ack: {status: "ok"}, operationResult: {status: "not-dispatched", reason: "stale-session-epoch"}};},
+   return {requestId: call.requestId, runGeneration: epoch(), ack: {status: "ok"}, operationResult: {status: "not-dispatched", reason: "stale-session-epoch"}};},
  });
  return {route, ensureResources, resource, refresh, protocolProtection, snapshot, broadcast, abortNotDispatched, dispose() {}};
 }

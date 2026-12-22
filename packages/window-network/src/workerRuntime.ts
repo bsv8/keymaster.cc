@@ -1,7 +1,7 @@
 import {
   MSFILE_MAX_BLOCK_BYTES, MSFILE_MAX_SEED_BYTES, SAT_SUBSCRIPTION_RESOURCE_LIMITS, type CoordinatorClientRequest, type CoordinatorResponse,
   type WindowP2pExecutorLease, type WindowP2pExecutorError, type WindowP2pIdentitySignResult,
-  type WindowNetworkDomain, type SatWindowLaneOperation, type SatWindowLaneSspRequestEvent, type SessionEpoch,
+  type WindowNetworkDomain, type SatWindowLaneOperation, type SatWindowLaneSspRequestEvent, type RunGeneration,
 } from "@keymaster/contracts";
 import type { WindowP2pExecutorOperation, WindowP2pExecutorConcurrencyConfig } from "@keymaster/contracts/window-p2p";
 import { noiseSigningPayload, peerIdFromPublicKeyBytes, parsePeerId, peerRecordUnsigned, sha256Bytes } from "bitcoin-libp2p/identity";
@@ -34,7 +34,7 @@ interface WindowP2pExecutorInboundBridgePending {
   leaseId: string;
   supplierId: string;
   connectionId: string;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   supplierGeneration: number;
   eventId: string;
   reservedBytes: number;
@@ -51,7 +51,7 @@ export interface ActiveSatInboundHandler {
   /** 真实连接实例编号。 */
   connectionId: string;
   /** 当前 owner 会话代际。 */
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   /** Supplier 配置代际。 */
   supplierGeneration: number;
   /** 传给支持取消的内部操作。 */
@@ -63,10 +63,10 @@ export interface ActiveSatInboundHandler {
 }
 
 export type WindowP2pExecutorRequest = Extract<CoordinatorClientRequest, { kind: "window-p2p.executor.acquire" | "window-p2p.executor.release" | "window-p2p.executor.identity.sign-noise" | "window-p2p.executor.identity.sign-peer-record" }>;
-type ConnectionFence = { supplierId: string; ownerSessionEpoch: string; supplierGeneration: number };
+type ConnectionFence = { supplierId: string; ownerRunGeneration: string; supplierGeneration: number };
 export interface WindowP2pWorkerPorts {
   network: WindowNetworkDomain;
-  session(): { vaultStatus: string; sessionEpoch: string; activePublicKeyHex?: string };
+  session(): { vaultStatus: string; runGeneration: string; activePublicKeyHex?: string };
   configuration(): WindowP2pExecutorConcurrencyConfig;
   admission: { disconnected(peerId: string): boolean; response(requestId: string): CoordinatorResponse };
   signing: {
@@ -144,7 +144,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
       leaseId: lease.leaseId,
       supplierId: event.supplierId,
       connectionId: event.connectionId,
-      ownerSessionEpoch: event.ownerSessionEpoch,
+      ownerRunGeneration: event.ownerRunGeneration,
       supplierGeneration: event.supplierGeneration,
       eventId: event.eventId,
       reservedBytes,
@@ -201,7 +201,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
       eventId: event.eventId,
       supplierId: event.supplierId,
       connectionId: event.connectionId,
-      ownerSessionEpoch: event.ownerSessionEpoch,
+      ownerRunGeneration: event.ownerRunGeneration,
       supplierGeneration: event.supplierGeneration,
       controller: new AbortController(),
       canceled: false,
@@ -217,10 +217,10 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
     return activeSatInboundHandlers.get(activeSatInboundHandlerKey(task)) === task
       && !task.canceled
       && windowP2pExecutorLease?.leaseId === task.leaseId
-      && ports.session().sessionEpoch === task.ownerSessionEpoch
+      && ports.session().runGeneration === task.ownerRunGeneration
       && ports.session().vaultStatus === "unlocked"
       && ports.inbound.request(task.connectionId)?.supplierId === task.supplierId
-      && ports.inbound.request(task.connectionId)?.ownerSessionEpoch === task.ownerSessionEpoch
+      && ports.inbound.request(task.connectionId)?.ownerRunGeneration === task.ownerRunGeneration
       && ports.inbound.request(task.connectionId)?.supplierGeneration === task.supplierGeneration;
   }
 
@@ -308,7 +308,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
           type: "ssp.state";
           supplierId?: unknown;
           connectionId?: unknown;
-          ownerSessionEpoch?: unknown;
+          ownerRunGeneration?: unknown;
           supplierGeneration?: unknown;
           state?: unknown;
         };
@@ -317,7 +317,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
           : undefined;
         if (registration
           && registration.supplierId === stateEvent.supplierId
-          && registration.ownerSessionEpoch === stateEvent.ownerSessionEpoch
+          && registration.ownerRunGeneration === stateEvent.ownerRunGeneration
           && registration.supplierGeneration === stateEvent.supplierGeneration
           && (stateEvent.state === "online" || stateEvent.state === "degraded" || stateEvent.state === "closed")) {
           registration.handler(stateEvent.state);
@@ -337,7 +337,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
       const event = eventValue as SatWindowLaneSspRequestEvent;
       if (typeof event.supplierId !== "string" || typeof event.connectionId !== "string"
         || event.supplierId.length === 0 || event.connectionId.length === 0
-        || typeof event.ownerSessionEpoch !== "string" || event.ownerSessionEpoch.length === 0
+        || typeof event.ownerRunGeneration !== "string" || event.ownerRunGeneration.length === 0
         || !Number.isSafeInteger(event.supplierGeneration) || event.supplierGeneration < 1
         || typeof event.eventId !== "string" || event.eventId.length === 0 || !(event.wire instanceof Uint8Array)) {
         sendSatWindowEventReject(lease, eventValue, windowP2pError("ERR_INVALID_INBOUND_EVENT", "Window P2P inbound SSP event is invalid", "not-sent"));
@@ -415,7 +415,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
 
   function syncWindowP2pExecutorConfig(): Promise<void> {
     const lease = windowP2pExecutorLease;
-    if (!lease?.transportPort || !lease.transportReady || lease.sessionEpoch !== ports.session().sessionEpoch) {
+    if (!lease?.transportPort || !lease.transportReady || lease.runGeneration !== ports.session().runGeneration) {
       return Promise.reject(windowP2pError("ERR_EXECUTOR_UNAVAILABLE", "Window P2P executor is unavailable"));
     }
     if (lease.transportConfigVersion === ports.configuration().version) return Promise.resolve();
@@ -459,12 +459,12 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
   async function requestWindowP2pExecutorOperation(operation: WindowP2pExecutorOperation, signal?: AbortSignal): Promise<unknown> {
     if (operation.laneId !== ports.network) throw windowP2pError("ERR_EXECUTOR_LANE", "Network executor does not own this lane", "not-sent");
     const lease = windowP2pExecutorLease;
-    if (!lease || !lease.transportPort || !lease.transportReady || lease.sessionEpoch !== ports.session().sessionEpoch) {
+    if (!lease || !lease.transportPort || !lease.transportReady || lease.runGeneration !== ports.session().runGeneration) {
       throw windowP2pError("ERR_EXECUTOR_UNAVAILABLE", "Window P2P executor is unavailable");
     }
     await awaitWindowP2pExecutorConfig(signal);
     const currentLease = windowP2pExecutorLease;
-    if (!currentLease || !currentLease.transportPort || !currentLease.transportReady || currentLease.sessionEpoch !== ports.session().sessionEpoch) {
+    if (!currentLease || !currentLease.transportPort || !currentLease.transportReady || currentLease.runGeneration !== ports.session().runGeneration) {
       throw windowP2pError("ERR_EXECUTOR_REVOKED", "Window P2P executor lease is no longer current");
     }
     const dispatchOperation = cloneWindowP2pOperationWire(operation);
@@ -482,7 +482,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
     // reserve 会让出事件循环；期间可能发生 lock、key switch 或 takeover。
     // 不能把已占用的 bridge 预算继续投递到旧 MessagePort。
     const afterReserveLease = windowP2pExecutorLease;
-    if (afterReserveLease?.leaseId !== currentLease.leaseId || afterReserveLease.transportPort !== currentLease.transportPort || afterReserveLease.sessionEpoch !== ports.session().sessionEpoch) {
+    if (afterReserveLease?.leaseId !== currentLease.leaseId || afterReserveLease.transportPort !== currentLease.transportPort || afterReserveLease.runGeneration !== ports.session().runGeneration) {
       releaseWindowP2pExecutorBridgeBytes(reservedBytes);
       throw windowP2pError("ERR_EXECUTOR_REVOKED", "Window P2P executor lease changed before dispatch");
     }
@@ -566,7 +566,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
       ...(typeof value.eventId === "string" ? { eventId: value.eventId } : {}),
       ...(typeof value.supplierId === "string" ? { supplierId: value.supplierId } : {}),
       ...(typeof value.connectionId === "string" ? { connectionId: value.connectionId } : {}),
-      ...(typeof value.ownerSessionEpoch === "string" ? { ownerSessionEpoch: value.ownerSessionEpoch } : {}),
+      ...(typeof value.ownerRunGeneration === "string" ? { ownerRunGeneration: value.ownerRunGeneration } : {}),
       ...(Number.isSafeInteger(value.supplierGeneration) ? { supplierGeneration: value.supplierGeneration } : {}),
     };
   }
@@ -608,11 +608,11 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
     try {
       if (!rawEvent || typeof rawEvent !== "object" || (rawEvent as { type?: unknown }).type !== "ssp.request"
         || typeof event.supplierId !== "string" || typeof event.connectionId !== "string"
-        || typeof event.ownerSessionEpoch !== "string" || !Number.isSafeInteger(event.supplierGeneration)
+        || typeof event.ownerRunGeneration !== "string" || !Number.isSafeInteger(event.supplierGeneration)
         || typeof event.eventId !== "string" || !(event.wire instanceof Uint8Array)) return;
       if (task.canceled) return;
       const registration = ports.inbound.request(event.connectionId);
-      if (!registration || registration.supplierId !== event.supplierId || registration.ownerSessionEpoch !== event.ownerSessionEpoch || registration.supplierGeneration !== event.supplierGeneration) {
+      if (!registration || registration.supplierId !== event.supplierId || registration.ownerRunGeneration !== event.ownerRunGeneration || registration.supplierGeneration !== event.supplierGeneration) {
         sendSatWindowEventReject(lease, event, windowP2pError("ERR_STALE_CONNECTION", "Sat inbound Publish belongs to a stale connection", "not-sent"));
         return;
       }
@@ -640,7 +640,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
       releaseSatInboundHandlerBridge(task);
       try {
         const respond = testSatInboundResponseDispatcher ?? satWindowLaneOperation;
-        await respond({ type: "respondSsp", supplierId: task.supplierId, connectionId: task.connectionId, ownerSessionEpoch: task.ownerSessionEpoch, supplierGeneration: task.supplierGeneration, eventId: task.eventId, wire: asSatWire(response, "Sat inbound response") }, task.controller.signal);
+        await respond({ type: "respondSsp", supplierId: task.supplierId, connectionId: task.connectionId, ownerRunGeneration: task.ownerRunGeneration, supplierGeneration: task.supplierGeneration, eventId: task.eventId, wire: asSatWire(response, "Sat inbound response") }, task.controller.signal);
       } catch (error) {
         if (!task.canceled) {
           sendSatWindowEventReject(lease, event, windowP2pError("ERR_INCOMING_RESPONSE", error instanceof Error ? error.message : "Sat inbound response could not be written", "unknown"));
@@ -713,7 +713,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
       if (windowP2pExecutorLease.clientId === input.clientId && windowP2pExecutorLease.ownerPublicKeyHex === input.ownerPublicKeyHex) {
         windowP2pExecutorLease.acquiredAt = Date.now();
         scheduleWindowP2pExecutorLeaseExpiry(windowP2pExecutorLease.leaseId, windowP2pExecutorLease.acquiredAt);
-        return { ok: true, lease: { leaseId: windowP2pExecutorLease.leaseId, sessionEpoch: windowP2pExecutorLease.sessionEpoch, activePublicKeyHex: windowP2pExecutorLease.ownerPublicKeyHex } };
+        return { ok: true, lease: { leaseId: windowP2pExecutorLease.leaseId, runGeneration: windowP2pExecutorLease.runGeneration, activePublicKeyHex: windowP2pExecutorLease.ownerPublicKeyHex } };
       }
       // 有界 TTL：超过租期视为旧 executor 已死，允许接管。
       if (windowP2pExecutorLease.transportPort || Date.now() - windowP2pExecutorLease.acquiredAt < WINDOW_P2P_EXECUTOR_LEASE_TTL_MS) {
@@ -726,18 +726,18 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
       leaseId,
       clientId: input.clientId,
       ownerPublicKeyHex: input.ownerPublicKeyHex,
-      sessionEpoch: ports.session().sessionEpoch,
+      runGeneration: ports.session().runGeneration,
       activePublicKeyHex: input.ownerPublicKeyHex,
       acquiredAt: Date.now(),
       transportReady: false,
       transportConfigVersion: -1,
     };
     scheduleWindowP2pExecutorLeaseExpiry(leaseId, windowP2pExecutorLease.acquiredAt);
-    return { ok: true, lease: { leaseId, sessionEpoch: windowP2pExecutorLease.sessionEpoch, activePublicKeyHex: input.ownerPublicKeyHex } };
+    return { ok: true, lease: { leaseId, runGeneration: windowP2pExecutorLease.runGeneration, activePublicKeyHex: input.ownerPublicKeyHex } };
   }
 
   function executorIdentityError(requestId: string, message: string, status: "error" | "validation-error" = "error"): CoordinatorResponse {
-    return { requestId, sessionEpoch: ports.session().sessionEpoch, ack: status === "error" ? { status, message, code: "window_p2p_unavailable" } : { status, message } };
+    return { requestId, runGeneration: ports.session().runGeneration, ack: status === "error" ? { status, message, code: "window_p2p_unavailable" } : { status, message } };
   }
 
   function parseUint64Decimal(value: string): bigint {
@@ -748,14 +748,14 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
 
   function currentExecutorPublicKey(): Uint8Array { return ports.signing.publicKey(); }
 
-  function executorLeaseIsCurrent(leaseId: string, actualClientId: string, expectedSessionEpoch: SessionEpoch): WindowP2pExecutorLeaseState {
+  function executorLeaseIsCurrent(leaseId: string, actualClientId: string, expectedRunGeneration: RunGeneration): WindowP2pExecutorLeaseState {
     const lease = windowP2pExecutorLease;
     if (
       lease === undefined ||
       lease.leaseId !== leaseId ||
       lease.clientId !== actualClientId ||
-      lease.sessionEpoch !== expectedSessionEpoch ||
-      lease.sessionEpoch !== ports.session().sessionEpoch ||
+      lease.runGeneration !== expectedRunGeneration ||
+      lease.runGeneration !== ports.session().runGeneration ||
       lease.ownerPublicKeyHex !== ports.session().activePublicKeyHex ||
       lease.activePublicKeyHex !== ports.session().activePublicKeyHex ||
       ports.session().vaultStatus !== "unlocked"
@@ -767,8 +767,8 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
     return lease;
   }
 
-  function assertExecutorIdentityStillCurrent(lease: WindowP2pExecutorLeaseState, actualClientId: string, expectedSessionEpoch: SessionEpoch, publicKeyHex: string): void {
-    const fresh = executorLeaseIsCurrent(lease.leaseId, actualClientId, expectedSessionEpoch);
+  function assertExecutorIdentityStillCurrent(lease: WindowP2pExecutorLeaseState, actualClientId: string, expectedRunGeneration: RunGeneration, publicKeyHex: string): void {
+    const fresh = executorLeaseIsCurrent(lease.leaseId, actualClientId, expectedRunGeneration);
     if (fresh !== lease || fresh.ownerPublicKeyHex !== publicKeyHex || ports.session().activePublicKeyHex !== publicKeyHex) {
       throw new Error("Window P2P executor identity changed during signing");
     }
@@ -779,7 +779,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
     actualClientId: string,
     signal: AbortSignal
   ): Promise<CoordinatorResponse> {
-    const lease = executorLeaseIsCurrent(request.leaseId, actualClientId, request.expectedSessionEpoch);
+    const lease = executorLeaseIsCurrent(request.leaseId, actualClientId, request.expectedRunGeneration);
     const publicKeyHex = ports.session().activePublicKeyHex!;
     const publicKey = currentExecutorPublicKey();
     if (signal.aborted) throw new Error("Window P2P identity signing was cancelled");
@@ -812,10 +812,10 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
     // 在真实浏览器中无法被触发，也就不能证明“等待中的签名”会 fail closed。
     await new Promise<void>((resolve) => setTimeout(resolve, WINDOW_P2P_EXECUTOR_PRE_SIGN_YIELD_MS));
     if (signal.aborted) throw new Error("Window P2P identity signing was cancelled");
-    assertExecutorIdentityStillCurrent(lease, actualClientId, request.expectedSessionEpoch, publicKeyHex);
+    assertExecutorIdentityStillCurrent(lease, actualClientId, request.expectedRunGeneration, publicKeyHex);
 
     const signature = await ports.signing.sign(request, digest, publicKeyHex, signal);
-    assertExecutorIdentityStillCurrent(lease, actualClientId, request.expectedSessionEpoch, publicKeyHex);
+    assertExecutorIdentityStillCurrent(lease, actualClientId, request.expectedRunGeneration, publicKeyHex);
     if (signal.aborted) throw new Error("Window P2P identity signing was cancelled");
     if (request.kind === "window-p2p.executor.identity.sign-peer-record") {
       lease.lastPeerRecordSequence = peerRecordSequence!;
@@ -824,7 +824,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
     scheduleWindowP2pExecutorLeaseExpiry(lease.leaseId, lease.acquiredAt);
     return {
       requestId: request.requestId,
-      sessionEpoch: ports.session().sessionEpoch,
+      runGeneration: ports.session().runGeneration,
       ack: { status: "ok" },
       operationResult: { signatureDer: signature.slice().buffer as ArrayBuffer } satisfies WindowP2pIdentitySignResult
     };
@@ -850,8 +850,8 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
         request.executorPort?.close();
         return executorIdentityError(request.requestId, "Invalid Window network", "validation-error");
       }
-      if (request.expectedSessionEpoch !== ports.session().sessionEpoch) {
-        return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "stale-epoch" } };
+      if (request.expectedRunGeneration !== ports.session().runGeneration) {
+        return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "stale-epoch" } };
       }
       if (request.executorPort && (typeof request.executorPort.postMessage !== "function" || typeof request.executorPort.start !== "function")) {
         try { request.executorPort.close(); } catch { /* malformed transferred value */ }
@@ -860,7 +860,7 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
       const result = acquireWindowP2pExecutorLease({ clientId: actualClientId, ownerPublicKeyHex: request.ownerPublicKeyHex });
       if (!result.ok) {
         try { request.executorPort?.close(); } catch { /* already detached */ }
-        return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "error", message: `Window P2P executor lease rejected: ${result.reason}`, code: "window_p2p_unavailable" } };
+        return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "error", message: `Window P2P executor lease rejected: ${result.reason}`, code: "window_p2p_unavailable" } };
       }
       if (request.executorPort) {
         try {
@@ -871,14 +871,14 @@ export function createWindowP2pWorkerRuntime(ports: WindowP2pWorkerPorts) {
         }
       }
       ports.events.changed();
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "ok" }, operationResult: result.lease };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "ok" }, operationResult: result.lease };
     }
     if (request.kind === "window-p2p.executor.release") {
       if (windowP2pExecutorLease !== undefined && windowP2pExecutorLease.leaseId === request.leaseId && windowP2pExecutorLease.clientId === actualClientId) {
         clearWindowP2pExecutorLeaseLocked();
       }
       ports.events.changed();
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "ok" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "ok" } };
     }
     const controller = new AbortController();
     const key = windowP2pExecutorIdentityRequestKey(actualClientId, request.requestId);

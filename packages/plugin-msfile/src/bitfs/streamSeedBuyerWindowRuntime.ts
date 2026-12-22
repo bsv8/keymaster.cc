@@ -450,7 +450,7 @@ export function createStreamSeedBuyerWindowRuntime(options: BitfsBuyerWindowRunt
       }
       const buyer = task.buyer ?? createNodeBuyer(program, task, quote);
       task.buyer = buyer;
-      const purchaseTasks = await createBitfsPurchaseTasks(database, support.identity().owner, task.nodeSeedHashHex).list();
+      const purchaseTasks = await createBitfsPurchaseTasks(database, support.identity().owner, task.nodeSeedHashHex, () => support.identity().network).list();
       const activeTask = purchaseTasks.some(row => row.state === "active");
       await (activeTask || (task.restored && purchaseTasks.length > 0) ? buyer.resume(task.nodeSeedHashHex, true) : buyer.download(task.nodeSeedHashHex, true));
       const accepted = buyer.registerOffer({

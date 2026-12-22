@@ -10,18 +10,18 @@ import type {
   WindowP2pIdentitySignResult,
   WindowP2pNoiseSignRequest,
   WindowP2pPeerRecordSignRequest,
-  SessionEpoch,
+  RunGeneration,
 } from "@keymaster/contracts";
 
 const UINT64_MAX = (1n << 64n) - 1n;
 
 export interface WindowP2pIdentitySignerRpc {
   windowP2pExecutorSignNoiseStaticKey(
-    request: Omit<WindowP2pNoiseSignRequest, "expectedSessionEpoch"> & { expectedSessionEpoch?: SessionEpoch },
+    request: Omit<WindowP2pNoiseSignRequest, "expectedRunGeneration"> & { expectedRunGeneration?: RunGeneration },
     signal?: AbortSignal
   ): Promise<{ status: string; value?: WindowP2pIdentitySignResult; message?: string }>;
   windowP2pExecutorSignPeerRecord(
-    request: Omit<WindowP2pPeerRecordSignRequest, "expectedSessionEpoch"> & { expectedSessionEpoch?: SessionEpoch },
+    request: Omit<WindowP2pPeerRecordSignRequest, "expectedRunGeneration"> & { expectedRunGeneration?: RunGeneration },
     signal?: AbortSignal
   ): Promise<{ status: string; value?: WindowP2pIdentitySignResult; message?: string }>;
 }
@@ -49,7 +49,7 @@ export class KeymasterWindowP2pIdentitySigner implements TypedSigner {
   private readonly activePublicKeyBytes: Uint8Array;
   private readonly activePublicKeyHex: string;
   private readonly leaseId: string;
-  private readonly sessionEpoch: SessionEpoch;
+  private readonly runGeneration: RunGeneration;
   private readonly rpc: WindowP2pIdentitySignerRpc;
   private closed = false;
   private pending = 0;
@@ -58,12 +58,12 @@ export class KeymasterWindowP2pIdentitySigner implements TypedSigner {
 
   constructor(input: {
     leaseId: string;
-    sessionEpoch: SessionEpoch;
+    runGeneration: RunGeneration;
     activePublicKeyHex: string;
     rpc: WindowP2pIdentitySignerRpc;
   }) {
     this.leaseId = input.leaseId;
-    this.sessionEpoch = input.sessionEpoch;
+    this.runGeneration = input.runGeneration;
     this.activePublicKeyHex = input.activePublicKeyHex;
     this.rpc = input.rpc;
     const bytes = new Uint8Array(input.activePublicKeyHex.length / 2);
@@ -109,7 +109,7 @@ export class KeymasterWindowP2pIdentitySigner implements TypedSigner {
       this.noiseSigns += 1;
       const result = await this.rpc.windowP2pExecutorSignNoiseStaticKey({
         leaseId: this.leaseId,
-        expectedSessionEpoch: this.sessionEpoch,
+        expectedRunGeneration: this.runGeneration,
         noiseStaticPublicKey: staticKey32.slice().buffer
       }, signal);
       if (this.closed) throw new Error("Window P2P identity signer is closed");
@@ -129,7 +129,7 @@ export class KeymasterWindowP2pIdentitySigner implements TypedSigner {
       this.peerRecordSigns += 1;
       const result = await this.rpc.windowP2pExecutorSignPeerRecord({
         leaseId: this.leaseId,
-        expectedSessionEpoch: this.sessionEpoch,
+        expectedRunGeneration: this.runGeneration,
         peerId: record.peerId.toString(),
         addresses: [],
         sequence

@@ -6,12 +6,13 @@ import { AutoLockSettingsSection } from "./AutoLockSettingsSection.js";
 // 唯一钱包 Key 的管理页。
 //
 // 单 Key 本地存储（docs/存储.md）之后，这一页就是"Key 管理"的全部：
-//   - 展示当前 Key 的公开信息与钱包身份世代；
-//   - 改名、改密、导出加密 KeyHold、重置钱包。
+//   - 展示当前 Key 的公开信息（网络由本次运行决定，不写入 Key 文件）；
+//   - 改名、改密、导出加密 KeyHold、退出当前钱包、重置钱包。
 //
-// 它刻意**没有**：Key 列表、新建第二把 Key、切换 Key、删除 Key、导入备份。
-// 替换身份的唯一路径是"重置钱包后重新创建或导入"，而重置会删掉全部本地
-// 钱包数据，所以必须由一个明确的破坏性确认框把关，不能混在普通操作里。
+// 它刻意**没有**：Key 列表、新建第二把 Key、切换 Key、导入备份。
+// 退出当前钱包只移除当前 Key 与启动绑定并保留业务数据（重导同 Key 续用）；
+// 替换身份也可走退出后导入另一把 Key。重置会删掉全部本地钱包数据，必须由
+// 一个明确的破坏性确认框把关，不能混在普通操作里。
 
 import type { PageAdvancedSettings } from "@keymaster/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -27,6 +28,7 @@ import {
 import { VaultChangePasswordModal } from "./VaultChangePasswordModal.js";
 import { VaultKeyHoldExportModal } from "./VaultKeyHoldExportModal.js";
 import { VaultResetWalletModal } from "./VaultResetWalletModal.js";
+import { VaultExitWalletModal } from "./VaultExitWalletModal.js";
 
 export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { resetSettings?: () => Promise<void>; advancedSettings: PageAdvancedSettings }) {
   const [restoring, setRestoring] = useState(false);
@@ -42,6 +44,7 @@ export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { re
   const [exporting, setExporting] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [exitingWallet, setExitingWallet] = useState(false);
   const advancedVisible = useSyncExternalStore(advancedSettings.subscribe, advancedSettings.visible);
   const [savingAdvanced, setSavingAdvanced] = useState(false);
   const [advancedError, setAdvancedError] = useState<string | null>(null);
@@ -72,7 +75,7 @@ export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { re
       .then((key) => { if (!cancelled) {setCurrentLabel(key?.label ?? null);} })
       .catch(() => { if (!cancelled) {setCurrentLabel(null);} });
     return () => { cancelled = true; };
-  }, [vault, publicKeyHex, snapshot.runGeneration, snapshot.walletGeneration, snapshot.sessionEpoch]);
+  }, [vault, publicKeyHex, snapshot.runGeneration]);
 
   async function submitRename() {
     const next = (label ?? currentLabel ?? "").trim();
@@ -117,7 +120,7 @@ export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { re
       <PageHeader
         title={t("vault.currentKey.title", { defaultValue: "通用" })}
         description={t("vault.currentKey.description", {
-          defaultValue: "本 Origin 只保存一把钱包 Key。替换身份需要先重置钱包，那会删除全部本地钱包数据。"
+          defaultValue: "本 Origin 只保存一把钱包 Key。退出当前钱包只移除当前 Key 并保留业务数据；重置钱包会删除全部本地钱包数据。"
         })}
       />
 
@@ -161,6 +164,9 @@ export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { re
             </Button>
             <Button variant="ghost" onClick={() => setChangingPassword(true)}>
               {t("vault.settings.action.changePassword", { defaultValue: "修改密码" })}
+            </Button>
+            <Button variant="ghost" onClick={() => setExitingWallet(true)}>
+              {t("vault.settings.action.exitWallet", { defaultValue: "退出当前钱包" })}
             </Button>
             <Button variant="danger" onClick={() => setResetting(true)}>
               {t("vault.settings.action.resetWallet", { defaultValue: "重置钱包" })}
@@ -237,6 +243,14 @@ export function CurrentKeySettingsPage({ resetSettings, advancedSettings }: { re
           open
           vault={vault as InternalVaultService}
           onClose={() => setChangingPassword(false)}
+        />
+      ) : null}
+
+      {exitingWallet ? (
+        <VaultExitWalletModal
+          open
+          vault={vault as InternalVaultService}
+          onClose={() => setExitingWallet(false)}
         />
       ) : null}
 

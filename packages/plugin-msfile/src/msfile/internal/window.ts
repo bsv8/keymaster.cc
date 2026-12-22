@@ -9,7 +9,7 @@ import { createPublicMsFileService } from "../../publicMsFileService.js";
 import { setupMsFileUriActions } from "../../setupUriActions.js";
 
 import { createMsFileVolumes } from "../../storage/msFileVolumes.js";
-import { createMsFileBucketsForGeneration } from "../../storage/msfileBuckets.js";
+import { createMsFileBucketsForPublicKey } from "../../storage/msfileBuckets.js";
 import { MSFILE_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { createElement } from "react";
 import { MsFileResourceProvider } from "../../MsFileResourceContext.js";
@@ -1444,9 +1444,9 @@ const msfilePluginDefinition = {
     const sqliteClient = () => boundSqlite ??= ownSqliteDatabase(ctx.consumer, ctx.scope);
     let kvPromise: Promise<MsFileBlockKv> | undefined;
     const openKv = () => kvPromise ??= (async () => {
-      const generation = walletState.snapshot().walletGeneration;
-      if (!generation) throw new Error("当前钱包身份不可用，无法打开文件桶存储");
-      return openMsFileKv(generation);
+      const publicKeyHex = walletState.snapshot().activePublicKeyHex;
+      if (!publicKeyHex) throw new Error("当前钱包身份不可用，无法打开文件桶存储");
+      return openMsFileKv(publicKeyHex);
     })();
     // 卷提交与桶扫描共用同一变更处理：通知协调器（卖方索引）+ 同步采集。
     // 独立售价按 Seed 独立存在，变为不可用只退出可售集合、不清价（#11）。
@@ -1455,7 +1455,7 @@ const msfilePluginDefinition = {
     // 跨窗口：扫描在各窗口经同一跨页面排他锁串行完成，先行窗口提交后，后到窗口扫描只复用已登记
     // 文件、不再产生通知，故本窗口变更须广播同钱包世代的其他窗口。接收方只分发给页面订阅者
     // 重查列表，不重复通知协调器、采集上报或卖方索引，也不重新触发磁盘扫描；频道名与消息均
-    // 按 walletGeneration 隔离，世代切换时关闭旧频道并重建。
+    // 按存储公钥隔离，公钥变化（退出后导入另一把 Key）时关闭旧频道并重建。
     type VolumeChange = import("@keymaster/contracts").MsFileVolumeChange;
     const volumeChangeListeners = new Set<(change: VolumeChange) => void>();
     const subscribeVolumeChanges = (listener: (change: VolumeChange) => void): (() => void) => {
@@ -1472,20 +1472,20 @@ const msfilePluginDefinition = {
         ? value.filter((item): item is string => typeof item === "string" && /^[0-9a-f]{64}$/u.test(item))
         : [];
     let volumeChannel: BroadcastChannel | undefined;
-    let volumeChannelGeneration: string | undefined;
+    let volumeChannelPublicKeyHex: string | undefined;
     const closeVolumeChannel = (): void => {
       volumeChannel?.close();
       volumeChannel = undefined;
-      volumeChannelGeneration = undefined;
+      volumeChannelPublicKeyHex = undefined;
     };
-    const syncVolumeChannel = (generation: string | undefined): void => {
-      if (generation === volumeChannelGeneration) return;
+    const syncVolumeChannel = (publicKeyHex: string | undefined): void => {
+      if (publicKeyHex === volumeChannelPublicKeyHex) return;
       closeVolumeChannel();
-      if (!generation || typeof BroadcastChannel !== "function") return;
-      const channel = new BroadcastChannel(`keymaster.msfile.volume.${generation}`);
+      if (!publicKeyHex || typeof BroadcastChannel !== "function") return;
+      const channel = new BroadcastChannel(`keymaster.msfile.volume.${publicKeyHex}`);
       channel.onmessage = (event) => {
-        const data = event.data as { type?: unknown; walletGeneration?: unknown; addedSeedHashes?: unknown; updatedSeedHashes?: unknown; unreferencedSeedHashes?: unknown } | undefined;
-        if (!data || data.type !== "msfile.volume.changed" || data.walletGeneration !== walletState.snapshot().walletGeneration) return;
+        const data = event.data as { type?: unknown; publicKeyHex?: unknown; addedSeedHashes?: unknown; updatedSeedHashes?: unknown; unreferencedSeedHashes?: unknown } | undefined;
+        if (!data || data.type !== "msfile.volume.changed" || data.publicKeyHex !== walletState.snapshot().activePublicKeyHex) return;
         const change: VolumeChange = {
           addedSeedHashes: validSeedHashes(data.addedSeedHashes),
           updatedSeedHashes: validSeedHashes(data.updatedSeedHashes),
@@ -1495,17 +1495,17 @@ const msfilePluginDefinition = {
         dispatchVolumeChange(change);
       };
       volumeChannel = channel;
-      volumeChannelGeneration = generation;
+      volumeChannelPublicKeyHex = publicKeyHex;
     };
-    syncVolumeChannel(walletState.snapshot().walletGeneration);
-    const unsubscribeVolumeChannelSync = walletState.subscribe((snapshot) => syncVolumeChannel(snapshot.walletGeneration));
+    syncVolumeChannel(walletState.snapshot().activePublicKeyHex);
+    const unsubscribeVolumeChannelSync = walletState.subscribe((snapshot) => syncVolumeChannel(snapshot.activePublicKeyHex));
     const broadcastVolumeChange = (change: VolumeChange): void => {
-      syncVolumeChannel(walletState.snapshot().walletGeneration);
-      if (!volumeChannel || !volumeChannelGeneration) return;
+      syncVolumeChannel(walletState.snapshot().activePublicKeyHex);
+      if (!volumeChannel || !volumeChannelPublicKeyHex) return;
       try {
         volumeChannel.postMessage({
           type: "msfile.volume.changed",
-          walletGeneration: volumeChannelGeneration,
+          publicKeyHex: volumeChannelPublicKeyHex,
           addedSeedHashes: [...change.addedSeedHashes],
           updatedSeedHashes: [...change.updatedSeedHashes],
           unreferencedSeedHashes: [...change.unreferencedSeedHashes],
@@ -1526,9 +1526,9 @@ const msfilePluginDefinition = {
       });
     };
     const bucketsPromise = sqliteClient().then(client =>
-      createMsFileBucketsForGeneration({
+      createMsFileBucketsForPublicKey({
         client,
-        generation: () => walletState.snapshot().walletGeneration,
+        publicKeyHex: () => walletState.snapshot().activePublicKeyHex,
         ownerPublicKeyHex: () => walletState.snapshot().activeKeyIdentity?.publicKeyHex,
         // 目录扫描新发现/消失文件的可用性翻转与卷提交同链通知（#10）。
         onAvailabilityChange: async ({ addedSeedHashes, updatedSeedHashes, unreferencedSeedHashes }) => {
@@ -1543,7 +1543,11 @@ const msfilePluginDefinition = {
     const volumes: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(ctx.scope.signal, ctx.instanceId, {
       client: sqliteClient(),
       kv: openKv,
-      generation: () => walletState.snapshot().walletGeneration,
+      publicKeyHex: () => walletState.snapshot().activePublicKeyHex,
+      network: () => {
+        const network = walletState.snapshot().activeKeyIdentity?.bsvNetwork;
+        return network === "main" || network === "test" ? network : undefined;
+      },
       pickWritableBucket: async () => (await bucketsPromise).pickWritableBucket(),
       pickWritableBuckets: async (input) => (await bucketsPromise).listWritableBuckets(input),
       onBlockMismatch: (bucketKey, relativePath) => {

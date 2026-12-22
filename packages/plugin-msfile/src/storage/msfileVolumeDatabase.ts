@@ -7,6 +7,7 @@
 // 崩溃恢复：OPFS/KV 先行、SQLite 发布单事务；未发布内容不可见，
 // 桶内孤儿文件由轮询扫描自然收敛。
 import type {
+  BsvNetwork,
   MsFileCommitInput,
   MsFileCommitResult,
   MsFileDiskStagingBegin,
@@ -56,13 +57,15 @@ const DOMAIN = "msfile";
 export interface MsFileVolumeDeps {
   client: SqliteDomainClient | Promise<SqliteDomainClient>;
   kv: () => Promise<MsFileBlockKv>;
-  generation: () => string | undefined;
+  publicKeyHex: () => string | undefined;
+  /** 当前权威钱包网络；定价筛选只读该网络的独立定价行，缺失时明确失败不回退全网络。 */
+  network?: () => BsvNetwork | undefined;
   pickWritableBucket: () => Promise<{ bucketKey: string; handle: FileSystemDirectoryHandle } | undefined>;
   /** 按尝试顺序的全部可写候选（选桶策略与空间不足回退）；缺省回退单选。 */
   pickWritableBuckets?: (input: { sourcePublicKeyHex?: string; preferAppsDirectory?: boolean }) => Promise<Array<{ bucketKey: string; handle: FileSystemDirectoryHandle }>>;
   /** 实际读块哈希与请求不符时通知（装配层定向重扫该桶该路径并强制重生成）；同步触发即可，不得阻塞读取。 */
   onBlockMismatch?: (bucketKey: string, relativePath: string) => void;
-  seedStore?: (generation: string) => MsFileSeedStoreLike;
+  seedStore?: (publicKeyHex: string) => MsFileSeedStoreLike;
   now?: () => number;
 }
 
@@ -285,9 +288,9 @@ export function createMsFileVolumeDatabase(deps: MsFileVolumeDeps): MsFileVolume
   const importLockName = (importId: string) => `msfile-import-${importId}`;
 
   function seedStore(): MsFileSeedStoreLike {
-    const generation = deps.generation();
-    if (!generation) throw volumeFail("storage", "当前钱包身份不可用，无法访问文件仓");
-    return deps.seedStore ? deps.seedStore(generation) : new MsFileOpfsSeedStore(generation);
+    const publicKeyHex = deps.publicKeyHex();
+    if (!publicKeyHex) throw volumeFail("storage", "当前钱包身份不可用，无法访问文件仓");
+    return deps.seedStore ? deps.seedStore(publicKeyHex) : new MsFileOpfsSeedStore(publicKeyHex);
   }
 
   function releaseImportLock(importId: string): void {
@@ -1109,11 +1112,13 @@ export function createMsFileVolumeDatabase(deps: MsFileVolumeDeps): MsFileVolume
       const pricedSeedHashes = input.pricedSeedHashes;
       const hashQuery = HASH_PATTERN.test(q) ? q : undefined;
 
-      // 定价集合经 BitFS 价格视图（public_bitfs_file_prices_v1）整集读取一次；
-      // 调用方已传入集合时直接使用。价格真值与解释权归 BitFS 域。
+      // 定价集合经 BitFS 价格视图（public_bitfs_file_prices_v1）按当前网络读取一次；
+      // 调用方已传入集合时直接使用。价格真值与解释权归 BitFS 域，另一网络定价不计入。
       let pricedHashSet = pricedSeedHashes;
       if (priced !== undefined && pricedHashSet === undefined) {
-        const rows = await (await db()).query(DOMAIN, "msfile.listPricedSeedHashes");
+        const network = deps.network?.();
+        if (network !== "main" && network !== "test") throw volumeFail("storage", "当前网络不可用，无法按定价筛选文件");
+        const rows = await (await db()).query(DOMAIN, "msfile.listPricedSeedHashes", [network]);
         pricedHashSet = new Set(rows.map((row) => bytesToHex(row.seed_hash as Uint8Array)));
       }
       const priceKnown = (seedHashHex: string): boolean => pricedHashSet?.has(seedHashHex) ?? false;

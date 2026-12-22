@@ -51,11 +51,11 @@ const bitfs = {
       execute: (domain, statementId, params) => getDatabase().then((client) => client.execute(domain, statementId, params)),
       transact: (domain, steps) => getDatabase().then((client) => client.transact(domain, steps)),
       ensureReady: () => getDatabase().then((client) => client.ensureReady()),
-      ensureGeneration: (generation) => getDatabase().then((client) => client.ensureGeneration(generation)),
-      deleteGeneration: (generation) => getDatabase().then((client) => client.deleteGeneration(generation)),
+      ensureForPublicKey: (generation) => getDatabase().then((client) => client.ensureForPublicKey(generation)),
+      deleteForPublicKey: (generation) => getDatabase().then((client) => client.deleteForPublicKey(generation)),
       close: () => resolvedDatabase?.close(),
     };
-    const generation = () => walletState.snapshot().walletGeneration;
+    const publicKeyHex = () => walletState.snapshot().activePublicKeyHex;
     const content = ctx.capability(MSFILE_CONTENT_CAPABILITY);
     const fileService = ctx.capability(MSFILE_SERVICE_CAPABILITY);
     const service = createBitfsWindowSettings(coordinator, ctx.scope.signal);
@@ -65,12 +65,12 @@ const bitfs = {
     });
     const lane = new BitfsP2pLane(() => ctx.optionalCapability(P2PKH_PROTOCOL_SPEND_CAPABILITY));
     const buyer = createBitfsBuyerWindowRuntime({
-      coordinator, service, content, database, generation, lifecycle: ctx.scope.signal,
+      coordinator, service, content, database, publicKeyHex, lifecycle: ctx.scope.signal,
       lane: (operation, signal) => lane.handle(operation, signal),
     });
     lane.buyer = buyer;
     const streamSeedBuyer = createStreamSeedBuyerWindowRuntime({
-      coordinator, service, content, database, generation, lifecycle: ctx.scope.signal,
+      coordinator, service, content, database, publicKeyHex, lifecycle: ctx.scope.signal,
       lane: (operation, signal) => lane.handle(operation, signal),
       programStreamId: seed => streamSeedBuyer.programStreamId(seed),
     });

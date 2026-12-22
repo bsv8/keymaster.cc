@@ -51,7 +51,7 @@ interface ObjectGroup {
  * 右侧为当前对象的四页签。切换对象回到浏览数据第一页；同对象切页签保留分页位置。
  * 分组只用于展示，不改变任何访问权限。
  */
-export function SqliteBrowser({ objects, generation, zh, refresh }: { objects: SqliteDiagObject[]; generation: string; zh: boolean; refresh: number }) {
+export function SqliteBrowser({ objects, publicKeyHex, runGeneration, zh, refresh }: { objects: SqliteDiagObject[]; publicKeyHex: string; runGeneration: string; zh: boolean; refresh: number }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(objects[0]!.name);
   const [collapsed, setCollapsed] = useState<ReadonlySet<SqliteObjectGroupKey>>(new Set());
@@ -138,7 +138,8 @@ export function SqliteBrowser({ objects, generation, zh, refresh }: { objects: S
       <SqliteObjectView
         key={current.type + current.name}
         object={current}
-        generation={generation}
+        publicKeyHex={publicKeyHex}
+        runGeneration={runGeneration}
         zh={zh}
         refresh={refresh}
         objectNames={objectNames}
@@ -148,18 +149,19 @@ export function SqliteBrowser({ objects, generation, zh, refresh }: { objects: S
   </div>;
 }
 
-function SqliteObjectView({ object, generation, zh, refresh, objectNames, onNavigate }: {
+function SqliteObjectView({ object, publicKeyHex, runGeneration, zh, refresh, objectNames, onNavigate }: {
   object: SqliteDiagObject;
-  generation: string;
+  publicKeyHex: string;
+  runGeneration: string;
   zh: boolean;
   refresh: number;
   objectNames: ReadonlySet<string>;
   onNavigate: (name: string) => void;
 }) {
   // refresh 进入依赖：点击刷新时表结构与当前页数据真正重读（状态仍保留，不卸载）。
-  const readInfo = useCallback(() => sqliteInfo(generation, object.name), [generation, object.name, refresh]);
+  const readInfo = useCallback(() => sqliteInfo(publicKeyHex, runGeneration, object.name), [publicKeyHex, runGeneration, object.name, refresh]);
   return <Load read={readInfo} zh={zh}>{info => (
-    <SqliteObjectTabs object={object} info={info} generation={generation} zh={zh} refresh={refresh} objectNames={objectNames} onNavigate={onNavigate} />
+    <SqliteObjectTabs object={object} info={info} publicKeyHex={publicKeyHex} runGeneration={runGeneration} zh={zh} refresh={refresh} objectNames={objectNames} onNavigate={onNavigate} />
   )}</Load>;
 }
 
@@ -172,10 +174,11 @@ const TABS: ReadonlyArray<{ key: SqliteTab; zh: string; en: string }> = [
   { key: "fks", zh: "外键", en: "Foreign keys" },
 ];
 
-function SqliteObjectTabs({ object, info, generation, zh, refresh, objectNames, onNavigate }: {
+function SqliteObjectTabs({ object, info, publicKeyHex, runGeneration, zh, refresh, objectNames, onNavigate }: {
   object: SqliteDiagObject;
   info: SqliteTableInfo;
-  generation: string;
+  publicKeyHex: string;
+  runGeneration: string;
   zh: boolean;
   refresh: number;
   objectNames: ReadonlySet<string>;
@@ -206,7 +209,8 @@ function SqliteObjectTabs({ object, info, generation, zh, refresh, objectNames, 
     </div>
     {tab === "data" && (
       <SqliteDataPage
-        generation={generation}
+        publicKeyHex={publicKeyHex}
+        runGeneration={runGeneration}
         zh={zh}
         name={object.name}
         isView={isView}
@@ -227,8 +231,9 @@ function SqliteObjectTabs({ object, info, generation, zh, refresh, objectNames, 
   </>;
 }
 
-function SqliteDataPage({ generation, zh, name, isView, columns, badges, refresh, trail, setTrail, onOpenCell }: {
-  generation: string;
+function SqliteDataPage({ publicKeyHex, runGeneration, zh, name, isView, columns, badges, refresh, trail, setTrail, onOpenCell }: {
+  publicKeyHex: string;
+  runGeneration: string;
   zh: boolean;
   name: string;
   isView: boolean;
@@ -244,8 +249,8 @@ function SqliteDataPage({ generation, zh, name, isView, columns, badges, refresh
   const afterRowid = current.afterRowid;
   const offset = current.offset;
   const readPage = useCallback(
-    () => sqlitePage(generation, name, { afterRowid, offset, isView }),
-    [generation, name, isView, afterRowid, offset, refresh],
+    () => sqlitePage(publicKeyHex, runGeneration, name, { afterRowid, offset, isView }),
+    [publicKeyHex, runGeneration, name, isView, afterRowid, offset, refresh],
   );
 
   // VIEW 达到偏移上限后禁止继续翻页（Worker 同步返回空页，双重保证不重复同一页）。

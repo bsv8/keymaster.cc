@@ -3,7 +3,7 @@ import { msFileDefaultSellerSettings, msFileReadConcurrencyDefaults, getMsFileBu
 import { buildWindowP2pConcurrencyConfig } from "./executorTransport.js";
 export function createMsFileWorkerProjection(ports: {
   session(): { epoch: string; unlocked: boolean };
-  service(): { describeState(): Omit<CoordinatorMsFileStateEvent, "topic" | "type" | "msfileRevision" | "sessionEpoch"> } | undefined;
+  service(): { describeState(): Omit<CoordinatorMsFileStateEvent, "topic" | "type" | "msfileRevision" | "runGeneration"> } | undefined;
   /** 当前钱包网络；缺省值查询显式传递。创建可能早于钱包就绪，首次需要缺省时才调用。 */
   network(): BsvNetwork;
   configChanged(): Promise<unknown>; pump(): void; publish(event: CoordinatorMsFileStateEvent): void;
@@ -39,7 +39,7 @@ export function createMsFileWorkerProjection(ports: {
       topic: "msfile.state",
       type: "msfile.state.changed",
       msfileRevision,
-      sessionEpoch: ports.session().epoch,
+      runGeneration: ports.session().epoch,
       status: state?.status ?? (ports.session().unlocked ? "unconfigured" : "unavailable"),
       mediaBlockReadConcurrency: state?.mediaBlockReadConcurrency ?? fallbackConcurrency.mediaBlockReadConcurrency,
       globalSeedReadConcurrency: state?.globalSeedReadConcurrency ?? fallbackConcurrency.globalSeedReadConcurrency,

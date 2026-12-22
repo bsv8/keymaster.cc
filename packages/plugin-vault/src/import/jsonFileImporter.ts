@@ -2,7 +2,8 @@
 // 解析 BSV 通用钱包导出的 JSON 格式（handcash/moneybutton/relayx 等），
 // 同时支持 bsv8 加密 JSON envelope（keK-v1 / argon2id / xchacha20poly1305）。
 // 设计缘由：
-//   - 每种 wallet 的 JSON 字段都不同，但都包含私钥或 WIF，我们只挑出 hex/wif 字段。
+//   - 每种 wallet 的 JSON 字段都不同，但都包含私钥 hex，我们只挑出 hex 字段
+//     （WIF 已取消导入：文本 WIF 不再被识别，字段值不是 64 位 hex 即忽略）。
 //   - bsv8 envelope 是加密 JSON，必须走 bsv8 解密逻辑，不能和普通 JSON 一起递归扫描，
 //     否则 ciphertext_hex / salt_hex / nonce_hex 会被误判为私钥候选。
 //   - importer 插件不写 Vault、不调用 vault 内部会话能力 —— bsv8 envelope 解密
@@ -22,14 +23,9 @@ interface JsonCandidate {
   path: string[];
   /** 32 字节 hex。 */
   hex: string;
-  /** 原始 WIF（如果原文件提供）。 */
-  wif?: string;
 }
 
 const HEX_RE = /^[0-9a-fA-F]{64}$/;
-// WIF 必须是完整的 Base58Check 字符串：未压缩 51 位，压缩 52 位。
-// 不能只检查首字符，否则普通文本（例如 label="Key"）会被误判为私钥。
-const WIF_RE = /^(?:5[1-9A-HJ-NP-Za-km-z]{50}|[KL][1-9A-HJ-NP-Za-km-z]{51})$/;
 export const UNRECOGNIZED_JSON_FORMAT_ERROR = "Unrecognized JSON format";
 
 // bsv8 envelope 不应被误判为私钥候选的字段名。
@@ -55,9 +51,6 @@ function dig(obj: unknown, path: string[] = []): JsonCandidate[] {
       const trimmed = v.trim();
       if (HEX_RE.test(trimmed)) {
         out.push({ path: here, hex: trimmed.toLowerCase() });
-      } else if (WIF_RE.test(trimmed)) {
-        // 启发式 WIF：先检查完整长度和 Base58 字符集；实际私钥校验由下游完成。
-        out.push({ path: here, hex: "", wif: trimmed });
       }
     } else if (v && typeof v === "object") {
       out.push(...dig(v, here));
@@ -144,7 +137,7 @@ export const jsonFileImporter: KeyImporter = {
       throw new Error(UNRECOGNIZED_JSON_FORMAT_ERROR);
     }
     return candidates.map((c) => ({
-      material: { hex: c.hex, wif: c.wif },
+      material: { hex: c.hex },
       address: "",
       detectedFormat: "json-file",
       summary: {

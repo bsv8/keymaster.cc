@@ -1,4 +1,4 @@
-import type { CoordinatorChannelOperation, SessionEpoch } from "@keymaster/contracts";
+import type { CoordinatorChannelOperation, RunGeneration } from "@keymaster/contracts";
 import { inboxChannel, parsePublicKey, parseMessageID } from "bsv8-channel-protocol";
 import { APP_MESSAGE_PROTOCOL, newAck, newDeliver } from "bsv8-channel-protocol/app-message";
 import { WEBRTC_SIGNAL_PROTOCOL, parseBodyValue as parseWebrtcBodyValue } from "bsv8-channel-protocol/webrtc-signal";
@@ -51,9 +51,9 @@ export function privateBodyForPublish(protocol: string, content: import("@keymas
   throw new Error("Unsupported private Channel protocol");
 }
 
-export function createChannelCallerPolicy(deps: { sessionEpoch(): SessionEpoch; ownerPublicKeyHex(): string | undefined }) {
+export function createChannelCallerPolicy(deps: { runGeneration(): RunGeneration; ownerPublicKeyHex(): string | undefined }) {
 function channelCallerId(caller: ChannelCaller, clientId?: string): string {
-  const epoch = deps.sessionEpoch();
+  const epoch = deps.runGeneration();
   // Window Host 是独立运行实例；把 Coordinator 生成的端口身份加入
   // caller key，避免一个页面卸载时释放另一个页面仍在使用的订阅。
   const instanceSuffix = clientId ? `:${clientId}` : "";

@@ -54,7 +54,7 @@ export interface SqliteStepResult {
 }
 
 /**
- * 按域签发的受限客户端。由装配层按当前钱包代次创建；
+ * 按域签发的受限客户端。由装配层按当前存储公钥创建；
  * 请求经 Leader 标签页的专用 DB Worker 执行，原始连接不外发。
  */
 export interface SqliteDomainClient {
@@ -62,11 +62,17 @@ export interface SqliteDomainClient {
   execute(domain: string, statementId: string, params?: SqliteParams): Promise<{ changes: number }>;
   /** 全部步骤在同一事务内执行；任一步失败整笔回滚。 */
   transact(domain: string, steps: readonly SqliteStep[]): Promise<SqliteStepResult[]>;
-  /** 等待当前代次的库就绪（Leader 在线且域 Schema 已建/升级完成）。 */
+  /** 等待当前公钥的库就绪（Leader 在线且域 Schema 已建/升级完成）。 */
   ensureReady(): Promise<void>;
-  /** 等待指定代次的库就绪（新建钱包在双文件提交前调用）。 */
-  ensureGeneration(generation: string): Promise<void>;
-  /** 关闭指定代次的库连接并删除其 OPFS 池目录（注销/重置清理路径调用）。 */
-  deleteGeneration(generation: string): Promise<void>;
+  /** 等待指定公钥的库就绪（新建/导入钱包在 Key 提交前调用；既有库续用）。 */
+  ensureForPublicKey(publicKeyHex: string): Promise<void>;
+  /** 关闭指定公钥的库连接并删除其 OPFS 池目录（重置清理路径调用；退出不调用）。 */
+  deleteForPublicKey(publicKeyHex: string): Promise<void>;
+  /** 显式撤销指定（公钥，运行代次）的 SQLite 绑定（退出/运行终止排空后调用；不删除池目录）。原始装配客户端实现，业务绑定句柄不提供。 */
+  revokeForPublicKey?(publicKeyHex: string, runGeneration: string): Promise<void>;
+  /** 打开装配窗口（Coordinator 装配期业务先行授权；正常运行建立后以 endAssembly 关闭）。 */
+  beginAssemblyForPublicKey?(publicKeyHex: string, runGeneration: string): Promise<void>;
+  /** 关闭装配窗口（发布激活后调用；失败不影响已激活路径，窗口资格由激活观察收口）。 */
+  endAssemblyForPublicKey?(publicKeyHex: string, runGeneration: string): Promise<void>;
   close(): void;
 }

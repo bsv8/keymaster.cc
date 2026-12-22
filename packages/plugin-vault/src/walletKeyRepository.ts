@@ -1,22 +1,21 @@
 // 唯一钱包 Key 的仓储。
 //
-// 与旧「公钥派生文件名」的列表仓储相比只有两处差别,而且都是结构性的:
-//   - 路径固定为 key.json,不再由公钥派生文件名,因此取消「文件名与公钥一致」
-//     的要求;
-//   - 没有 list/readAll/delete:一个钱包只有一把 Key,多 Key、切换和逐 Key
-//     删除在产品上已不存在。更换身份只能通过重置钱包后重新创建或导入。
+// 结构约束：
+//   - 启动库只有一个文件记录 `key.json`（标准 KeyHold 原文），实例归属
+//     （公钥、后端、已提交/准备状态）在启动库 meta 区，与 Key 同事务提交；
+//   - 没有 list/readAll/delete:一个钱包只有一把当前 Key。退出当前钱包只
+//     条件删除 Key 与绑定并保留业务存储；更换身份走退出或重置流程。
 //
 // 软件 KeyHold 沿用 keyhold SDK。只保留软件钱包，不支持硬件记录。
 
 import { Point } from "@noble/secp256k1";
 import { parseDocument, serializeDocument } from "keyhold";
 
-import type { NetworkKeyHoldDocument, StorageErrorCode } from "@keymaster/contracts";
+import type { KeyHoldDocumentV1, StorageErrorCode } from "@keymaster/contracts";
 import { KEYHOLD_LIMITS, WALLET_KEYHOLD_PATH } from "@keymaster/contracts";
 import { StorageRuntimeError, storageErrorCode } from "@keymaster/contracts/storage-internal";
 import type { WalletVaultKeyStore } from "@keymaster/contracts/storage-internal";
 import {
-  exportPortableKeyHoldDocument,
   serializeVaultFiles,
   parseVaultFiles,
   createKeyHoldDocument,
@@ -30,10 +29,8 @@ export const WALLET_KEYHOLD_FILE_PATH = WALLET_KEYHOLD_PATH;
 
 export interface SoftwareWalletKeyFile {
   backend: "software";
-  /** 已严格校验的 KeyHold 文档。 */
-  document: NetworkKeyHoldDocument;
-  /** 钱包网络封装的原始 bytes；可移植导出另行剥离网络。 */
-  bytes: Uint8Array;
+  /** 已严格校验的标准 KeyHold 文档。 */
+  document: KeyHoldDocumentV1;
   /** 该文件的 revision;改密等条件写依赖它。 */
   revision: number;
 }
@@ -42,7 +39,7 @@ export interface SoftwareWalletKeyFile {
 export type WalletKeyFile = SoftwareWalletKeyFile;
 
 export interface UnlockedWalletKey {
-  document: NetworkKeyHoldDocument;
+  document: KeyHoldDocumentV1;
   /** 32 字节私钥;调用方使用后必须清零。 */
   privateKeyBytes: Uint8Array;
   /** 解锁时读取到的 revision。 */
@@ -57,12 +54,12 @@ export interface WalletKeyRepository {
   /**
    * 创建一把新 Key 并条件写入固定路径。
    *
-   * 目标已存在时拒绝覆盖:已有 Key 的钱包只能走重置流程。
+   * 目标已存在时拒绝覆盖:已有 Key 的钱包只能走退出或重置流程。
    */
-  create(input: { bsvNetwork: import("@keymaster/contracts").BsvNetwork; label: string; privateKeyBytes: Uint8Array; password: string; iterations?: number }): Promise<WalletKeyFile>;
-  /** 导入一份已存在的 KeyHold 原始文件;不要求密码,也不重新加密。 */
+  create(input: { label: string; privateKeyBytes: Uint8Array; password: string; iterations?: number }): Promise<WalletKeyFile>;
+  /** 导入一份已存在的标准 KeyHold 原始文件;不要求密码,也不重新加密。 */
   import(bytes: Uint8Array): Promise<WalletKeyFile>;
-  /** 导出标准 KeyHold 私钥文件，剥离本地网络属性；不需要密码。 */
+  /** 导出标准 KeyHold 私钥文件；不需要密码。 */
   export(): Promise<Uint8Array>;
   exportRecovery(): Promise<Uint8Array>;
   /** 校验旧密码后改密;仍只覆盖固定路径这一条记录。 */
@@ -76,28 +73,22 @@ function fail(code: StorageErrorCode, message: string): StorageRuntimeError {
   return new StorageRuntimeError(code, message);
 }
 
-function cloneBytes(bytes: Uint8Array): Uint8Array {
-  return new Uint8Array(bytes);
-}
-
 function parseFile(bytes: Uint8Array, revision: number): WalletKeyFile {
   if (bytes.byteLength > KEYHOLD_LIMITS.maxSerializedBytes) {
     throw fail("storage_limit_exceeded", "KeyHold file exceeds its size limit");
   }
   try {
     const document = parseKeyHoldDocument(bytes);
-    return { backend: "software", document, bytes: cloneBytes(bytes), revision };
-  } catch (error) {
-    if(error instanceof TypeError && error.message === "Wallet network is missing; explicit identity upgrade is required")
-      throw fail("storage_wallet_corrupt", error.message);
+    return { backend: "software", document, revision };
+  } catch {
     throw fail("storage_wallet_corrupt", "Wallet Key file is invalid or incompatible");
   }
 }
 
 /** Trusted Worker validation uses the same parser as normal cold start. */
-export function inspectWalletKeyBytes(bytes: Uint8Array): { bsvNetwork: "main" | "test"; publicKeyHex: string; backend: "software" } {
+export function inspectWalletKeyBytes(bytes: Uint8Array): { publicKeyHex: string; backend: "software" } {
   const file = parseFile(bytes, 1);
-  return { bsvNetwork: file.document.bsvNetwork, publicKeyHex: file.document.publicKeyHex, backend: file.backend };
+  return { publicKeyHex: file.document.publicKeyHex, backend: file.backend };
 }
 
 async function rethrowStorage(caught: unknown, message: string): Promise<never> {
@@ -115,22 +106,32 @@ export function createWalletKeyRepository(store: WalletVaultKeyStore): WalletKey
     } catch (caught) {
       return rethrowStorage(caught, "KeyHold file could not be read");
     }
-    if (!record.key && !record.network) return undefined;
-    if (!record.key || !record.network) throw fail("storage_wallet_corrupt", "Wallet bootstrap files are incomplete");
+    // 只有准备记录、还没有已提交 Key：未初始化（准备记录不能单独表示已初始化）。
+    if (!record.key && record.instance?.state !== "committed") return undefined;
+    if (!record.key || !record.instance) throw fail("storage_wallet_corrupt", "Wallet bootstrap Key and instance binding are incomplete");
     try {
-      const document = parseVaultFiles(record.key.bytes, record.network.bytes);
-      return parseFile(new TextEncoder().encode(serializeKeyHoldDocument(document)), record.key.revision);
-    } catch { throw fail("storage_wallet_corrupt", "Wallet bootstrap files are invalid"); }
+      const document = parseVaultFiles(record.key.bytes);
+      // 实例绑定必须证明这把 Key 与启动库归属一致；公钥或后端不符判损坏，
+      // 不能把另一把 Key 的文件静默当作当前钱包。
+      if (record.instance.state !== "committed" || record.instance.backend !== "software"
+        || record.instance.publicKeyHex.toLowerCase() !== document.publicKeyHex.toLowerCase()) {
+        throw fail("storage_wallet_corrupt", "Wallet instance binding does not match the Key file");
+      }
+      return { backend: "software", document, revision: record.key.revision };
+    } catch (caught) {
+      if (caught instanceof StorageRuntimeError) throw caught;
+      throw fail("storage_wallet_corrupt", "Wallet bootstrap files are invalid");
+    }
   }
 
-  async function writeFresh(bytes: Uint8Array, document: NetworkKeyHoldDocument): Promise<WalletKeyFile> {
+  async function writeFresh(bytes: Uint8Array, document: KeyHoldDocumentV1): Promise<WalletKeyFile> {
     if (bytes.byteLength > KEYHOLD_LIMITS.maxSerializedBytes) throw fail("storage_limit_exceeded", "KeyHold import exceeds its size limit");
     try {
-      // 条件创建与写入在同一事务:并发创建只能有一个成功。
+      // 条件创建在装配的单事务内同时写 Key 与 committed 实例绑定。
       const written = await store.writeKey(serializeVaultFiles(document), {
         ifNoneMatch: true,
       });
-      return { backend: "software", document, bytes: cloneBytes(bytes), revision: written.revision };
+      return { backend: "software", document, revision: written.revision };
     } catch (caught) {
       return rethrowStorage(caught, "KeyHold file could not be written");
     }
@@ -149,18 +150,17 @@ export function createWalletKeyRepository(store: WalletVaultKeyStore): WalletKey
   }
 
   async function create(input: {
-    bsvNetwork: import("@keymaster/contracts").BsvNetwork;
     label: string;
     privateKeyBytes: Uint8Array;
     password: string;
     iterations?: number;
   }): Promise<WalletKeyFile> {
-    let document: NetworkKeyHoldDocument;
+    let document: KeyHoldDocumentV1;
     try {
       document = await createKeyHoldDocument(
-        { bsvNetwork: input.bsvNetwork, label: input.label, privateKey: input.privateKeyBytes },
+        { label: input.label, privateKey: input.privateKeyBytes },
         input.password,
-        input.iterations === undefined ? undefined : { iterations: input.iterations }
+        input.iterations === undefined ? undefined : { iterations: input.iterations },
       );
     } catch {
       throw fail("storage_wallet_corrupt", "KeyHold file could not be created");
@@ -174,20 +174,19 @@ export function createWalletKeyRepository(store: WalletVaultKeyStore): WalletKey
     if (bytes.byteLength > KEYHOLD_LIMITS.maxSerializedBytes) {
       throw fail("storage_limit_exceeded", "KeyHold import exceeds its size limit");
     }
-    let document: NetworkKeyHoldDocument;
+    let document: KeyHoldDocumentV1;
     try {
       document = parseKeyHoldDocument(bytes);
     } catch {
       throw fail("storage_wallet_corrupt", "KeyHold import is invalid");
     }
-    document = { ...document, walletGeneration: crypto.randomUUID() };
     return writeFresh(new TextEncoder().encode(serializeKeyHoldDocument(document)), document);
   }
 
   async function exportFile(): Promise<Uint8Array> {
     const file = await read();
     if (!file) throw fail("storage_not_found", "KeyHold file does not exist");
-    return new TextEncoder().encode(exportPortableKeyHoldDocument(file.document));
+    return new TextEncoder().encode(serializeKeyHoldDocument(file.document));
   }
 
   async function exportRecovery(): Promise<Uint8Array> {
@@ -208,26 +207,25 @@ export function createWalletKeyRepository(store: WalletVaultKeyStore): WalletKey
    * 改密:先解锁再重新加密,最后以 revision 条件写覆盖同一条记录。
    *
    * 使用 ifRevision 而不是无条件覆盖:并发的改密或重置会让其中一方失败,
-   * 不会出现用陈旧密码派生出的文件悄悄覆盖新结果。
+   * 不会出现用陈旧密码派生出的文件悄悄覆盖新结果。实例绑定（公钥与后端）
+   * 不变，装配条件写时复核公钥一致。
    */
   async function changePassword(input: { oldPassword: string; newPassword: string; iterations?: number }): Promise<WalletKeyFile> {
     const unlocked = await unlock(input.oldPassword);
     try {
-      const nextDocument: NetworkKeyHoldDocument = await createKeyHoldDocument(
-        { bsvNetwork: unlocked.document.bsvNetwork, label: unlocked.document.label, privateKey: unlocked.privateKeyBytes },
+      const nextDocument: KeyHoldDocumentV1 = await createKeyHoldDocument(
+        { label: unlocked.document.label, privateKey: unlocked.privateKeyBytes },
         input.newPassword,
-        input.iterations === undefined ? undefined : { iterations: input.iterations }
+        input.iterations === undefined ? undefined : { iterations: input.iterations },
       );
-      nextDocument.walletGeneration = unlocked.document.walletGeneration;
       if (nextDocument.publicKeyHex !== unlocked.document.publicKeyHex) {
         throw fail("storage_wallet_corrupt", "KeyHold public key changed");
       }
-      const nextBytes = new TextEncoder().encode(serializeKeyHoldDocument(nextDocument));
       try {
         const written = await store.writeKey(serializeVaultFiles(nextDocument), {
           ifRevision: unlocked.revision,
         });
-        return { backend: "software", document: nextDocument, bytes: cloneBytes(nextBytes), revision: written.revision };
+        return { backend: "software", document: nextDocument, revision: written.revision };
       } catch (caught) {
         return rethrowStorage(caught, "KeyHold password change could not be written");
       }
@@ -239,17 +237,16 @@ export function createWalletKeyRepository(store: WalletVaultKeyStore): WalletKey
   async function rename(label: string): Promise<WalletKeyFile> {
     const file = await read();
     if (!file) throw fail("storage_not_found", "KeyHold file does not exist");
-    let nextDocument: NetworkKeyHoldDocument;
+    let nextDocument: KeyHoldDocumentV1;
     try {
-      nextDocument = parseKeyHoldDocument(new TextEncoder().encode(serializeKeyHoldDocument({ ...file.document, label })));
+      nextDocument = parseKeyHoldDocument(serializeKeyHoldDocument({ ...file.document, label }));
     } catch { throw fail("storage_wallet_corrupt", "Wallet Key label is invalid"); }
-    const nextBytes = new TextEncoder().encode(serializeKeyHoldDocument(nextDocument));
     try {
       // 改名不要求密码,但也不能覆盖别人的并发更新。
       const written = await store.writeKey(serializeVaultFiles(nextDocument), {
         ifRevision: file.revision,
       });
-      return parseFile(nextBytes, written.revision);
+      return { backend: "software", document: nextDocument, revision: written.revision };
     } catch (caught) {
       return rethrowStorage(caught, "KeyHold label could not be written");
     }
@@ -270,13 +267,11 @@ export function createWalletKeyRepository(store: WalletVaultKeyStore): WalletKey
       try { publicKeyHex = Point.fromPrivateKey(privateKey).toHex(true); }
       catch { throw fail("storage_identity_required","Exported migration Key is invalid"); }
       if (publicKeyHex !== source.document.publicKeyHex) throw fail("storage_identity_required","Exported migration Key does not match the current identity");
-      const document: NetworkKeyHoldDocument = await createKeyHoldDocument({bsvNetwork:source.document.bsvNetwork,label:source.document.label,privateKey},input.password,
+      const document: KeyHoldDocumentV1 = await createKeyHoldDocument({label:source.document.label,privateKey},input.password,
         input.iterations===undefined?undefined:{iterations:input.iterations});
-      document.walletGeneration = source.document.walletGeneration;
-      const next = new TextEncoder().encode(serializeKeyHoldDocument(document));
       try {
         const result = await store.writeKey(serializeVaultFiles(document),{ifRevision:source.revision});
-        return parseFile(next,result.revision);
+        return { backend: "software", document, revision: result.revision };
       } catch (caught) { return rethrowStorage(caught,"Software migration commit failed"); }
     } finally { privateKey.fill(0); }
   }

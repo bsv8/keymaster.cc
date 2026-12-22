@@ -11,14 +11,13 @@ import type { WalletInitializePlan, WalletKeySummary } from "@keymaster/contract
 import type { KeyImportResult } from "./types.js";
 
 export interface ImportOptions {
-  bsvNetwork: import("@keymaster/contracts").BsvNetwork;
-  /** 用户填写的标签。 */
+  /** 用户填写的标签。网络不属于导入选项：由本次运行统一决定。 */
   label: string;
   /** 当前 Vault 密码。 */
   password: string;
   /** 推断能力，默认 p2pkh。 */
   capabilities?: string[];
-  /** 来源标记，例如 "wif"、"hex"、"json-file"。 */
+  /** 来源标记，例如 "hex"、"json-file"。 */
   source?: string;
 }
 
@@ -27,15 +26,11 @@ export async function persistImport(
   result: KeyImportResult,
   options: ImportOptions
 ): Promise<WalletKeySummary> {
-  // WIF 使用编码中的网络；无网络的私钥材料使用用户选择。
-  const bsvNetwork = options.source === "wif" ? result.network : options.bsvNetwork;
-  if (!bsvNetwork) throw new Error("WIF network is required");
   if (!options.label) throw new Error("Label is required");
   const plan: WalletInitializePlan = {
     transactionId: `import-${crypto.randomUUID()}`,
     firstKey: {
       kind: "import",
-      bsvNetwork,
       label: options.label,
       material: result.material,
       format: result.detectedFormat,

@@ -16,7 +16,7 @@ interface ChannelPublicationSigner {
   seal(message: SignedPrivateMessage, signal?: AbortSignal): ReturnType<typeof sealSigned>;
 }
 export interface ChannelPublicationDependencies {
-  session(): { sessionEpoch: string; activePublicKeyHex?: string; vaultStatus: string };
+  session(): { runGeneration: string; activePublicKeyHex?: string; vaultStatus: string };
   signer: ChannelPublicationSigner;
   relations: ReturnType<typeof createChannelProtocolRelations>;
   unknownPublishFailure(error: unknown): boolean;
@@ -34,9 +34,9 @@ export function createChannelPublications(deps: ChannelPublicationDependencies) 
   const channelHashRequestByMessageId = deps.relations.hashRequestByMessageId;
   const channelWebrtcOfferKey = deps.relations.webrtcOfferKey;
   const findChannelWebrtcOffer = deps.relations.findWebrtcOffer;
-  function assertOwner(runtime: ChannelPublicationPort, epoch: string = deps.session().sessionEpoch): void {
+  function assertOwner(runtime: ChannelPublicationPort, epoch: string = deps.session().runGeneration): void {
     const session = deps.session();
-    if (session.vaultStatus !== "unlocked" || session.activePublicKeyHex !== runtime.ownerPublicKeyHex || session.sessionEpoch !== epoch) throw new Error("Channel owner changed before publish");
+    if (session.vaultStatus !== "unlocked" || session.activePublicKeyHex !== runtime.ownerPublicKeyHex || session.runGeneration !== epoch) throw new Error("Channel owner changed before publish");
   }
 async function publishChannelHashRequestUnsafe(
   runtime: ChannelPublicationPort,
@@ -46,7 +46,7 @@ async function publishChannelHashRequestUnsafe(
 ): Promise<{ messageId: string; digest: string }> {
   assertOwner(runtime);
   const hash = parseSHA256Hash(input.hash);
-  const ownerSessionEpoch = deps.session().sessionEpoch;
+  const ownerRunGeneration = deps.session().runGeneration;
   const issuedAtMs = Date.now();
   const signed = await deps.signer.signHash({
     message_id: newMessageID(),
@@ -65,11 +65,11 @@ async function publishChannelHashRequestUnsafe(
   // 极快的卖方答复也不会落在注册空窗内。
   onPrepared?.(verified.message_id, verified.digest);
   try {
-    assertOwner(runtime, ownerSessionEpoch);
+    assertOwner(runtime, ownerRunGeneration);
     await runtime.service.publish({ channel: HASH_REQUEST_CHANNEL, contentJson }, signal);
   } catch (error) {
     const stillFresh = deps.session().vaultStatus === "unlocked"
-      && deps.session().sessionEpoch === ownerSessionEpoch
+      && deps.session().runGeneration === ownerRunGeneration
       && deps.session().activePublicKeyHex === runtime.ownerPublicKeyHex;
     // unknown_result 表示消息可能已经到达远端，保留关系等待过期；明确
     // 失败或 owner 已切换时不能留下本地伪 Hash 请求证据。
@@ -77,7 +77,7 @@ async function publishChannelHashRequestUnsafe(
     throw error;
   }
   if (deps.session().vaultStatus !== "unlocked"
-    || deps.session().sessionEpoch !== ownerSessionEpoch
+    || deps.session().runGeneration !== ownerRunGeneration
     || deps.session().activePublicKeyHex !== runtime.ownerPublicKeyHex) {
     channelHashRequests.delete(relationKey);
     throw new Error("Channel owner changed while publishing Hash request");
@@ -90,7 +90,7 @@ async function publishPublic(runtime: ChannelPublicationPort, channel: string, c
   if (channel.startsWith("bsv8.inbox.")) throw new Error("bsv8.inbox.* is a reserved private channel");
   if (channel === HASH_REQUEST_CHANNEL) throw new Error("bsv8.hash.request.v1 is reserved for the trusted WebRTC Hash request publisher");
     assertOwner(runtime);
-    const ownerSessionEpoch = deps.session().sessionEpoch;
+    const ownerRunGeneration = deps.session().runGeneration;
       const { issuedAtMs, expiresAtMs } = publicMessageTimes();
     const signed = await deps.signer.signPublic({
       channel,
@@ -100,10 +100,10 @@ async function publishPublic(runtime: ChannelPublicationPort, channel: string, c
       body: content,
     }, signal);
     const signedBytes = marshalPublicMessage(signed);
-    assertOwner(runtime, ownerSessionEpoch);
+    assertOwner(runtime, ownerRunGeneration);
     await runtime.service.publish({ channel, contentJson: signedBytes }, signal);
     if (deps.session().vaultStatus !== "unlocked"
-      || deps.session().sessionEpoch !== ownerSessionEpoch
+      || deps.session().runGeneration !== ownerRunGeneration
       || deps.session().activePublicKeyHex !== runtime.ownerPublicKeyHex) {
       throw new Error("Channel owner changed while publishing");
     }
@@ -119,7 +119,7 @@ async function publishPrivateEnvelopeUnsafe(input: {
   privateProtocol(input.protocol);
   const recipient = parsePublicKey(input.recipientPublicKeyHex);
   const channel = inboxChannel(recipient);
-  const ownerSessionEpoch = deps.session().sessionEpoch;
+  const ownerRunGeneration = deps.session().runGeneration;
   if (input.runtime.ownerPublicKeyHex !== deps.session().activePublicKeyHex) {
     throw new Error("Channel owner changed before private publish");
   }
@@ -164,7 +164,7 @@ async function publishPrivateEnvelopeUnsafe(input: {
   let envelope: Awaited<ReturnType<typeof sealSigned>>;
   try {
     envelope = await deps.signer.seal(signed, input.signal);
-    assertOwner(input.runtime, ownerSessionEpoch);
+    assertOwner(input.runtime, ownerRunGeneration);
   } catch (error) {
     if (webrtcOfferKey) channelWebrtcOffers.delete(webrtcOfferKey);
     throw error;
@@ -173,7 +173,7 @@ async function publishPrivateEnvelopeUnsafe(input: {
     await input.runtime.service.publish({ channel, contentJson: marshalEnvelope(envelope) }, input.signal);
   } catch (error) {
     const stillFresh = deps.session().vaultStatus === "unlocked"
-      && deps.session().sessionEpoch === ownerSessionEpoch
+      && deps.session().runGeneration === ownerRunGeneration
       && deps.session().activePublicKeyHex === input.runtime.ownerPublicKeyHex;
     if (!deps.unknownPublishFailure(error) || !stillFresh) {
       if (webrtcOfferKey) channelWebrtcOffers.delete(webrtcOfferKey);
@@ -181,7 +181,7 @@ async function publishPrivateEnvelopeUnsafe(input: {
     throw error;
   }
   if (deps.session().vaultStatus !== "unlocked"
-    || deps.session().sessionEpoch !== ownerSessionEpoch
+    || deps.session().runGeneration !== ownerRunGeneration
     || deps.session().activePublicKeyHex !== input.runtime.ownerPublicKeyHex) {
     if (webrtcOfferKey) channelWebrtcOffers.delete(webrtcOfferKey);
     throw new Error("Channel owner changed while publishing");

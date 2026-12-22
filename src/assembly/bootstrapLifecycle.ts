@@ -1,15 +1,18 @@
-// 启动库装配（细则 §二）：双文件事务、实例归属登记、清理意图与中断恢复。
+// 启动库装配（细则 §二）：单文件事务、实例绑定登记、清理意图与中断恢复。
 //
-// 初始化顺序：复查无已提交 Key → 登记归属 → 按声明建插件库 → 原子提交双文件。
-// 中断后：双文件提交前无可用钱包，只回收归属记录可证的孤库；清理意图未完成
-// 时冷启动先继续删库/重建，不开放旧钱包。意图持久化失败不得开始删库。
+// 初始化顺序：复查无已提交 Key → 登记 prepared 绑定 → 按声明建插件库 →
+// 单事务条件提交 Key 与 committed 绑定。prepared 记录不表示已初始化；
+// 中断后只有 prepared 绑定与按公钥命名的空业务库，重导同公钥直接续用。
+// 退出只条件删除 Key 与绑定，不写清理意图、不删业务库。重置先持久化清理
+// 意图，失败不得开始删库；清理只作用于意图中的目标公钥。
+import type { PluginDatabaseInstanceRecord } from "@keymaster/contracts";
 import type {
   VaultFileTransaction,
   WalletObject,
   WalletVaultLifecycleStore,
 } from "@keymaster/contracts/storage-internal";
 import { StorageRuntimeError } from "@keymaster/contracts/storage-internal";
-import { BOOTSTRAP_DATABASE_NAME, pluginDatabaseName } from "@keymaster/contracts";
+import { BOOTSTRAP_DATABASE_NAME, validateStoragePublicKeyHex } from "@keymaster/contracts";
 import {
   openBootstrapDatabase,
   deletePluginDatabase,
@@ -18,21 +21,18 @@ import {
 } from "@keymaster/runtime/storage";
 import { withPluginDatabaseLifecycleLock, type PluginDatabaseRegistry } from "./pluginDatabases.js";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function corrupt(message: string): StorageRuntimeError {
   return new StorageRuntimeError("storage_wallet_corrupt", message);
 }
 
-function parseWalletGeneration(networkBytes: Uint8Array | undefined): string | undefined {
-  if (!networkBytes) return undefined;
+/** 从标准 KeyHold 字节解析公钥（仅作存储定位；Key 有效性由 Vault 解析校验）。 */
+function parseKeyPublicKeyHex(bytes: Uint8Array): string {
   try {
-    const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(networkBytes));
-    if (!parsed || typeof parsed !== "object") return undefined;
-    const generation = (parsed as { walletGeneration?: unknown }).walletGeneration;
-    return typeof generation === "string" && UUID_PATTERN.test(generation) ? generation : undefined;
+    const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (!parsed || typeof parsed !== "object") throw new Error("not an object");
+    return validateStoragePublicKeyHex((parsed as { publicKeyHex?: unknown }).publicKeyHex as string);
   } catch {
-    return undefined;
+    throw corrupt("Wallet Key public key is missing or invalid");
   }
 }
 
@@ -48,10 +48,10 @@ function toWalletObject(record: { path: string; bytes: Uint8Array; revision: num
 }
 
 export interface BootstrapSqliteHooks {
-  /** 确保该代次共享 SQLite 库与全部域 Schema 就绪（新建/重建后、冷启动恢复时）。 */
-  ensureGeneration(generation: string): Promise<void>;
-  /** 关闭并删除该代次共享 SQLite 池；失败向上抛，不得谎报清理成功。 */
-  deleteGeneration(generation: string): Promise<void>;
+  /** 确保该公钥共享 SQLite 库与全部域 Schema 就绪（新建/重建后、冷启动恢复时）。 */
+  ensureForPublicKey(publicKeyHex: string): Promise<void>;
+  /** 关闭并删除该公钥共享 SQLite 池；失败向上抛，不得谎报清理成功。 */
+  deleteForPublicKey(publicKeyHex: string): Promise<void>;
 }
 
 export interface BootstrapEngineHooks {
@@ -69,91 +69,117 @@ export function createBootstrapEngine(registry: PluginDatabaseRegistry, hooks: B
     databasePromise = undefined;
   }
 
-  async function prepareCreate(networkBytes: Uint8Array): Promise<void> {
+  async function prepareCreate(publicKeyHex: string): Promise<void> {
     const boot = await database();
-    const files = await boot.readFiles();
-    if (files.key || files.network) return; // 已有钱包：由 commitFiles 的条件创建拒绝。
-    const generation = parseWalletGeneration(networkBytes);
-    if (!generation) throw corrupt("Wallet generation is missing or invalid");
-    const previous = await boot.getInstance().catch(() => undefined);
-    if (previous) {
-      // 只回收归属记录能证明属于本次未提交创建的库（精确命名空间+代次+登记 ID）。
-      for (const pluginId of previous.pluginIds) {
-        await deletePluginDatabase(pluginDatabaseName(previous.walletGeneration, pluginId), { onBlocked: hooks.onBlocked });
-      }
-    }
+    const current = await boot.readKeyAndInstance();
+    if (current.key) return; // 已有钱包：由 commitKey 的条件创建拒绝。
+    // 登记 prepared 绑定（归属可证）；绝不删除其它公钥或本公钥既有业务库——
+    // 退出后重导同公钥必须续用原数据，空库孤儿也只是按公钥命名、无害。
     await boot.putInstance({
-      walletGeneration: generation,
+      publicKeyHex,
+      backend: "software",
+      state: "prepared",
       pluginIds: registry.definitions.map((definition) => definition.pluginId),
       createdAt: Date.now(),
     });
-    await registry.ensureForGeneration(generation);
-    // 共享 SQLite 库同样须在双文件提交前就绪；失败则本次创建不成立（不落半成品钱包）。
-    await hooks.sqlite?.ensureGeneration(generation);
+    await registry.ensureForPublicKey(publicKeyHex);
+    // 共享 SQLite 库同样须在 Key 提交前就绪；失败则本次创建不成立（不落半成品钱包）。
+    await hooks.sqlite?.ensureForPublicKey(publicKeyHex);
   }
 
   async function commitFiles(
-    files: { key: Uint8Array; network: Uint8Array },
+    files: { key: Uint8Array },
     keyCondition: BootstrapFileCondition,
-    networkCondition: BootstrapFileCondition,
   ) {
     const boot = await database();
-    const isCreate = keyCondition.ifNoneMatch === true && networkCondition.ifNoneMatch === true;
-    if (isCreate) await prepareCreate(files.network);
-    const result = await boot.commitFiles(files, { key: keyCondition, network: networkCondition });
-    return { keyRevision: result.keyRevision, networkRevision: result.networkRevision };
+    if (keyCondition.ifNoneMatch === true) {
+      const publicKeyHex = parseKeyPublicKeyHex(files.key);
+      await prepareCreate(publicKeyHex);
+      const instance: PluginDatabaseInstanceRecord = {
+        publicKeyHex,
+        backend: "software",
+        state: "committed",
+        pluginIds: registry.definitions.map((definition) => definition.pluginId),
+        createdAt: Date.now(),
+      };
+      const result = await boot.commitKey({ bytes: files.key, keyCondition, instance });
+      return { keyRevision: result.keyRevision };
+    }
+    const current = await boot.readKeyAndInstance();
+    if (!current.key || !current.instance || current.instance.record.state !== "committed") {
+      throw corrupt("Wallet instance binding is missing");
+    }
+    if (parseKeyPublicKeyHex(files.key) !== current.instance.record.publicKeyHex) {
+      throw corrupt("Wallet Key does not match the instance binding");
+    }
+    const result = await boot.commitKey({
+      bytes: files.key,
+      keyCondition,
+      instance: current.instance.record,
+      instanceCondition: { ifRevision: current.instance.revision },
+    });
+    return { keyRevision: result.keyRevision };
   }
 
   const fileTransaction: VaultFileTransaction = {
     async readBootstrapFiles() {
       const boot = await database();
-      const files = await boot.readFiles();
+      const { key, instance } = await boot.readKeyAndInstance();
       return {
-        ...(files.key ? { key: toWalletObject(files.key) } : {}),
-        ...(files.network ? { network: toWalletObject(files.network) } : {}),
+        ...(key ? { key: toWalletObject(key) } : {}),
+        ...(instance ? { instance: instance.record } : {}),
       };
     },
-    async commit(files, key, network) {
+    async commit(files, key) {
       await withPluginDatabaseLifecycleLock(async () => {
-        await commitFiles(files, key, network);
+        await commitFiles(files, key);
       });
       return {
-        paths: ["key.json", "network.json"],
+        paths: ["key.json"],
         committedAt: new Date().toISOString(),
       };
     },
   };
 
   const lifecycle: Omit<WalletVaultLifecycleStore, "initializeKey"> = {
+    async exitWallet(input) {
+      // 只条件删除当前 Key 与已提交绑定；业务库、附属存储与磁盘原件不动。
+      await withPluginDatabaseLifecycleLock(async () => {
+        const boot = await database();
+        await boot.deleteKeyAndInstance(input);
+      });
+    },
     async resetWallet(options) {
       const keepWallet = options?.keepWallet === true;
       let clearedAt = new Date().toISOString();
       await withPluginDatabaseLifecycleLock(async () => {
         const boot = await database();
-        const files = await boot.readFiles();
-        const instance = await boot.getInstance().catch(() => undefined);
-        const generation = parseWalletGeneration(files.network?.bytes) ?? instance?.walletGeneration;
-        if (!generation || !UUID_PATTERN.test(generation)) {
-          // 缺少可信代次：明确报告受阻，禁止扩大删除范围。
-          throw corrupt("缺少可信钱包代次，清理已阻断");
+        const { key, instance } = await boot.readKeyAndInstance();
+        if (!key || !instance || instance.record.state !== "committed") {
+          // 缺少可信公钥绑定：明确报告受阻，禁止扩大删除范围。
+          throw corrupt("缺少可信公钥绑定，清理已阻断");
+        }
+        const publicKeyHex = validateStoragePublicKeyHex(instance.record.publicKeyHex);
+        if (parseKeyPublicKeyHex(key.bytes) !== publicKeyHex) {
+          throw corrupt("Wallet Key does not match the instance binding");
         }
         const pluginIds = [...new Set([
-          ...(instance?.pluginIds ?? []),
+          ...(instance.record.pluginIds ?? []),
           ...registry.definitions.map((definition) => definition.pluginId),
         ])];
         // 清理意图持久化失败时不得开始删库：本行抛错即中止整个清理。
         await boot.putCleanupIntent({
           action: keepWallet ? "keep-wallet" : "delete-all",
-          walletGeneration: generation,
+          publicKeyHex,
           pluginIds,
           createdAt: Date.now(),
         });
-        await registry.deleteForGeneration(generation, pluginIds);
-        await hooks.sqlite?.deleteGeneration(generation);
+        await registry.deleteForPublicKey(publicKeyHex, pluginIds);
+        await hooks.sqlite?.deleteForPublicKey(publicKeyHex);
         if (keepWallet) {
-          // 双文件原文保留在启动库不删除；插件库全量重建为空结构。
-          await registry.ensureForGeneration(generation);
-          await hooks.sqlite?.ensureGeneration(generation);
+          // Key 与绑定保留在启动库不删除；业务存储重建为空结构。
+          await registry.ensureForPublicKey(publicKeyHex);
+          await hooks.sqlite?.ensureForPublicKey(publicKeyHex);
           registry.closeAll();
           await boot.clearCleanupIntent();
         } else {
@@ -164,7 +190,7 @@ export function createBootstrapEngine(registry: PluginDatabaseRegistry, hooks: B
         }
         clearedAt = new Date().toISOString();
       });
-      return { walletGeneration: "", clearedAt };
+      return { clearedAt };
     },
   };
 
@@ -177,14 +203,17 @@ export function createBootstrapEngine(registry: PluginDatabaseRegistry, hooks: B
       const boot = await database();
       const intent = await boot.getCleanupIntent();
       if (!intent) return;
-      if (!UUID_PATTERN.test(intent.walletGeneration)) {
-        throw corrupt("清理意图缺少可信钱包代次，恢复已阻断");
+      let publicKeyHex: string;
+      try {
+        publicKeyHex = validateStoragePublicKeyHex(intent.publicKeyHex);
+      } catch {
+        throw corrupt("清理意图缺少可信公钥，恢复已阻断");
       }
-      await registry.deleteForGeneration(intent.walletGeneration, intent.pluginIds);
-      await hooks.sqlite?.deleteGeneration(intent.walletGeneration);
+      await registry.deleteForPublicKey(publicKeyHex, intent.pluginIds);
+      await hooks.sqlite?.deleteForPublicKey(publicKeyHex);
       if (intent.action === "keep-wallet") {
-        await registry.ensureForGeneration(intent.walletGeneration);
-        await hooks.sqlite?.ensureGeneration(intent.walletGeneration);
+        await registry.ensureForPublicKey(publicKeyHex);
+        await hooks.sqlite?.ensureForPublicKey(publicKeyHex);
         registry.closeAll();
         await boot.clearCleanupIntent();
         return;

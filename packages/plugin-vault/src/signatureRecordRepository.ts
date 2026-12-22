@@ -1,6 +1,6 @@
 // 签名请求记录仓储（需求「私钥管理签名记录」）：
 // 开始即插入，结束更新同一行；按既定 500 条上限裁剪；不保存原始签名材料。
-import type { SqliteDomainClient, SqliteRow } from "@keymaster/contracts";
+import type { BsvNetwork, SqliteDomainClient, SqliteRow } from "@keymaster/contracts";
 
 export type SignatureAuthorizationKind = "automatic" | "manual" | "unreported";
 export type SignatureOutcome = "pending" | "completed" | "denied" | "cancelled" | "failed" | "unknown";
@@ -58,7 +58,7 @@ function toRecord(row: SqliteRow): SignatureRecord {
   return record;
 }
 
-export function createSignatureRecordRepository(client: SqliteDomainClient) {
+export function createSignatureRecordRepository(client: SqliteDomainClient, network: () => BsvNetwork) {
   return {
     async begin(input: SignatureRecordBegin): Promise<string> {
       const requestId = crypto.randomUUID();
@@ -66,6 +66,7 @@ export function createSignatureRecordRepository(client: SqliteDomainClient) {
         {
           statementId: "vault.insertRecord",
           params: [
+            network(),
             requestId,
             Date.now(),
             input.source,
@@ -75,7 +76,7 @@ export function createSignatureRecordRepository(client: SqliteDomainClient) {
             input.authorizationKind,
           ],
         },
-        { statementId: "vault.trimRecords" },
+        { statementId: "vault.trimRecords", params: [network()] },
       ]);
       return requestId;
     },
@@ -85,6 +86,7 @@ export function createSignatureRecordRepository(client: SqliteDomainClient) {
         outcome,
         Date.now(),
         error === undefined ? null : errorCategoryOf(error),
+        network(),
         requestId,
       ]);
     },
@@ -94,7 +96,7 @@ export function createSignatureRecordRepository(client: SqliteDomainClient) {
       const filter = input.filter ?? "all";
       let anchor: SignatureRecord | undefined;
       if (input.cursor) {
-        const rows = await client.query(DOMAIN, "vault.getRecord", [input.cursor]);
+        const rows = await client.query(DOMAIN, "vault.getRecord", [network(), input.cursor]);
         if (!rows[0]) return { records: [] };
         anchor = toRecord(rows[0]);
       }
@@ -102,16 +104,16 @@ export function createSignatureRecordRepository(client: SqliteDomainClient) {
       let rows: SqliteRow[];
       if (filter === "automatic" || filter === "manual") {
         rows = anchor
-          ? await client.query(DOMAIN, "vault.listByAuthorizationAfter", [filter, anchor.requestedAtMs, anchor.requestId, fetchLimit])
-          : await client.query(DOMAIN, "vault.listByAuthorization", [filter, fetchLimit]);
+          ? await client.query(DOMAIN, "vault.listByAuthorizationAfter", [network(), filter, anchor.requestedAtMs, anchor.requestId, fetchLimit])
+          : await client.query(DOMAIN, "vault.listByAuthorization", [network(), filter, fetchLimit]);
       } else if (filter === "abnormal") {
         rows = anchor
-          ? await client.query(DOMAIN, "vault.listAbnormalAfter", [anchor.requestedAtMs, anchor.requestId, fetchLimit])
-          : await client.query(DOMAIN, "vault.listAbnormal", [fetchLimit]);
+          ? await client.query(DOMAIN, "vault.listAbnormalAfter", [network(), anchor.requestedAtMs, anchor.requestId, fetchLimit])
+          : await client.query(DOMAIN, "vault.listAbnormal", [network(), fetchLimit]);
       } else {
         rows = anchor
-          ? await client.query(DOMAIN, "vault.listAllAfter", [anchor.requestedAtMs, anchor.requestId, fetchLimit])
-          : await client.query(DOMAIN, "vault.listAll", [fetchLimit]);
+          ? await client.query(DOMAIN, "vault.listAllAfter", [network(), anchor.requestedAtMs, anchor.requestId, fetchLimit])
+          : await client.query(DOMAIN, "vault.listAll", [network(), fetchLimit]);
       }
       const page = rows.slice(0, limit).map(toRecord);
       return {

@@ -1,6 +1,7 @@
-// OPFS 池目录代次清理：连接须先由 Leader 关闭并终止 Worker，
+// OPFS 池目录清理：连接须先由 Leader 关闭并终止 Worker，
 // 本模块只做异步文件系统层删除与存在性核查（Window/SharedWorker 均可用）。
-import { sqliteLegacyPoolDirectory, sqlitePoolDirectory, sqliteV1PoolDirectory } from "./protocol.js";
+// 只删除本公钥的 v4 池目录；旧命名空间目录保留不删（本次硬切边界）。
+import { sqlitePoolDirectory } from "./protocol.js";
 
 async function opfsRoot(): Promise<FileSystemDirectoryHandle> {
   const storage = (globalThis as { navigator?: Navigator }).navigator?.storage;
@@ -28,22 +29,19 @@ async function removePoolDir(root: FileSystemDirectoryHandle, name: string): Pro
 }
 
 /**
- * 删除者必须先确保该代次的 DB Worker 已关闭（句柄锁释放），否则抛错不谎报成功。
- * 同时删除现行池与硬切换前的旧池命名空间：升级/启动路径从不触碰旧池，
- * 只有用户主动注销/保留重置这类代次清理才删除两池（本代次业务存储全清）。
+ * 删除者必须先确保该公钥的 DB Worker 已关闭（句柄锁释放），否则抛错不谎报成功。
+ * 只删本公钥现行 v4 池；退出当前钱包不调用本函数（数据保留），只有重置清理调用。
  */
-export async function deleteSqliteGenerationPool(generation: string): Promise<void> {
+export async function deleteSqlitePoolForPublicKey(publicKeyHex: string): Promise<void> {
   const root = await opfsRoot();
-  await removePoolDir(root, sqlitePoolDirectory(generation));
-  await removePoolDir(root, sqliteLegacyPoolDirectory(generation));
-  await removePoolDir(root, sqliteV1PoolDirectory(generation));
+  await removePoolDir(root, sqlitePoolDirectory(publicKeyHex));
 }
 
-/** 仅报告现行命名空间池是否存在（旧池存在与否不代表业务库已就绪）。 */
-export async function sqliteGenerationPoolExists(generation: string): Promise<boolean> {
+/** 仅报告现行命名空间池是否存在（不存在不代表业务库已就绪）。 */
+export async function sqlitePoolForPublicKeyExists(publicKeyHex: string): Promise<boolean> {
   const root = await opfsRoot();
   try {
-    await root.getDirectoryHandle(sqlitePoolDirectory(generation));
+    await root.getDirectoryHandle(sqlitePoolDirectory(publicKeyHex));
     return true;
   } catch {
     return false;

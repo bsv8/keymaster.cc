@@ -122,8 +122,8 @@ export function createAiRepository(client: SqliteDomainClient, secrets: VaultLoc
   async function readSummaryRows(payload: ConversationsCursorPayload | undefined, fetchCount: number): Promise<ConversationRow[]> {
     assertActive();
     const rows = payload
-      ? await db().query(DOMAIN, "ai.listConversationsAfter", [payload.createdAtMs, payload.sessionId, fetchCount])
-      : await db().query(DOMAIN, "ai.listConversationsFirst", [fetchCount]);
+      ? await db().query(DOMAIN, "ai.listConversationsAfter", [network(), payload.createdAtMs, payload.sessionId, fetchCount])
+      : await db().query(DOMAIN, "ai.listConversationsFirst", [network(), fetchCount]);
     assertActive();
     return rows.map(conversationRowFromSql);
   }
@@ -360,7 +360,7 @@ export function createAiRepository(client: SqliteDomainClient, secrets: VaultLoc
       } else {
         steps.push({
           statementId: "ai.insertConversation",
-          params: [sessionId, conversation.createdAt, updatedAtMs, conversation.messages.length, newRevision, JSON.stringify(sealed)],
+          params: [sessionId, conversation.createdAt, updatedAtMs, conversation.messages.length, newRevision, JSON.stringify(sealed), network()],
         });
       }
       for (const entry of sealedMessages) {

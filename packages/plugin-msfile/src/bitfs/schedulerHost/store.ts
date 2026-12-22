@@ -95,16 +95,17 @@ interface SchedulerOutboxRow {
 
 /** 按 Seed 与状态索引列出任务快照（不读 outbox 命令原文）。 */
 export async function listSchedulerTaskSnapshots(client: SqliteDomainClient, input: {
+  network: "main" | "test";
   seedHashHex?: string;
   state?: string;
 }): Promise<SchedulerStoredSnapshot[]> {
   const [statementId, params] = input.seedHashHex !== undefined && input.state !== undefined
-    ? ["bitfs.listSchedulerTasksBySeedState", [input.seedHashHex, input.state]]
+    ? ["bitfs.listSchedulerTasksBySeedState", [input.network, input.seedHashHex, input.state]]
     : input.seedHashHex !== undefined
-      ? ["bitfs.listSchedulerTasksBySeed", [input.seedHashHex]]
+      ? ["bitfs.listSchedulerTasksBySeed", [input.network, input.seedHashHex]]
       : input.state !== undefined
-        ? ["bitfs.listSchedulerTasksByState", [input.state]]
-        : ["bitfs.listSchedulerTasksAll", undefined] as const;
+        ? ["bitfs.listSchedulerTasksByState", [input.network, input.state]]
+        : ["bitfs.listSchedulerTasksAll", [input.network]] as const;
   const rows = await client.query(DOMAIN, statementId, params);
   return rows.map((row) => rowToSnapshot(row));
 }

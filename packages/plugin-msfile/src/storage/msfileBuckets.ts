@@ -52,10 +52,10 @@ export interface MsFileAvailabilityChange {
 export interface MsFileBucketsDeps {
   client: SqliteDomainClient;
   kv: MsFileBlockKv | (() => Promise<MsFileBlockKv>);
-  generation: () => string | undefined;
+  publicKeyHex: () => string | undefined;
   ownerPublicKeyHex: () => string | undefined;
   now?: () => number;
-  seedStore?: (generation: string) => MsFileSeedStoreLike;
+  seedStore?: (publicKeyHex: string) => MsFileSeedStoreLike;
   /** 扫描/移除桶引起的可用性翻转通知（提交后发出，失败只记日志）。 */
   onAvailabilityChange?: (change: MsFileAvailabilityChange) => void | Promise<void>;
   /** 整轮扫描（或移除桶登记回收）完成后回调：装配层据此有界消费 GC 任务。 */
@@ -144,13 +144,13 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
       : Promise.resolve(deps.kv as MsFileBlockKv);
     return kvCache;
   };
-  const seedStoreFor = (generation: string): MsFileSeedStoreLike =>
-    deps.seedStore ? deps.seedStore(generation) : new MsFileOpfsSeedStore(generation);
+  const seedStoreFor = (publicKeyHex: string): MsFileSeedStoreLike =>
+    deps.seedStore ? deps.seedStore(publicKeyHex) : new MsFileOpfsSeedStore(publicKeyHex);
 
-  function requireGeneration(): string {
-    const generation = deps.generation()?.trim();
-    if (!generation) throw new Error("当前钱包身份不可用，无法操作文件桶");
-    return generation;
+  function requirePublicKeyHex(): string {
+    const publicKeyHex = deps.publicKeyHex()?.trim();
+    if (!publicKeyHex) throw new Error("当前钱包身份不可用，无法操作文件桶");
+    return publicKeyHex;
   }
 
   function requireOwner(): string {
@@ -310,7 +310,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
   }
 
   async function authorize(handle: FileSystemDirectoryHandle, name?: string): Promise<MsFileBucketInfo> {
-    requireGeneration();
+    requirePublicKeyHex();
     requireOwner();
     // 新增目录即登记为可写目录：直接确认读写权限（选择器以 readwrite 申请），未授予不登记。
     if (!await ensureWritePermission(handle, true)) throw new Error("未获得目录读写权限");
@@ -395,7 +395,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
    * 原物理位置、Seed 关联与来源记录全部保留。
    */
   async function reauthorize(bucketKey: string, handle: FileSystemDirectoryHandle): Promise<MsFileBucketInfo> {
-    requireGeneration();
+    requirePublicKeyHex();
     requireOwner();
     const existing = await deps.client.query(DOMAIN, "msfile.getBucket", [bucketKey]);
     if (!existing[0]) throw new Error("文件桶不存在");
@@ -430,7 +430,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
    * 本函数必须在窗口用户手势中调用（Worker 无手势，不能申请）。
    */
   async function restoreBucketPermission(bucketKey: string): Promise<MsFileBucketInfo> {
-    requireGeneration();
+    requirePublicKeyHex();
     requireOwner();
     const existing = await deps.client.query(DOMAIN, "msfile.getBucket", [bucketKey]);
     if (!existing[0]) throw new Error("文件桶不存在");
@@ -453,10 +453,10 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
   }
 
   async function generateSeed(
-    generation: string,
+    publicKeyHex: string,
     file: File,
   ): Promise<{ seedHashHex: string; seedHashBytes: Uint8Array; blockCount: number }> {
-    const store = seedStoreFor(generation);
+    const store = seedStoreFor(publicKeyHex);
     const blockCount = file.size === 0 ? 0 : Math.ceil(file.size / BLOCK_SIZE);
     const hasher = new IncrementalSha256();
     let token: string | undefined;
@@ -543,7 +543,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
   }
 
   async function scanBucketInternal(bucketKey: string, options: { signal?: AbortSignal; mismatchPaths?: ReadonlySet<string> }): Promise<MsFileBucketScanResult> {
-    const generation = requireGeneration();
+    const publicKeyHex = requirePublicKeyHex();
     const owner = requireOwner();
     const bucketRows = await deps.client.query(DOMAIN, "msfile.getBucket", [bucketKey]);
     if (!bucketRows[0]) throw new Error("文件桶不存在");
@@ -643,7 +643,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
         outcome.reused += 1;
         return;
       }
-      const generated = await generateSeed(generation, file);
+      const generated = await generateSeed(publicKeyHex, file);
       await rememberSeed(generated.seedHashBytes);
       newLocationNames.set(generated.seedHashHex, scanned.fileName);
       if (existingRow) {
@@ -972,7 +972,7 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
       if (isWritable) writable.push({ bucketKey: bucket.bucketKey, handle });
     }
     if (!writable.length) {
-      console.error("MSFile listWritableBuckets: no writable bucket", { generation: deps.generation(), diagnostics });
+      console.error("MSFile listWritableBuckets: no writable bucket", { publicKeyHex: deps.publicKeyHex(), diagnostics });
       return [];
     }
     let preferred: typeof writable = [];
@@ -1003,14 +1003,14 @@ export function createMsFileBuckets(deps: MsFileBucketsDeps) {
 
 export type MsFileBuckets = ReturnType<typeof createMsFileBuckets>;
 
-/** 便捷构造：按当前代次打开 KV 并创建桶服务（窗口装配用）。 */
-export function createMsFileBucketsForGeneration(deps: Omit<MsFileBucketsDeps, "kv" | "seedStore"> & { kv?: MsFileBlockKv }): MsFileBuckets {
+/** 便捷构造：按当前存储公钥打开 KV 并创建桶服务（窗口装配用）。 */
+export function createMsFileBucketsForPublicKey(deps: Omit<MsFileBucketsDeps, "kv" | "seedStore"> & { kv?: MsFileBlockKv }): MsFileBuckets {
   return createMsFileBuckets({
     ...deps,
     kv: deps.kv ?? (async () => {
-      const generation = deps.generation();
-      if (!generation) throw new Error("当前钱包身份不可用，无法打开文件桶存储");
-      return openMsFileKv(generation);
+      const publicKeyHex = deps.publicKeyHex();
+      if (!publicKeyHex) throw new Error("当前钱包身份不可用，无法打开文件桶存储");
+      return openMsFileKv(publicKeyHex);
     }),
   });
 }

@@ -1,8 +1,9 @@
 // BitFS 已验暂存内容：按 Seed Hash 分行存于 OPFS bitfs-staging 区
-// （<代次>/bitfs-staging/<seed>/seed.bin 与 blocks/<hash>.bin），与外部包
+// （<bitfs-staging-v2-<公钥>>/<seed>/seed.bin 与 blocks/<hash>.bin），与外部包
 // 的 bitfs-staging/by-seed 路径共用同一物理布局。持有删除栅栏的句柄
 // （仲裁恢复路径）在会话进入删除记录后改写 recovery_content 隔离行（SQLite），
 // 迟到写入在会话行消失时拒绝。
+import { validateStoragePublicKeyHex } from "@keymaster/contracts";
 import type { SqliteDomainClient } from "@keymaster/contracts";
 import type { MsFileContent } from "../msfileContent.js";
 import { readBitfsDeletedHistory, withBitfsContentLock } from "./purchaseRetention.js";
@@ -168,11 +169,11 @@ function assertBlock(blockHashHex: string): string {
   return blockHashHex;
 }
 
-async function stagingRoot(generation: () => string | undefined): Promise<FileSystemDirectoryHandle> {
-  const gen = generation();
+async function stagingRoot(publicKeyHex: () => string | undefined): Promise<FileSystemDirectoryHandle> {
+  const gen = publicKeyHex();
   if (!gen) throw new Error("当前钱包身份不可用，无法访问 BitFS 暂存");
   const root = await navigator.storage.getDirectory();
-  return root.getDirectoryHandle(`bitfs-staging-${gen}`, { create: true });
+  return root.getDirectoryHandle(`bitfs-staging-v2-${validateStoragePublicKeyHex(gen)}`, { create: true });
 }
 
 async function readOptionalFile(dir: FileSystemDirectoryHandle, name: string): Promise<Uint8Array | undefined> {
@@ -197,9 +198,9 @@ async function writeFileBytes(dir: FileSystemDirectoryHandle, name: string, byte
   }
 }
 
-export function createBitfsOpfsStaging(generation: () => string | undefined): BitfsOpfsStaging {
+export function createBitfsOpfsStaging(publicKeyHex: () => string | undefined): BitfsOpfsStaging {
   const seedDir = async (seed: string, create: boolean): Promise<FileSystemDirectoryHandle> => {
-    const root = await stagingRoot(generation);
+    const root = await stagingRoot(publicKeyHex);
     return root.getDirectoryHandle(seed, { create });
   };
   const blocksDir = async (seed: string, create: boolean): Promise<FileSystemDirectoryHandle> => {
@@ -231,7 +232,7 @@ export function createBitfsOpfsStaging(generation: () => string | undefined): Bi
     },
     async deleteSeedStaging(seedHashHex) {
       const seed = assertSeed(seedHashHex);
-      const root = await stagingRoot(generation);
+      const root = await stagingRoot(publicKeyHex);
       await root.removeEntry(seed, { recursive: true }).catch(() => undefined);
     },
     async listBlockHashes(seedHashHex) {
@@ -266,11 +267,11 @@ export function createBitfsOpfsStaging(generation: () => string | undefined): Bi
 
 export function createBitfsStagingContent(
   client: SqliteDomainClient,
-  generation: () => string | undefined,
+  publicKeyHex: () => string | undefined,
   fence?: BitfsStagingFence,
   disk?: BitfsDiskStagingWiring,
 ): BitfsStagingContent {
-  const staging = createBitfsOpfsStaging(generation);
+  const staging = createBitfsOpfsStaging(publicKeyHex);
   const isFenced = async (): Promise<boolean> => {
     if (!fence) return false;
     return (await readBitfsDeletedHistory(client, fence.seed)).has(fence.sessionId);
@@ -290,7 +291,7 @@ export function createBitfsStagingContent(
   const seedIndexCache = createBitfsSeedBlockIndexCache();
   /** 已开磁盘暂存则复用；否则在有购买方身份时开启并迁移既有 OPFS 块。 */
   const ensureDiskStaging = async (seed: string): Promise<string | undefined> =>
-    diskEnabled() ? ensureBitfsDiskStaging(disk!, staging, generation, seed, seedIndexCache) : undefined;
+    diskEnabled() ? ensureBitfsDiskStaging(disk!, staging, publicKeyHex, seed, seedIndexCache) : undefined;
   const diskBlockIndexes = async (seed: string, blockHashHex: string): Promise<number[]> =>
     seedIndexCache.lookupAll(seed, blockHashHex, () => staging.getSeed(seed));
 
@@ -446,14 +447,14 @@ export async function stageBitfsWindowContent(
 }
 
 export async function deleteBitfsOpfsBlock(
-  generation: () => string | undefined,
+  publicKeyHex: () => string | undefined,
   seed: string,
   blockHashHex: string,
 ): Promise<void> {
-  const gen = generation();
+  const gen = publicKeyHex();
   if (!gen) return;
   const root = await navigator.storage.getDirectory();
-  const stagingRoot = await root.getDirectoryHandle(`bitfs-staging-${gen}`).catch(() => undefined);
+  const stagingRoot = await root.getDirectoryHandle(`bitfs-staging-v2-${validateStoragePublicKeyHex(gen)}`).catch(() => undefined);
   const seedDir = stagingRoot ? await stagingRoot.getDirectoryHandle(seed).catch(() => undefined) : undefined;
   const blocksDir = seedDir ? await seedDir.getDirectoryHandle("blocks").catch(() => undefined) : undefined;
   await blocksDir?.removeEntry(`${blockHashHex}.bin`).catch(() => undefined);
@@ -469,7 +470,7 @@ export async function deleteBitfsOpfsBlock(
 export async function ensureBitfsDiskStaging(
   disk: BitfsDiskStagingWiring,
   staging: BitfsOpfsStaging,
-  generation: () => string | undefined,
+  publicKeyHex: () => string | undefined,
   seed: string,
   seedIndexCache?: BitfsSeedBlockIndexCache,
 ): Promise<string | undefined> {
@@ -512,7 +513,7 @@ export async function ensureBitfsDiskStaging(
       return false;
     }
     for (const migrated of chunkHashes) {
-      await deleteBitfsOpfsBlock(generation, seed, migrated).catch((cause) => {
+      await deleteBitfsOpfsBlock(publicKeyHex, seed, migrated).catch((cause) => {
         console.error("BitFS OPFS migrated block cleanup failed; disk copy confirmed", { seedHashHex: seed, blockHashHex: migrated, cause });
       });
     }

@@ -20,7 +20,7 @@ export function isMsfileMutationControl(control: CoordinatorMsFileControl): bool
 }
 
 export function createMsfileControl(deps: {
-  session(): { vaultStatus: string; sessionEpoch: string; activePublicKeyHex?: string };
+  session(): { vaultStatus: string; runGeneration: string; activePublicKeyHex?: string };
   service(): MsFileServiceImpl | undefined;
   ensureService(): Promise<MsFileServiceImpl>;
   database(): import("@keymaster/contracts").SqliteDomainClient;
@@ -38,10 +38,10 @@ export function createMsfileControl(deps: {
     signal?: AbortSignal,
   ): Promise<CoordinatorResponse> {
     const response = (ack: CoordinatorResponse["ack"], operationResult?: unknown): CoordinatorResponse =>
-      ({ requestId: request.requestId, sessionEpoch: deps.session().sessionEpoch, ack, operationResult });
+      ({ requestId: request.requestId, runGeneration: deps.session().runGeneration, ack, operationResult });
     signal?.throwIfAborted();
     if (deps.session().vaultStatus !== "unlocked") return response({ status: "locked" });
-    if (request.expectedSessionEpoch !== deps.session().sessionEpoch) return response({ status: "stale-epoch" });
+    if (request.expectedRunGeneration !== deps.session().runGeneration) return response({ status: "stale-epoch" });
     const service = await deps.ensureService();
     signal?.throwIfAborted();
     const { control } = request;
@@ -70,7 +70,7 @@ export function createMsfileControl(deps: {
     }
     if (signal?.aborted) throw msfileError("MSFile control request was cancelled");
     const session = deps.session();
-    if (session.vaultStatus !== "unlocked" || session.sessionEpoch !== request.expectedSessionEpoch || deps.service() !== service) {
+    if (session.vaultStatus !== "unlocked" || session.runGeneration !== request.expectedRunGeneration || deps.service() !== service) {
       return response({ status: "stale-epoch" });
     }
     return response({ status: "ok" }, value);
@@ -87,7 +87,7 @@ export function createMsfileControl(deps: {
     const session = deps.session();
     const owner = session.activePublicKeyHex?.trim().toLowerCase();
     if (!owner) throw new Error("请先解锁当前 Key 再使用采集上报");
-    const epoch = session.sessionEpoch;
+    const epoch = session.runGeneration;
     const service = collectorForOwner(owner, epoch, {
       database: deps.database(),
       volume: deps.content(),
@@ -95,7 +95,7 @@ export function createMsfileControl(deps: {
       isAlive: () => {
         const current = deps.session();
         return current.vaultStatus === "unlocked" && current.activePublicKeyHex?.trim().toLowerCase() === owner
-          && current.sessionEpoch === epoch;
+          && current.runGeneration === epoch;
       },
       settings: deps.settingsService(),
       defaultEnabled: deps.defaultCollectorEnabled(),

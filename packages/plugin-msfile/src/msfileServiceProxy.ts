@@ -37,7 +37,7 @@ import { toArrayBuffer } from "./sha256.js";
 
 type StateEvent = {
   topic: "msfile.state";
-  sessionEpoch: string;
+  runGeneration: string;
   status: MsFileServiceStatus;
   mediaBlockReadConcurrency: number;
   globalSeedReadConcurrency: number;
@@ -55,7 +55,7 @@ const MSFILE_STAT_PROXY_CACHE_MAX_ENTRIES = 256;
 interface CachedStatResult {
   value: MsFileStatResult;
   expiresAt: number;
-  sessionEpoch: string;
+  runGeneration: string;
 }
 
 function cloneStatResult(value: MsFileStatResult): MsFileStatResult {
@@ -73,7 +73,7 @@ function cloneStatResult(value: MsFileStatResult): MsFileStatResult {
  * 死循环。只有内容变化才算一次新状态。
  */
 function isSameStateEvent(a: StateEvent, b: StateEvent): boolean {
-  return a.sessionEpoch === b.sessionEpoch
+  return a.runGeneration === b.runGeneration
     && a.status === b.status
     && a.mediaBlockReadConcurrency === b.mediaBlockReadConcurrency
     && a.globalSeedReadConcurrency === b.globalSeedReadConcurrency
@@ -129,7 +129,7 @@ export class MsFileServiceProxy implements MsFileFileService {
       }
       this.#current = {
         topic: "msfile.state",
-        sessionEpoch: "boot",
+        runGeneration: "boot",
         status: "unavailable",
         ...concurrency,
         buyerMaxFullBlockPriceSatoshis,
@@ -149,7 +149,7 @@ export class MsFileServiceProxy implements MsFileFileService {
     this.#coordinator = coordinator;
     this.#network = network;
     this.#unsubscribeState = coordinator.subscribeTopic("msfile.state", (event: StateEvent) => {
-      if (event.sessionEpoch !== this.#state().sessionEpoch) {
+      if (event.runGeneration !== this.#state().runGeneration) {
         this.#grants.clear();
         this.#statCache.clear();
       }
@@ -306,13 +306,13 @@ export class MsFileServiceProxy implements MsFileFileService {
 
   stat(input: MsFileStatInput): Promise<MsFileStatResult> {
     if (input.signal?.aborted) return Promise.reject(new MsFileServiceError("msfile_unavailable"));
-    const sessionEpoch = this.#state().sessionEpoch;
+    const runGeneration = this.#state().runGeneration;
     const cacheKey = `local|${input.seedHashHex}`;
     const cached = this.#statCache.get(cacheKey);
     if (
       cached
       && cached.expiresAt > Date.now()
-      && cached.sessionEpoch === sessionEpoch
+      && cached.runGeneration === runGeneration
     ) {
       return Promise.resolve(cloneStatResult(cached.value));
     }
@@ -320,11 +320,11 @@ export class MsFileServiceProxy implements MsFileFileService {
     return this.#dataFor<MsFileStatResult>(null, () => ({ type: "stat", seedHashHex: input.seedHashHex }), [], input.signal)
       .then((result) => {
         if (!result.sources.some((entry) => entry.status === "network-error")
-          && this.#state().sessionEpoch === sessionEpoch) {
+          && this.#state().runGeneration === runGeneration) {
           this.#statCache.set(cacheKey, {
             value: cloneStatResult(result),
             expiresAt: Date.now() + MSFILE_STAT_PROXY_CACHE_TTL_MS,
-            sessionEpoch,
+            runGeneration,
           });
           while (this.#statCache.size > MSFILE_STAT_PROXY_CACHE_MAX_ENTRIES) {
             const oldest = this.#statCache.keys().next().value as string | undefined;

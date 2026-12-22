@@ -1,9 +1,9 @@
 import { defineWorkerRequestRoute } from "@keymaster/contracts";
-import type { BsvNetwork, CoordinatorResponse, CoordinatorVaultStatus, SessionEpoch } from "@keymaster/contracts";
+import type { BsvNetwork, CoordinatorResponse, CoordinatorVaultStatus, RunGeneration } from "@keymaster/contracts";
 import { AUTO_LOCK_NEVER_TIMEOUT_MS, isValidAutoLockTimeoutMs, normalizeAutoLockTimeoutMs } from "@keymaster/contracts";
 
 export interface WorkerAutoLockPorts {
-  session(): { sessionEpoch: SessionEpoch; runGeneration: string; vaultStatus: CoordinatorVaultStatus };
+  session(): { runGeneration: RunGeneration; vaultStatus: CoordinatorVaultStatus };
   /** 当前钱包网络；计时器重排与更新校验需要显式网络，禁止默认。 */
   network(): BsvNetwork;
   timeout(): number | undefined;
@@ -40,17 +40,17 @@ export function createWorkerAutoLock(ports: WorkerAutoLockPorts) {
       timer = undefined;
       const current = ports.session();
       const deadline = ports.deadline();
-      if (current.sessionEpoch === session.sessionEpoch && current.runGeneration === session.runGeneration
+      if (current.runGeneration === session.runGeneration && current.runGeneration === session.runGeneration
         && current.vaultStatus === "unlocked" && deadline && Date.now() >= deadline) void ports.lock();
     }, timeoutMs);
   }
-  async function update(requestId: string, request: { kind: "autolock.settings.update"; settings: { timeoutMs: number }; expectedSessionEpoch: SessionEpoch }): Promise<CoordinatorResponse> {
-    const epoch = ports.session().sessionEpoch;
-    if (request.expectedSessionEpoch !== epoch && request.expectedSessionEpoch !== "boot" && request.expectedSessionEpoch !== "locked") {
-      return { requestId, sessionEpoch: epoch, ack: { status: "stale-epoch" } };
+  async function update(requestId: string, request: { kind: "autolock.settings.update"; settings: { timeoutMs: number }; expectedRunGeneration: RunGeneration }): Promise<CoordinatorResponse> {
+    const epoch = ports.session().runGeneration;
+    if (request.expectedRunGeneration !== epoch && request.expectedRunGeneration !== "boot" && request.expectedRunGeneration !== "locked") {
+      return { requestId, runGeneration: epoch, ack: { status: "stale-epoch" } };
     }
     const timeoutMs = request.settings?.timeoutMs;
-    if (!isValidAutoLockTimeoutMs(timeoutMs)) return { requestId, sessionEpoch: epoch, ack: { status: "validation-error", message: "Invalid auto-lock timeout" } };
+    if (!isValidAutoLockTimeoutMs(timeoutMs)) return { requestId, runGeneration: epoch, ack: { status: "validation-error", message: "Invalid auto-lock timeout" } };
     // 只有明确的用户设置更新命令才能写入用户覆盖；计时器重排只走 commitTimeout（内存生效值）。
     // 有效值按当前钱包网络校验，网络由调用方显式提供。
     const network = ports.network();
@@ -60,7 +60,7 @@ export function createWorkerAutoLock(ports: WorkerAutoLockPorts) {
     if (ports.session().vaultStatus === "unlocked") reset();
     else pause();
     ports.publishSettings();
-    return { requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "accepted" } };
+    return { requestId, runGeneration: ports.session().runGeneration, ack: { status: "accepted" } };
   }
   const route = defineWorkerRequestRoute<Extract<import("@keymaster/contracts").CoordinatorClientRequest, { kind: "autolock.settings.update" | "autolock.settings.reset" }>>({
     kinds: ["autolock.settings.update", "autolock.settings.reset"],
@@ -70,7 +70,7 @@ export function createWorkerAutoLock(ports: WorkerAutoLockPorts) {
       await ports.clearTimeoutOverride();
       reset();
       ports.publishSettings();
-      return { requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "accepted" } };
+      return { requestId, runGeneration: ports.session().runGeneration, ack: { status: "accepted" } };
     },
   });
   return { route, reset, pause, update };

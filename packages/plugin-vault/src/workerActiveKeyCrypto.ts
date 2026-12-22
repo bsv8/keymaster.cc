@@ -1,6 +1,6 @@
 import { deriveP2pkhAddress } from "@keymaster/contracts";
 import type { LifecycleScope } from "webloom-framework";
-import type { ActiveKeyCrypto, KeyIdentity, SessionEpoch } from "@keymaster/contracts";
+import type { ActiveKeyCrypto, KeyIdentity, RunGeneration } from "@keymaster/contracts";
 
 import type { createWorkerKeySession } from "./workerKeySession.js";
 
@@ -13,7 +13,7 @@ export interface SignatureRecorderPort {
 export interface WorkerActiveKeyCryptoDependencies {
   signatureRecorder?: SignatureRecorderPort;
   summary(): KeyIdentity | undefined;
-  sessionEpoch(): SessionEpoch;
+  runGeneration(): RunGeneration;
   keySession: Pick<ReturnType<typeof createWorkerKeySession>, "assert" | "signDigest" | "deriveCipherSiteKey" | "signApplicationDigests">;
   withIoLease<T>(operation: "sign" | "derive-address" | "derive-cipher", execute: () => Promise<T>): Promise<T>;
   signConnectEnvelope?(input: Parameters<NonNullable<ActiveKeyCrypto["signConnectEnvelope"]>>[0] & { publicKeyHex: string }): ReturnType<NonNullable<ActiveKeyCrypto["signConnectEnvelope"]>>;
@@ -26,7 +26,7 @@ export function createWorkerActiveKeyCryptoFactory(deps: WorkerActiveKeyCryptoDe
     providerScope?.assertActive();
     const summary = deps.summary();
     if (!summary || summary.publicKeyHex.toLowerCase() !== publicKeyHex.toLowerCase() || (summary.bsvNetwork !== "main" && summary.bsvNetwork !== "test")) throw new Error(`Unknown key identity ${publicKeyHex}`);
-    const identity = { ...summary, capabilities: [...summary.capabilities], sessionId: deps.sessionEpoch() };
+    const identity = { ...summary, capabilities: [...summary.capabilities], sessionId: deps.runGeneration() };
     let disposed = false;
     const lifetime=new AbortController();
     const assert = () => {

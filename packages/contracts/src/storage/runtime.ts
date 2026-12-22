@@ -56,8 +56,6 @@ export interface StorageRuntimeSummary {
   publicKeyHex?: string;
   /** 唯一 Key 的显示标签；未初始化时省略。 */
   label?: string;
-  /** 当前钱包身份世代。 */
-  walletGeneration?: string;
   /** 浏览器持久化授权状态。 */
   persistence: StoragePersistenceView;
 }

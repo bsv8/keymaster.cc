@@ -8,7 +8,7 @@ export interface SatWorkerServicesDependencies {
   database: SqliteDomainClient;
   ownerPublicKeyHex: string;
   ownerGeneration: number;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   signal: AbortSignal;
   network: SatDefaultNetwork;
   devSupplierJson?: string;
@@ -19,7 +19,7 @@ export interface SatWorkerServicesDependencies {
 
 /** Owns the repository, provider binding, including failed-start cleanup. */
 export async function createSatWorkerServices(deps: SatWorkerServicesDependencies) {
-  const repository = createSatSubscriptionRepository(deps.database, deps.ownerPublicKeyHex);
+  const repository = createSatSubscriptionRepository(deps.database, deps.ownerPublicKeyHex, deps.network === "testnet" ? "test" : "main");
   let provider: ReturnType<typeof createSatSubscriptionProvider> | undefined;
   let handle: SatSubscriptionHandle | undefined;
   try {
@@ -31,7 +31,7 @@ export async function createSatWorkerServices(deps: SatWorkerServicesDependencie
       if (owner !== deps.ownerPublicKeyHex) throw new Error("SatSubscription owner changed");
       return state;
     };
-    provider = createSatSubscriptionProvider({ stateForOwner, transport: deps.transport, signal: deps.signal, ownerGeneration: deps.ownerGeneration, ownerSessionEpoch: deps.ownerSessionEpoch, onConnectionChanged: deps.onConnectionChanged, logger: { warn: (event, data) => console.warn("[sat-subscription]", event, data) } });
+    provider = createSatSubscriptionProvider({ stateForOwner, transport: deps.transport, signal: deps.signal, ownerGeneration: deps.ownerGeneration, ownerRunGeneration: deps.ownerRunGeneration, onConnectionChanged: deps.onConnectionChanged, logger: { warn: (event, data) => console.warn("[sat-subscription]", event, data) } });
     handle = await provider.bind({ ownerPublicKeyHex: deps.ownerPublicKeyHex });
     deps.assertFresh();
     const boundProvider = provider;

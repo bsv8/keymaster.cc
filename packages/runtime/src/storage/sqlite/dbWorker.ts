@@ -64,7 +64,8 @@ function toRow(row: Record<string, unknown>): SqliteRow {
 export function startSqliteDbWorker(): void {
   let sqlite3Promise: Promise<Sqlite3Module> | undefined;
   let db: Oo1Database | null = null;
-  let generation: string | null = null;
+  let boundPublicKeyHex: string | null = null;
+  let boundRunGeneration: string | null = null;
   let domains = new Map<string, SqliteDomainDefinition>();
   let tableOwner = new Map<string, string>();
   let viewProvider = new Map<string, string>();
@@ -133,16 +134,17 @@ export function startSqliteDbWorker(): void {
     db.exec({ sql });
   }
 
-  async function init(gen: string, defs: readonly SqliteDomainDefinition[]): Promise<void> {
-    if (generation !== null && generation !== gen) {
-      throw new Error(`SQLite worker already bound to generation ${generation}; restart required for ${gen}`);
+  async function init(publicKeyHex: string, runGeneration: string, defs: readonly SqliteDomainDefinition[]): Promise<void> {
+    if (boundPublicKeyHex !== null && (boundPublicKeyHex !== publicKeyHex || boundRunGeneration !== runGeneration)) {
+      throw new Error(`SQLite worker already bound to a different public key or run; restart required`);
     }
     validateSqliteDomains(defs);
     const module = await loadSqlite();
-    if (db && generation === gen) return;
-    const pool = await module.installOpfsSAHPoolVfs({ directory: sqlitePoolDirectory(gen) });
+    if (db && boundPublicKeyHex === publicKeyHex && boundRunGeneration === runGeneration) return;
+    const pool = await module.installOpfsSAHPoolVfs({ directory: sqlitePoolDirectory(publicKeyHex) });
     db = new pool.OpfsSAHPoolDb("/keymaster.sqlite");
-    generation = gen;
+    boundPublicKeyHex = publicKeyHex;
+    boundRunGeneration = runGeneration;
     domains = new Map(defs.map((d) => [d.pluginId, d]));
     tableOwner = new Map(defs.flatMap((d) => d.tables.map((t) => [t, d.pluginId] as const)));
     viewProvider = new Map(defs.flatMap((d) => (d.views ?? []).map((v) => [v.name, d.pluginId] as const)));
@@ -190,7 +192,7 @@ export function startSqliteDbWorker(): void {
   }
 
   function execOp(domain: string, rpc: SqliteRpcOp): SqliteStepResult[] {
-    if (!db) throw new Error("SQLite database is not initialized for this generation");
+    if (!db) throw new Error("SQLite database is not initialized for this public key");
     policyDomain = domain;
     try {
       if (rpc.op === "query") {
@@ -240,7 +242,7 @@ export function startSqliteDbWorker(): void {
   // 只读诊断（DB Explorer）：仅允许对象列举、结构读取与限量分页。
   // 标识符必须先在 sqlite_master 中存在，SQL 文本不接受调用方传入。
   function runDiag(request: Extract<SqliteWorkerRequest, { kind: "diagnose" }>): SqliteStepResult[] {
-    if (!db || generation !== request.generation) throw new Error("SQLite worker generation mismatch");
+    if (!db || boundPublicKeyHex !== request.publicKeyHex) throw new Error("SQLite worker public key mismatch");
     if (request.action === "objects") {
       return [runSql("SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name")];
     }
@@ -281,23 +283,27 @@ export function startSqliteDbWorker(): void {
   function handle(request: SqliteWorkerRequest): Promise<SqliteStepResult[] | undefined> {
     const run = async () => {
       if (request.kind === "diagnose") {
+        if (boundPublicKeyHex !== request.publicKeyHex || boundRunGeneration !== request.runGeneration) {
+          throw new Error("SQLite worker run binding mismatch");
+        }
         return runDiag(request);
       }
       if (request.kind === "init") {
-        await init(request.generation, request.domains);
+        await init(request.publicKeyHex, request.runGeneration, request.domains);
         return undefined;
       }
       if (request.kind === "close") {
         db?.close();
         db = null;
-        generation = null;
+        boundPublicKeyHex = null;
+        boundRunGeneration = null;
         domains = new Map();
         tableOwner = new Map();
         viewProvider = new Map();
         return undefined;
       }
-      if (generation !== request.generation) {
-        throw new Error("SQLite worker generation mismatch");
+      if (boundPublicKeyHex !== request.publicKeyHex || boundRunGeneration !== request.runGeneration) {
+        throw new Error("SQLite worker run binding mismatch");
       }
       return execOp(request.domain, request.rpc);
     };

@@ -23,10 +23,8 @@ export interface KeymasterScopeAttributes extends Readonly<Record<string, unknow
   readonly vaultStatus?: RuntimeVaultStatus;
   /** 当前 owner 的压缩公钥；不能作为私钥或签名凭据。 */
   readonly ownerPublicKeyHex?: string;
-  /** owner/session 运行世代；变化时旧实例必须失效。 */
-  readonly sessionEpoch?: string;
-  /** 钱包身份世代；变化时旧 Storage 句柄必须失效。 */
-  readonly walletGeneration?: string;
+  /** 统一运行代次；变化时旧实例与 Storage 句柄必须失效。 */
+  readonly runGeneration?: string;
   /** Keymaster 权限策略或外部授权修订。 */
   readonly authorizationRevision?: number;
 }

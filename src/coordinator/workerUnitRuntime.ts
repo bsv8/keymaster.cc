@@ -8,7 +8,7 @@ import { traceDev, sanitizeDiagnosticText } from "@keymaster/contracts";
 import type {
   CoordinatorWorkerUnitSnapshot,
   KeymasterScopeKind,
-  SessionEpoch,
+  RunGeneration,
 } from "@keymaster/contracts";
 import {
   COORDINATOR_WORKER_UNIT_CATALOG,
@@ -17,7 +17,7 @@ import {
 
 type OwnerIdentity = {
   ownerPublicKeyHex?: string;
-  sessionEpoch?: SessionEpoch;
+  runGeneration?: RunGeneration;
 };
 
 export interface CoordinatorWorkerUnitRegistry {
@@ -57,7 +57,7 @@ function sameIdentity(
   next: OwnerIdentity,
 ): boolean {
   return current.ownerPublicKeyHex === next.ownerPublicKeyHex
-    && current.sessionEpoch === next.sessionEpoch;
+    && current.runGeneration === next.runGeneration;
 }
 
 function cloneSnapshot(snapshot: CoordinatorWorkerUnitSnapshot): CoordinatorWorkerUnitSnapshot {
@@ -99,12 +99,12 @@ export function createCoordinatorWorkerUnitRegistry(
 
   function validateIdentity(unit: CoordinatorWorkerUnitDescriptor, identity: OwnerIdentity): void {
     if (!requiresOwner(unit.scopeKind)) {
-      if (identity.ownerPublicKeyHex !== undefined || identity.sessionEpoch !== undefined) {
+      if (identity.ownerPublicKeyHex !== undefined || identity.runGeneration !== undefined) {
         throw new Error(`非 owner-session Worker unit 不得绑定 owner 身份: ${unit.unitId}`);
       }
       return;
     }
-    if (!identity.ownerPublicKeyHex || !identity.sessionEpoch) {
+    if (!identity.ownerPublicKeyHex || !identity.runGeneration) {
       throw new Error(`owner-session Worker unit 缺少 owner/session 身份: ${unit.unitId}`);
     }
   }
@@ -135,7 +135,7 @@ export function createCoordinatorWorkerUnitRegistry(
         serviceIds: [...(unit.serviceIds ?? [])],
         taskIds: [...unit.taskIds],
         ...(identity.ownerPublicKeyHex ? { ownerPublicKeyHex: identity.ownerPublicKeyHex } : {}),
-        ...(identity.sessionEpoch ? { sessionEpoch: identity.sessionEpoch } : {}),
+        ...(identity.runGeneration ? { runGeneration: identity.runGeneration } : {}),
       };
       active.set(unitId, snapshot);
       touch();

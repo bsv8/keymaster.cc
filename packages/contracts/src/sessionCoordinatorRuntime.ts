@@ -7,7 +7,7 @@ import type {
   CoordinatorResponse, CoordinatorTopic, CoordinatorTopicEvent, CoordinatorSessionOpenResult,
   CoordinatorVaultOperation, WalletCoordinatorControl,
   CoordinatorMsFileControl, CoordinatorMsFileData, CoordinatorChannelOperation,
-  P2pkhProviderConfig, SessionEpoch, WindowP2pExecutorLease, WindowP2pIdentitySignResult,
+  P2pkhProviderConfig, RunGeneration, WindowP2pExecutorLease, WindowP2pIdentitySignResult,
 } from "./sessionCoordinator.js";
 import type { ChannelPublishResult, ChannelSubscriptionSetResult, OpenedPrivateEnvelope } from "./channel.js";
 import type { KeyRef, VaultSealedSecret } from "./vault.js";
@@ -29,7 +29,7 @@ import { projectP2pkhPaymentLookupResult, type P2pkhPaymentLookupResult } from "
 import type { P2pkhProtocolCommandResult } from "./protocolSpendRpc.js";
 
 export interface CoordinatorSessionOpenRequest { kind: "session.open"; leaseId: string; diagnostic?: CoordinatorDiagnosticContext; }
-export interface CoordinatorSessionCloseRequest { kind: "session.close"; peerGeneration: number; sessionEpoch: string; leaseId: string; diagnostic?: CoordinatorDiagnosticContext; }
+export interface CoordinatorSessionCloseRequest { kind: "session.close"; peerGeneration: number; runGeneration: string; leaseId: string; diagnostic?: CoordinatorDiagnosticContext; }
 export interface CoordinatorSessionActivityRequest { kind: "session.activity"; diagnostic?: CoordinatorDiagnosticContext; }
 export interface CoordinatorDiagnosticContext {
   readonly traceId?: string;
@@ -59,7 +59,7 @@ export type WalletCoordinatorControlResultFor<C extends WalletCoordinatorControl
   C extends { type: "status" } ? StorageRuntimeControllerStatus : C extends { type: "summary" } ? StorageRuntimeSummary | null :
   C extends { type: "cold-start" } ? WalletColdStartSnapshot : C extends { type: "initialize" } ? WalletInitializeResult :
   C extends { type: "rename-key" | "export-key-hold" } ? true :
-  C extends { type: "reset-wallet" } ? { walletGeneration: string; clearedAt: string } : never;
+  C extends { type: "exit-wallet" } ? { exited: true } : C extends { type: "reset-wallet" } ? { clearedAt: string } : never;
 export type WalletCoordinatorControlResult = WalletCoordinatorControlResultFor<WalletCoordinatorControl> | null | undefined;
 
 export type CoordinatorMsFileControlResultFor<C extends CoordinatorMsFileControl> =
@@ -163,17 +163,17 @@ const task = (value: unknown) => fields(value, "id pluginId unitId instanceId la
   progress: value => fields(value, "ratio count", { label: i18n }), blockedReason: i18n,
   keyScope: value => fields(value, "bsvNetwork publicKeyHex label"),
 });
-const workerUnit = (value: unknown) => fields(value, "productId unitId runtime scopeKind instanceId state snapshotRevision ownerPublicKeyHex sessionEpoch error", {
+const workerUnit = (value: unknown) => fields(value, "productId unitId runtime scopeKind instanceId state snapshotRevision ownerPublicKeyHex runGeneration error", {
   dependsOn: copy, serviceIds: copy, taskIds: copy,
   reasons: each(value => fields(value, "code dependencyId", { text: i18n })),
 });
 const schedule = (value: unknown) => fields(value, "", { taskIntervals: copy });
-const bootstrap = (value: unknown) => fields(value, "authorityInstanceId runGeneration buildId sessionEpoch vaultStatus screenMasked screenMaskTotalMs screenMaskStartedAtMs activePublicKeyHex coordinatorWorkerUnitSnapshotRevision autoLockTimeoutMs walletGeneration", {
+const bootstrap = (value: unknown) => fields(value, "authorityInstanceId runGeneration buildId vaultStatus screenMasked screenMaskTotalMs screenMaskStartedAtMs activePublicKeyHex coordinatorWorkerUnitSnapshotRevision autoLockTimeoutMs", {
   activeKeyIdentity: keyIdentity, authorityRecovery: recovery, coordinatorWorkerUnits: each(workerUnit), taskSnapshots: each(task), scheduleSettings: schedule, storageIoOwnerPeer: storageOwner,
-  sessionBinding: value => fields(value, "peerGeneration sessionEpoch leaseId"),
+  sessionBinding: value => fields(value, "peerGeneration runGeneration leaseId"),
 });
 const persistence = (value: unknown) => fields(value, "persisted usageBytes quotaBytes");
-const storageSummary = (value: unknown) => fields(value, "status medium publicKeyHex label walletGeneration", { persistence });
+const storageSummary = (value: unknown) => fields(value, "status medium publicKeyHex label", { persistence });
 const binary = (value: unknown) => fields(value, "$type bytes mime");
 const fileEntry = (value: unknown) => fields(value, "path size revision lastModified");
 const fileObject = (value: unknown) => fields(value, "path revision lastModified", { bytes: copy });
@@ -184,9 +184,10 @@ function walletControlResult(control: WalletCoordinatorControl, value: unknown):
   switch (control.type) {
     case "status": return value;
     case "summary": return storageSummary(value);
-    case "cold-start": return fields(value, "state walletGeneration reason", { key: value => fields(value, "bsvNetwork publicKeyHex label backend") });
-    case "initialize": return fields(value, "ok walletGeneration", { key: publicKey, error: walletError });
-    case "reset-wallet": return fields(value, "walletGeneration clearedAt");
+    case "cold-start": return fields(value, "state reason", { key: value => fields(value, "publicKeyHex label backend") });
+    case "initialize": return fields(value, "ok", { key: publicKey, error: walletError });
+    case "exit-wallet": return fields(value, "exited");
+    case "reset-wallet": return fields(value, "clearedAt");
     case "export-key-hold": return copy(value);
     default: return value;
   }
@@ -303,7 +304,7 @@ function resultFor(request: CoordinatorRpcRequest, value: unknown): unknown {
     case "msfile.grant": return value;
     case "msfile.control": return msControlResult(request.control, value);
     case "msfile.data": return request.data.type === "stat" ? fields(value, "seedHashHex", { sources: each(msStatSource) }) : fields(value, "contentHashHex", { content: binary });
-    case "window-p2p.executor.acquire": return fields(value, "leaseId sessionEpoch activePublicKeyHex");
+    case "window-p2p.executor.acquire": return fields(value, "leaseId runGeneration activePublicKeyHex");
     case "window-p2p.executor.identity.sign-noise": case "window-p2p.executor.identity.sign-peer-record": return fields(value, "signatureDer");
     case "sat.operation": return satResult(request.operation, value);
     case "channel.operation": return channelResult(request.operation, value);
@@ -320,7 +321,7 @@ function resultFor(request: CoordinatorRpcRequest, value: unknown): unknown {
 }
 /** Publish the request's public view once, not a schema check of trusted results. */
 export function projectCoordinatorResponse<R extends CoordinatorRpcRequest>(request: R, value: CoordinatorRpcResponse): CoordinatorRpcResponseForRequest<R> {
-  const result: CoordinatorRpcResponse = { sessionEpoch: value.sessionEpoch, ack: ack(value.ack) };
+  const result: CoordinatorRpcResponse = { runGeneration: value.runGeneration, ack: ack(value.ack) };
   if (value.ack.status === "ok") {
     if (request.kind === "crypto") result.cryptoResult = cryptoResult(value.cryptoResult);
     else {
@@ -332,7 +333,7 @@ export function projectCoordinatorResponse<R extends CoordinatorRpcRequest>(requ
 }
 function responseEnvelope(value: unknown): CoordinatorRpcResponse {
   const source = value as CoordinatorRpcResponse;
-  return { sessionEpoch: source.sessionEpoch, ack: ack(source.ack),
+  return { runGeneration: source.runGeneration, ack: ack(source.ack),
     ...(Object.prototype.hasOwnProperty.call(source, "operationResult") ? { operationResult: source.operationResult } : {}),
     ...(source.cryptoResult === undefined ? {} : { cryptoResult: cryptoResult(source.cryptoResult) }),
   };
@@ -370,16 +371,16 @@ const feeRecommendation = (value: unknown) => fields(value, "fee_unit fee mempoo
 const feeSnapshot = (value: unknown) => fields(value, "network source effectiveSatoshisPerKb updatedAtMs lastAttemptAtMs error", { policy: feePolicy, recommendation: feeRecommendation });
 function topicEvent(value: unknown): CoordinatorTopicEvent {
   const source = value as CoordinatorTopicEvent;
-  const common = fields(source, "topic type sessionEpoch", { networkIdentity: value => fields(value, "bsvNetwork publicKeyHex") });
+  const common = fields(source, "topic type runGeneration", { networkIdentity: value => fields(value, "bsvNetwork publicKeyHex") });
   let payload: Row;
   switch (source.topic) {
-    case "session.state": payload = fields(source, "sessionRevision runGeneration walletGeneration cause vaultStatus screenMasked screenMaskTotalMs screenMaskStartedAtMs activePublicKeyHex autoLockTimeoutMs", {
+    case "session.state": payload = fields(source, "sessionRevision runGeneration cause vaultStatus screenMasked screenMaskTotalMs screenMaskStartedAtMs activePublicKeyHex autoLockTimeoutMs", {
       activeKeyIdentity: keyIdentity, authorityRecovery: recovery, storageIoOwnerPeer: storageOwner,
     }); break;
     case "background.snapshot": payload = fields(source, "backgroundSnapshotRevision", { snapshots: each(task), scheduleSettings: schedule }); break;
     case "worker.units": payload = fields(source, "authorityInstanceId workerUnitRevision", { units: each(workerUnit) }); break;
     case "asset.data-changed": payload = fields(source, "providerId publicKeyHex assetDataRevision", { kinds: copy, utxoSeqs: value => fields(value, "main test") }); break;
-    case "storage.state": payload = fields(source, "storageRevision status walletGeneration", { authorityRecovery: recovery, summary: storageSummary, activity: value => fields(value, "reads writes") }); break;
+    case "storage.state": payload = fields(source, "storageRevision status", { authorityRecovery: recovery, summary: storageSummary, activity: value => fields(value, "reads writes") }); break;
     case "msfile.state": payload = fields(source, `msfileRevision status sellerRuntimeStatus buyerMaxFullBlockPriceSatoshis ${concurrencyFields}`, { sellerSettings }); break;
     case "sat.events": payload = fields(source, "satRevision", { event: value => fields(value, "type", { event: value => fields(value, "deliveryId ingressSupplierId channel requestIdHex receivedAtMs", { contentJson: copy }) }) }); break;
     case "channel.events": payload = fields(source, "channelRevision", { publicMessage: channelMessage, privateMessage: privateChannelMessage, subscriptionStatus, subscriptionStatuses: each(subscriptionStatus) }); break;

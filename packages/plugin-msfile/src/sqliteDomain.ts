@@ -169,8 +169,8 @@ export const msfileSqliteDomain: SqliteDomainDefinition = {
     "msfile.countAppPolicies": { kind: "read", sql: "SELECT COUNT(*) AS n FROM msfile_app_policies" },
     "msfile.upsertAppPolicy": { kind: "write", sql: "INSERT INTO msfile_app_policies(origin, name, first_seen_at, last_seen_at) VALUES(?, ?, ?, ?) ON CONFLICT(origin) DO UPDATE SET name = excluded.name, first_seen_at = excluded.first_seen_at, last_seen_at = excluded.last_seen_at" },
 
-    // 跨域视图消费：BitFS 独立定价的 Seed 集合（搜索定价筛选）
-    "msfile.listPricedSeedHashes": { kind: "read", sql: "SELECT seed_hash FROM public_bitfs_file_prices_v1 ORDER BY seed_hash" },
+    // 跨域视图消费：BitFS 独立定价的 Seed 集合（搜索定价筛选），只含当前网络行
+    "msfile.listPricedSeedHashes": { kind: "read", sql: "SELECT seed_hash FROM public_bitfs_file_prices_v1 WHERE network = ? ORDER BY seed_hash" },
 
     // collector endpoints & records（v3 关系化：每行一个业务字段组，meta 按类型双列）
     "msfile.listCollectorEndpoints": { kind: "read", sql: "SELECT url, ord FROM msfile_collector_endpoints ORDER BY ord, url" },

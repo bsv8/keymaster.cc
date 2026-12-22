@@ -104,7 +104,6 @@ export class VaultServiceCoordinator implements InternalVaultService {
   private readonly appViewRevocations = new Map<string, () => void>();
   private lifecycleSnapshot: VaultLifecycleSnapshot = Object.freeze({
     status: "booting",
-    sessionEpoch: "boot",
     runGeneration: "boot",
     vaultLifecycleRevision: 0,
   });
@@ -128,9 +127,7 @@ export class VaultServiceCoordinator implements InternalVaultService {
     const changed = previous.screenMasked !== snapshot.screenMasked
       || previous.status !== nextStatus
       || previous.activePublicKeyHex !== nextPublicKeyHex
-      || previous.sessionEpoch !== snapshot.sessionEpoch
       || previous.runGeneration !== snapshot.runGeneration
-      || previous.walletGeneration !== snapshot.walletGeneration
       || previous.vaultLifecycleRevision !== snapshot.sessionRevision
       || JSON.stringify(previous.activeKeyIdentity) !== JSON.stringify(snapshot.activeKeyIdentity);
     if (!changed) return false;
@@ -142,10 +139,8 @@ export class VaultServiceCoordinator implements InternalVaultService {
       screenMaskStartedAtMs: snapshot.screenMaskStartedAtMs,
       ...(nextPublicKeyHex === undefined ? {} : { activePublicKeyHex: nextPublicKeyHex }),
       ...(snapshot.activeKeyIdentity && nextPublicKeyHex ? { activeKeyIdentity: snapshot.activeKeyIdentity } : {}),
-      sessionEpoch: snapshot.sessionEpoch,
       runGeneration: snapshot.runGeneration,
       vaultLifecycleRevision: snapshot.sessionRevision,
-      ...(snapshot.walletGeneration === undefined ? {} : { walletGeneration: snapshot.walletGeneration }),
     });
     return true;
   }
@@ -243,12 +238,21 @@ export class VaultServiceCoordinator implements InternalVaultService {
    * 失败不报告完成，旧授权也不因失败自动恢复；成功后回到 uninitialized。
    * 这不撤销链上交易或服务端已经接受的操作。
    */
-  async resetWallet(input: { confirmationLabel: string; recovery?: "keep-wallet" | "all" }): Promise<{ walletGeneration: string; clearedAt: string }> {
+  async resetWallet(input: { confirmationLabel: string; recovery?: "keep-wallet" | "all" }): Promise<{ clearedAt: string }> {
     return this.walletControl({
       type: "reset-wallet",
       confirmationLabel: input.confirmationLabel,
       ...(input.recovery === undefined ? {} : { recovery: input.recovery }),
     });
+  }
+
+  /**
+   * 退出当前钱包：Coordinator 在同一生命周期锁内终止当前运行（换代、撤权、
+   * 排空）后条件删除当前 Key 与启动绑定；业务数据按网络与公钥保留，重新导入
+   * 同 Key 后以新运行代次续用。退出本身不导出私钥。
+   */
+  async exitWallet(): Promise<void> {
+    await this.walletControl({ type: "exit-wallet" });
   }
 
   /** 损坏恢复导出：只校验 key.json 并生成标准加密 KeyHold，不改动本地数据。 */

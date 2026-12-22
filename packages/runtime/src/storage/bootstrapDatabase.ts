@@ -1,10 +1,9 @@
-// 启动库（细则 §一.3、§二）：只保存 key.json / network.json 两个文件记录与
-// 分开存放的 meta 记录（实例归属、已创建插件 ID、清理意图）。
-//
-// 双文件同事务提交，KeyHold 与 network.json 的字节格式不变；
-// meta 记录不是第三个文件，不参与“已初始化”判定。
+// 启动库（v2 硬切命名空间）：文件区只保存标准 KeyHold `key.json` 一条记录，
+// meta 区保存实例绑定（公钥、后端、prepared/committed、已创建插件 ID）与
+// 清理意图。Key 与 committed 实例绑定在同一事务中条件提交；prepared 记录
+// 单独存在不表示已初始化。旧库 `keymaster.cc.bootstrap` 不读、不写、不删。
 import type { PluginDatabaseCleanupIntent, PluginDatabaseInstanceRecord } from "@keymaster/contracts";
-import { BOOTSTRAP_DATABASE_NAME } from "@keymaster/contracts";
+import { BOOTSTRAP_DATABASE_NAME, validateStoragePublicKeyHex } from "@keymaster/contracts";
 import { StorageRuntimeError } from "@keymaster/contracts/storage-internal";
 import { idbRequest, openPluginDatabase, transactionDone, type PluginDatabaseConnection } from "./pluginDatabase.js";
 
@@ -14,7 +13,6 @@ export type { PluginDatabaseCleanupIntent, PluginDatabaseInstanceRecord } from "
 export const BOOTSTRAP_FILES_STORE = "files";
 export const BOOTSTRAP_META_STORE = "meta";
 export const BOOTSTRAP_KEY_PATH = "key.json";
-export const BOOTSTRAP_NETWORK_PATH = "network.json";
 export const BOOTSTRAP_META_INSTANCE = "instance";
 export const BOOTSTRAP_META_CLEANUP = "cleanup";
 
@@ -38,7 +36,7 @@ interface MetaRecord<T = unknown> {
   updatedAt: number;
 }
 
-function fail(message: string, code: "storage_unavailable" | "storage_conflict" | "storage_provider_error" = "storage_unavailable") {
+function fail(message: string, code: "storage_unavailable" | "storage_conflict" | "storage_provider_error" | "storage_wallet_corrupt" | "storage_not_found" = "storage_unavailable") {
   return new StorageRuntimeError(code, message);
 }
 
@@ -52,13 +50,23 @@ function checkCondition(current: { revision: number } | undefined, condition: Bo
 export interface BootstrapDatabase {
   readonly connection: PluginDatabaseConnection;
   isClosed(): boolean;
-  /** 同一只读事务取得双文件。 */
-  readFiles(): Promise<{ key?: BootstrapFileRecord; network?: BootstrapFileRecord }>;
-  /** 双文件同一写事务提交；全部条件先核对，再写入，等待 complete。 */
-  commitFiles(
-    files: { key: Uint8Array; network: Uint8Array },
-    conditions: { key: BootstrapFileCondition; network: BootstrapFileCondition },
-  ): Promise<{ keyRevision: number; networkRevision: number }>;
+  /** 同一只读事务取得 Key 文件。 */
+  readFiles(): Promise<{ key?: BootstrapFileRecord }>;
+  /** 同一只读事务取得 Key 文件与实例绑定。 */
+  readKeyAndInstance(): Promise<{ key?: BootstrapFileRecord; instance?: { record: PluginDatabaseInstanceRecord; revision: number } }>;
+  /**
+   * 单事务条件提交 Key 与实例绑定：全部条件先核对，再写入，等待 complete。
+   * 非创建写入应回写既有 committed 绑定（同值、同 revision 条件），使公钥
+   * 绑定在同一事务内被复核后才替换 Key。
+   */
+  commitKey(input: {
+    bytes: Uint8Array;
+    keyCondition: BootstrapFileCondition;
+    instance: PluginDatabaseInstanceRecord;
+    instanceCondition?: BootstrapFileCondition;
+  }): Promise<{ keyRevision: number }>;
+  /** 单事务条件删除 Key 与其实例绑定（退出当前钱包）；revision/公钥不符拒绝。 */
+  deleteKeyAndInstance(input: { revision: number; publicKeyHex: string }): Promise<void>;
   getMeta<T>(key: string): Promise<{ value: T; revision: number } | undefined>;
   putMeta<T>(key: string, value: T, condition?: BootstrapFileCondition): Promise<number>;
   deleteMeta(key: string): Promise<void>;
@@ -90,34 +98,71 @@ export async function openBootstrapDatabase(hooks: { onBlocked?: () => void; onV
   async function readFiles() {
     return connection.run([BOOTSTRAP_FILES_STORE], "readonly", async (tx) => {
       const store = tx.objectStore(BOOTSTRAP_FILES_STORE);
-      const [key, network] = await Promise.all([
-        idbRequest(store.get(BOOTSTRAP_KEY_PATH) as IDBRequest<BootstrapFileRecord | undefined>),
-        idbRequest(store.get(BOOTSTRAP_NETWORK_PATH) as IDBRequest<BootstrapFileRecord | undefined>),
-      ]);
-      return { key, network };
+      const key = await idbRequest(store.get(BOOTSTRAP_KEY_PATH) as IDBRequest<BootstrapFileRecord | undefined>);
+      return { key };
     });
   }
 
-  async function commitFiles(
-    files: { key: Uint8Array; network: Uint8Array },
-    conditions: { key: BootstrapFileCondition; network: BootstrapFileCondition },
-  ) {
+  async function readKeyAndInstance() {
+    return connection.run([BOOTSTRAP_FILES_STORE, BOOTSTRAP_META_STORE], "readonly", async (tx) => {
+      const [key, instance] = await Promise.all([
+        idbRequest(tx.objectStore(BOOTSTRAP_FILES_STORE).get(BOOTSTRAP_KEY_PATH) as IDBRequest<BootstrapFileRecord | undefined>),
+        idbRequest(tx.objectStore(BOOTSTRAP_META_STORE).get(BOOTSTRAP_META_INSTANCE) as IDBRequest<MetaRecord<PluginDatabaseInstanceRecord> | undefined>),
+      ]);
+      return { key, instance: instance ? { record: instance.value, revision: instance.revision } : undefined };
+    });
+  }
+
+  async function commitKey(input: {
+    bytes: Uint8Array;
+    keyCondition: BootstrapFileCondition;
+    instance: PluginDatabaseInstanceRecord;
+    instanceCondition?: BootstrapFileCondition;
+  }) {
+    validateStoragePublicKeyHex(input.instance.publicKeyHex);
     let keyRevision = 0;
-    let networkRevision = 0;
-    await connection.run([BOOTSTRAP_FILES_STORE], "readwrite", async (tx) => {
-      const store = tx.objectStore(BOOTSTRAP_FILES_STORE);
-      const currentKey = await idbRequest(store.get(BOOTSTRAP_KEY_PATH) as IDBRequest<BootstrapFileRecord | undefined>);
-      const currentNetwork = await idbRequest(store.get(BOOTSTRAP_NETWORK_PATH) as IDBRequest<BootstrapFileRecord | undefined>);
-      checkCondition(currentKey, conditions.key, BOOTSTRAP_KEY_PATH);
-      checkCondition(currentNetwork, conditions.network, BOOTSTRAP_NETWORK_PATH);
-      keyRevision = (currentKey?.revision ?? 0) + 1;
-      networkRevision = (currentNetwork?.revision ?? 0) + 1;
+    await connection.run([BOOTSTRAP_FILES_STORE, BOOTSTRAP_META_STORE], "readwrite", async (tx) => {
+      const files = tx.objectStore(BOOTSTRAP_FILES_STORE);
+      const meta = tx.objectStore(BOOTSTRAP_META_STORE);
+      const currentKey = await idbRequest(files.get(BOOTSTRAP_KEY_PATH) as IDBRequest<BootstrapFileRecord | undefined>);
+      const currentInstance = await idbRequest(meta.get(BOOTSTRAP_META_INSTANCE) as IDBRequest<MetaRecord<PluginDatabaseInstanceRecord> | undefined>);
+      checkCondition(currentKey, input.keyCondition, BOOTSTRAP_KEY_PATH);
+      checkCondition(currentInstance, input.instanceCondition ?? {}, `meta:${BOOTSTRAP_META_INSTANCE}`);
+      // 创建路径只允许覆盖 prepared 准备记录或无记录；committed 绑定存在时
+      // 必须先退出/重置，不能由条件创建静默替换另一把 Key 的绑定。
+      if (input.keyCondition.ifNoneMatch && currentInstance?.value.state === "committed") {
+        throw fail("Wallet instance binding already exists", "storage_conflict");
+      }
       const updatedAt = Date.now();
-      store.put({ path: BOOTSTRAP_KEY_PATH, bytes: files.key, revision: keyRevision, contentType: "application/json", updatedAt });
-      store.put({ path: BOOTSTRAP_NETWORK_PATH, bytes: files.network, revision: networkRevision, contentType: "application/json", updatedAt });
+      keyRevision = (currentKey?.revision ?? 0) + 1;
+      files.put({ path: BOOTSTRAP_KEY_PATH, bytes: input.bytes, revision: keyRevision, contentType: "application/json", updatedAt });
+      meta.put({ key: BOOTSTRAP_META_INSTANCE, value: input.instance, revision: (currentInstance?.revision ?? 0) + 1, updatedAt });
       await transactionDone(tx);
     });
-    return { keyRevision, networkRevision };
+    return { keyRevision };
+  }
+
+  async function deleteKeyAndInstance(input: { revision: number; publicKeyHex: string }) {
+    const publicKeyHex = validateStoragePublicKeyHex(input.publicKeyHex).toLowerCase();
+    await connection.run([BOOTSTRAP_FILES_STORE, BOOTSTRAP_META_STORE], "readwrite", async (tx) => {
+      const files = tx.objectStore(BOOTSTRAP_FILES_STORE);
+      const meta = tx.objectStore(BOOTSTRAP_META_STORE);
+      const currentKey = await idbRequest(files.get(BOOTSTRAP_KEY_PATH) as IDBRequest<BootstrapFileRecord | undefined>);
+      const currentInstance = await idbRequest(meta.get(BOOTSTRAP_META_INSTANCE) as IDBRequest<MetaRecord<PluginDatabaseInstanceRecord> | undefined>);
+      if (!currentKey) throw fail("Wallet Key does not exist", "storage_not_found");
+      if (currentKey.revision !== input.revision) {
+        throw fail(`${BOOTSTRAP_KEY_PATH} revision conflict`, "storage_conflict");
+      }
+      // 迟到的退出请求不能删除后来导入的 Key：绑定公钥必须与请求一致，
+      // 且绑定须为 committed，否则拒绝整笔事务。
+      if (!currentInstance || currentInstance.value.state !== "committed"
+        || validateStoragePublicKeyHex(currentInstance.value.publicKeyHex).toLowerCase() !== publicKeyHex) {
+        throw fail("Wallet instance binding does not match the exit request", "storage_conflict");
+      }
+      files.delete(BOOTSTRAP_KEY_PATH);
+      meta.delete(BOOTSTRAP_META_INSTANCE);
+      await transactionDone(tx);
+    });
   }
 
   async function getMeta<T>(key: string) {
@@ -151,7 +196,9 @@ export async function openBootstrapDatabase(hooks: { onBlocked?: () => void; onV
     connection,
     isClosed: () => connection.isClosed(),
     readFiles,
-    commitFiles,
+    readKeyAndInstance,
+    commitKey,
+    deleteKeyAndInstance,
     getMeta,
     putMeta,
     deleteMeta,

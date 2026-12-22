@@ -7,10 +7,10 @@ interface SatWorkerTransportPorts {
 }
 /** Sat keeps its connection state and callbacks in the Worker. */
 export function createSatWorkerTransport(ports: SatWorkerTransportPorts) {
-  const satIncomingHandlers = new Map<string, { supplierId: string; ownerSessionEpoch: string; supplierGeneration: number; handler: (wire: Uint8Array) => Promise<Uint8Array> }>();
+  const satIncomingHandlers = new Map<string, { supplierId: string; ownerRunGeneration: string; supplierGeneration: number; handler: (wire: Uint8Array) => Promise<Uint8Array> }>();
   const satConnectionStateHandlers = new Map<string, {
     supplierId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     supplierGeneration: number;
     handler: (state: "online" | "degraded" | "closed") => void;
   }>();
@@ -18,13 +18,13 @@ export function createSatWorkerTransport(ports: SatWorkerTransportPorts) {
     isReady: ports.isReady,
     async connect(input): Promise<SatSupplierConnection> {
       const connectionId = `sat-connection-${crypto.randomUUID()}`;
-      const fence = { supplierId: input.supplier.supplierId, connectionId, ownerSessionEpoch: input.ownerSessionEpoch, supplierGeneration: input.supplierGeneration } as const;
+      const fence = { supplierId: input.supplier.supplierId, connectionId, ownerRunGeneration: input.ownerRunGeneration, supplierGeneration: input.supplierGeneration } as const;
       // 先把业务 handler 放入 connectionId 索引，再发起 Window connect；这样
       // lane/adapter 在 connect 返回前收到的首条 Publish 也能回到当前 owner。
       if (input.onSspRequest) {
         satIncomingHandlers.set(connectionId, {
           supplierId: fence.supplierId,
-          ownerSessionEpoch: fence.ownerSessionEpoch,
+          ownerRunGeneration: fence.ownerRunGeneration,
           supplierGeneration: fence.supplierGeneration,
           handler: input.onSspRequest,
         });
@@ -68,7 +68,7 @@ export function createSatWorkerTransport(ports: SatWorkerTransportPorts) {
           return await ports.operation({ type: "requestSsp", ...fence, wire: wire.slice() }, signal) as Uint8Array;
         },
         subscribeSspRequests: (handler) => {
-          satIncomingHandlers.set(connectionId, { supplierId: input.supplier.supplierId, ownerSessionEpoch: input.ownerSessionEpoch, supplierGeneration: input.supplierGeneration, handler });
+          satIncomingHandlers.set(connectionId, { supplierId: input.supplier.supplierId, ownerRunGeneration: input.ownerRunGeneration, supplierGeneration: input.supplierGeneration, handler });
           return () => {
             if (satIncomingHandlers.get(connectionId)?.handler === handler) {
               ports.cancelInbound(connectionId, "Sat SSP handler was unsubscribed");

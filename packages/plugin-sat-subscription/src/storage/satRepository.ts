@@ -1,6 +1,7 @@
 // Sat 配置只包含用户供应商和选择，存于共享 SQLite 的 sat 域（sahpool 后端）。
 // 远端观察及运行状态不落库。内置缺省供应商不复制，只在内存注入。
 import type {
+  BsvNetwork,
   SqliteDomainClient,
   SqliteStep,
   SatOwnerSupplierSettingsV1,
@@ -172,8 +173,8 @@ function serializeSetting(value: SatConfiguration): string {
   return serialized;
 }
 
-export function createSatSubscriptionRepository(client: SqliteDomainClient, ownerPublicKeyHex: string) {
-  return new SatSubscriptionRepository(client, ownerPublicKeyHex);
+export function createSatSubscriptionRepository(client: SqliteDomainClient, ownerPublicKeyHex: string, network: BsvNetwork) {
+  return new SatSubscriptionRepository(client, ownerPublicKeyHex, network);
 }
 
 const DOMAIN = "sat-subscription";
@@ -195,14 +196,14 @@ interface CurrentState {
 
 export class SatSubscriptionRepository {
   private lastSerializedSetting: string | null = null;
-  constructor(private readonly client: SqliteDomainClient, readonly ownerPublicKeyHex: string) {}
+  constructor(private readonly client: SqliteDomainClient, readonly ownerPublicKeyHex: string, private readonly network: BsvNetwork) {}
 
   private async readCurrent(): Promise<CurrentState> {
     const [suppliersResult, addrsResult, receiveResult, selectionResult] = await this.client.transact(DOMAIN, [
-      { statementId: "sat.readSuppliers" },
-      { statementId: "sat.readAddrs" },
-      { statementId: "sat.readReceive" },
-      { statementId: "sat.readSelection" },
+      { statementId: "sat.readSuppliers", params: [this.network, this.network] },
+      { statementId: "sat.readAddrs", params: [this.network, this.network] },
+      { statementId: "sat.readReceive", params: [this.network, this.network] },
+      { statementId: "sat.readSelection", params: [this.network, this.network] },
     ]);
     const addrsBySupplier = new Map<string, string[]>();
     for (const row of addrsResult?.rows ?? []) {
@@ -290,37 +291,37 @@ export class SatSubscriptionRepository {
         || existing.enabled !== desired.enabled) {
         steps.push({
           statementId: "sat.upsertSupplier",
-          params: [desired.supplierId, desired.ord, desired.name, desired.supplierPublicKeyHex, desired.enabled ? 1 : 0],
+          params: [this.network, desired.supplierId, desired.ord, desired.name, desired.supplierPublicKeyHex, desired.enabled ? 1 : 0],
         });
       }
       const existingAddrs = existing?.multiaddrs ?? [];
       if (JSON.stringify(existingAddrs) !== JSON.stringify(desired.multiaddrs)) {
-        if (existing) steps.push({ statementId: "sat.deleteAddrs", params: [desired.supplierId] });
+        if (existing) steps.push({ statementId: "sat.deleteAddrs", params: [this.network, desired.supplierId] });
         desired.multiaddrs.forEach((multiaddr, ord) => {
-          steps.push({ statementId: "sat.upsertAddr", params: [desired.supplierId, ord, multiaddr] });
+          steps.push({ statementId: "sat.upsertAddr", params: [this.network, desired.supplierId, ord, multiaddr] });
         });
       }
     }
     for (const row of current.suppliers) {
       if (!desiredById.has(row.supplierId)) {
-        steps.push({ statementId: "sat.deleteSupplier", params: [row.supplierId] });
+        steps.push({ statementId: "sat.deleteSupplier", params: [this.network, row.supplierId] });
       }
     }
     const desiredReceiveById = new Map(desiredReceive.map((row) => [row.supplierId, row] as const));
     const currentReceiveById = new Map(current.receive.map((row) => [row.supplierId, row] as const));
     for (const row of current.receive) {
       if (!desiredReceiveById.has(row.supplierId)) {
-        steps.push({ statementId: "sat.deleteReceive", params: [row.supplierId] });
+        steps.push({ statementId: "sat.deleteReceive", params: [this.network, row.supplierId] });
       }
     }
     for (const desired of desiredReceive) {
       const existing = currentReceiveById.get(desired.supplierId);
       if (!existing || existing.ord !== desired.ord) {
-        steps.push({ statementId: "sat.upsertReceive", params: [desired.supplierId, desired.ord] });
+        steps.push({ statementId: "sat.upsertReceive", params: [this.network, desired.supplierId, desired.ord] });
       }
     }
     if (current.defaultPublishSupplierId !== desiredDefault) {
-      steps.push({ statementId: "sat.upsertSelection", params: [desiredDefault] });
+      steps.push({ statementId: "sat.upsertSelection", params: [this.network, desiredDefault] });
     }
     if (steps.length > 0) await this.client.transact(DOMAIN, steps);
     this.lastSerializedSetting = serialized;

@@ -21,13 +21,13 @@ const GRACEFUL_CLOSE_TIMEOUT_MS = 3_000;
 const DEFAULT_SIGNAL_TIMEOUT_MS = 30_000;
 
 export type BitfsWebRtcStreamEvent =
-  | { type: "bitfs-webrtc-quote-sent"; sessionId: string; webrtcSessionId: string; ownerSessionEpoch: string }
+  | { type: "bitfs-webrtc-quote-sent"; sessionId: string; webrtcSessionId: string; ownerRunGeneration: string }
   | {
     type: "bitfs-webrtc-streamseed-control-frame";
     sessionId: string;
     webrtcSessionId: string;
     connectionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     remotePublicKeyHex: string;
     frame: Uint8Array;
   }
@@ -36,7 +36,7 @@ export type BitfsWebRtcStreamEvent =
     sessionId: string;
     webrtcSessionId: string;
     connectionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     reason: string;
   }
   | {
@@ -44,7 +44,7 @@ export type BitfsWebRtcStreamEvent =
     sessionId: string;
     webrtcSessionId: string;
     connectionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     remotePublicKeyHex: string;
     frame: Uint8Array;
   }
@@ -53,14 +53,14 @@ export type BitfsWebRtcStreamEvent =
     sessionId: string;
     webrtcSessionId: string;
     connectionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     reason: string;
   }
   | {
     type: "bitfs-webrtc-frame";
     sessionId: string;
     webrtcSessionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     frame: Uint8Array;
     direction: "inbound" | "outbound";
     /** 帧完整到达时刻（本地时钟毫秒，解析与校验之前）。 */
@@ -70,7 +70,7 @@ export type BitfsWebRtcStreamEvent =
     type: "bitfs-webrtc-session-closed";
     sessionId: string;
     webrtcSessionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     reason: string;
     errorCode?: string;
     errorMessage?: string;
@@ -80,7 +80,7 @@ export type BitfsWebRtcStreamEvent =
     type: "bitfs-webrtc-runtime-error";
     sessionId: string;
     webrtcSessionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     direction: "inbound" | "outbound";
     message: string;
     name: string;
@@ -91,7 +91,7 @@ export type BitfsWebRtcStreamEvent =
     requestMessageId: string;
     webrtcSessionId: string;
     publicKeyHex: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     envelope: WebRTCInterconnectEnvelope;
   };
 
@@ -130,7 +130,7 @@ interface SessionEntry {
   publicKey: Uint8Array;
   remotePeerId: ReturnType<typeof peerIdFromPublicKeyBytes>;
   localPeerId: ReturnType<typeof peerIdFromPublicKeyBytes>;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   connectionId: string;
   attemptId: string;
   direction: "inbound" | "outbound";
@@ -157,7 +157,7 @@ interface StreamSeedControlEntry {
   sessionId: string;
   webrtcSessionId: string;
   connectionId: string;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   remotePublicKeyHex: string;
   connection: BitfsConnection;
   stream: BitfsStreamLike;
@@ -172,7 +172,7 @@ interface StreamSeedNodeEntry {
   sessionId: string;
   webrtcSessionId: string;
   connectionId: string;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   remotePublicKeyHex: string;
   control: StreamSeedControlEntry;
   stream: BitfsStreamLike;
@@ -189,7 +189,7 @@ export interface BitfsWebRtcStreamRuntimeOptions {
   stunServers(): readonly string[];
   emit(event: BitfsWebRtcStreamEvent, transfer?: Transferable[]): Promise<void> | void;
   onError?(error: unknown, context: { sessionId: string; webrtcSessionId: string; direction: "inbound" | "outbound" }): void;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   signalTimeoutMs?: number;
   /** 每条流的帧计量器；由宿主提供，流建立时挂载，库只负责转发字节与帧事件。 */
   streamMeter?(input: { sessionId: string; webrtcSessionId: string; direction: "inbound" | "outbound" }): StreamFrameMeter | undefined;
@@ -252,7 +252,7 @@ export class BitfsWebRtcStreamRuntime {
     webrtcSessionId: string;
     peerPublicKeyHex: string;
     firstFrame: Uint8Array;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     signal?: AbortSignal;
   }): Promise<{ started: true }> {
     const firstFrame = parse(input.firstFrame.slice()).bytes();
@@ -266,7 +266,7 @@ export class BitfsWebRtcStreamRuntime {
     webrtcSessionId: string;
     peerPublicKeyHex: string;
     firstFrame: Uint8Array;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     signal?: AbortSignal;
   }): Promise<{ started: true }> {
     const firstFrame = input.firstFrame.slice();
@@ -280,14 +280,14 @@ export class BitfsWebRtcStreamRuntime {
     webrtcSessionId: string;
     peerPublicKeyHex: string;
     firstFrame: Uint8Array;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     signal?: AbortSignal;
   }, protocol: "bitfs" | "streamseed-control"): Promise<{ started: true }> {
-    this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
+    this.assertOpen(input.sessionId, input.ownerRunGeneration, input.signal);
     if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
     await this.handlerReady;
     if (protocol === "streamseed-control") await this.controlHandlerReady;
-    this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
+    this.assertOpen(input.sessionId, input.ownerRunGeneration, input.signal);
     if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
     const entry = this.createEntry(input, "outbound", input.firstFrame, protocol);
     this.bindAbortSignal(entry, input.signal);
@@ -322,7 +322,7 @@ export class BitfsWebRtcStreamRuntime {
     webrtcSessionId: string;
     peerPublicKeyHex: string;
     offerSdp: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     signal: AbortSignal;
     register: () => Promise<AbortSignal | undefined>;
   }): Promise<{ accepted: true }> {
@@ -353,7 +353,7 @@ export class BitfsWebRtcStreamRuntime {
     webrtcSessionId: string;
     peerPublicKeyHex: string;
     offerSdp: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     signal?: AbortSignal;
   }): Promise<{ accepted: true }> {
     return this.acceptOfferInternal(input, "streamseed-control");
@@ -365,17 +365,17 @@ export class BitfsWebRtcStreamRuntime {
     webrtcSessionId: string;
     peerPublicKeyHex: string;
     offerSdp: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     signal?: AbortSignal;
   }, protocol: "bitfs" | "streamseed-control", onRegistered?: () => void): Promise<{ accepted: true }> {
-    this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
+    this.assertOpen(input.sessionId, input.ownerRunGeneration, input.signal);
     if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
     if (typeof input.offerSdp !== "string" || input.offerSdp.length === 0 || input.offerSdp.length > 256_000) {
       throw new Error("BitFS WebRTC offer SDP is invalid");
     }
     await this.handlerReady;
     if (protocol === "streamseed-control") await this.controlHandlerReady;
-    this.assertOpen(input.sessionId, input.ownerSessionEpoch, input.signal);
+    this.assertOpen(input.sessionId, input.ownerRunGeneration, input.signal);
     if (this.sessions.has(input.sessionId)) throw new Error("BitFS WebRTC session id already exists");
     const entry = this.createEntry(input, "inbound", undefined, protocol);
     this.bindAbortSignal(entry, input.signal);
@@ -408,13 +408,13 @@ export class BitfsWebRtcStreamRuntime {
     webrtcSessionId: string;
     peerPublicKeyHex: string;
     signal: Record<string, unknown>;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
   }): Promise<void> {
     const pending = this.registering.get(input.sessionId);
     if (pending) await pending.promise;
     const entry = this.sessions.get(input.sessionId);
     if (!entry || entry.closed) throw new Error("BitFS WebRTC session is not open");
-    this.assertEntryRelation(entry, input.requestMessageId, input.webrtcSessionId, input.peerPublicKeyHex, input.ownerSessionEpoch);
+    this.assertEntryRelation(entry, input.requestMessageId, input.webrtcSessionId, input.peerPublicKeyHex, input.ownerRunGeneration);
     const signal = this.toSdkSignal(input.signal);
     this.options.interconnect.deliver(this.toEnvelope(entry, signal));
   }
@@ -510,7 +510,7 @@ export class BitfsWebRtcStreamRuntime {
     requestMessageId: string;
     webrtcSessionId: string;
     peerPublicKeyHex: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     firstFrame?: Uint8Array;
   }, direction: "inbound" | "outbound", firstFrame?: Uint8Array, protocol: "bitfs" | "streamseed-control" = "bitfs"): SessionEntry {
     const publicKeyHex = input.peerPublicKeyHex.toLowerCase();
@@ -536,7 +536,7 @@ export class BitfsWebRtcStreamRuntime {
         requestMessageId: input.requestMessageId,
         webrtcSessionId: input.webrtcSessionId,
         publicKeyHex,
-        ownerSessionEpoch: input.ownerSessionEpoch,
+        ownerRunGeneration: input.ownerRunGeneration,
         envelope
       });
     });
@@ -548,7 +548,7 @@ export class BitfsWebRtcStreamRuntime {
       publicKey,
       remotePeerId,
       localPeerId,
-      ownerSessionEpoch: input.ownerSessionEpoch,
+      ownerRunGeneration: input.ownerRunGeneration,
       connectionId,
       attemptId,
       direction,
@@ -612,7 +612,7 @@ export class BitfsWebRtcStreamRuntime {
       sessionId,
       webrtcSessionId: owner.webrtcSessionId,
       connectionId: owner.connectionId,
-      ownerSessionEpoch: owner.ownerSessionEpoch,
+      ownerRunGeneration: owner.ownerRunGeneration,
       remotePublicKeyHex: owner.publicKeyHex,
       control,
       stream,
@@ -819,7 +819,7 @@ export class BitfsWebRtcStreamRuntime {
         await firstWrite;
         if (parse(entry.firstFrame).kind === 1 && !entry.closed) {
           await this.options.emit({ type: "bitfs-webrtc-quote-sent", sessionId: entry.sessionId,
-            webrtcSessionId: entry.webrtcSessionId, ownerSessionEpoch: entry.ownerSessionEpoch });
+            webrtcSessionId: entry.webrtcSessionId, ownerRunGeneration: entry.ownerRunGeneration });
         }
       }
       if (entry.closed) throw new Error("BitFS WebRTC session is closed");
@@ -847,7 +847,7 @@ export class BitfsWebRtcStreamRuntime {
         sessionId: entry.sessionId,
         webrtcSessionId: entry.webrtcSessionId,
         connectionId: entry.connectionId,
-        ownerSessionEpoch: entry.ownerSessionEpoch,
+        ownerRunGeneration: entry.ownerRunGeneration,
         remotePublicKeyHex: entry.publicKeyHex,
         connection,
         stream: typedStream,
@@ -861,7 +861,7 @@ export class BitfsWebRtcStreamRuntime {
       if (entry.firstFrame != null) await this.writeControlFrame(control, entry.firstFrame);
       if (entry.closed) throw new Error("StreamSeed control session is closed");
       if (!entry.closed) await this.options.emit({ type: "bitfs-webrtc-quote-sent", sessionId: entry.sessionId,
-        webrtcSessionId: entry.webrtcSessionId, ownerSessionEpoch: entry.ownerSessionEpoch });
+        webrtcSessionId: entry.webrtcSessionId, ownerRunGeneration: entry.ownerRunGeneration });
       entry.ready.resolve(entry);
       this.startControlReadLoop(control);
     })();
@@ -908,7 +908,7 @@ export class BitfsWebRtcStreamRuntime {
         sessionId: `streamseed-control-${connectionId}`,
         webrtcSessionId: connectionId,
         connectionId,
-        ownerSessionEpoch: this.options.ownerSessionEpoch,
+        ownerRunGeneration: this.options.ownerRunGeneration,
         remotePublicKeyHex,
         connection,
         stream: typedStream,
@@ -939,7 +939,7 @@ export class BitfsWebRtcStreamRuntime {
       sessionId: entry.sessionId,
       webrtcSessionId: entry.webrtcSessionId,
       connectionId: entry.connectionId,
-      ownerSessionEpoch: entry.ownerSessionEpoch,
+      ownerRunGeneration: entry.ownerRunGeneration,
       remotePublicKeyHex: entry.publicKeyHex,
       connection,
       stream,
@@ -1009,7 +1009,7 @@ export class BitfsWebRtcStreamRuntime {
       sessionId: input.sessionId,
       webrtcSessionId: control.webrtcSessionId,
       connectionId: control.connectionId,
-      ownerSessionEpoch: control.ownerSessionEpoch,
+      ownerRunGeneration: control.ownerRunGeneration,
       remotePublicKeyHex: control.remotePublicKeyHex,
       control,
       stream: typedStream,
@@ -1079,7 +1079,7 @@ export class BitfsWebRtcStreamRuntime {
           sessionId: control.sessionId,
           webrtcSessionId: control.webrtcSessionId,
           connectionId: control.connectionId,
-          ownerSessionEpoch: control.ownerSessionEpoch,
+          ownerRunGeneration: control.ownerRunGeneration,
           remotePublicKeyHex: control.remotePublicKeyHex,
           frame: frame.slice(),
         }, [frame.buffer]);
@@ -1122,7 +1122,7 @@ export class BitfsWebRtcStreamRuntime {
           sessionId: node.sessionId,
           webrtcSessionId: node.webrtcSessionId,
           connectionId: node.connectionId,
-          ownerSessionEpoch: node.ownerSessionEpoch,
+          ownerRunGeneration: node.ownerRunGeneration,
           remotePublicKeyHex: node.remotePublicKeyHex,
           frame,
         }, [frame.buffer]);
@@ -1162,7 +1162,7 @@ export class BitfsWebRtcStreamRuntime {
         sessionId: control.sessionId,
         webrtcSessionId: control.webrtcSessionId,
         connectionId: control.connectionId,
-        ownerSessionEpoch: control.ownerSessionEpoch,
+        ownerRunGeneration: control.ownerRunGeneration,
         reason: /^[a-z0-9_]{1,64}$/u.test(reason) ? reason : "stream_error",
       });
     })();
@@ -1189,7 +1189,7 @@ export class BitfsWebRtcStreamRuntime {
         sessionId: node.sessionId,
         webrtcSessionId: node.webrtcSessionId,
         connectionId: node.connectionId,
-        ownerSessionEpoch: node.ownerSessionEpoch,
+        ownerRunGeneration: node.ownerRunGeneration,
         reason: /^[a-z0-9_]{1,64}$/u.test(reason) ? reason : "stream_error",
       });
     })();
@@ -1260,7 +1260,7 @@ export class BitfsWebRtcStreamRuntime {
           type: "bitfs-webrtc-frame",
           sessionId: entry.sessionId,
           webrtcSessionId: entry.webrtcSessionId,
-          ownerSessionEpoch: entry.ownerSessionEpoch,
+          ownerRunGeneration: entry.ownerRunGeneration,
           frame: exact,
           direction: entry.direction,
           receivedAt: Date.now()
@@ -1353,17 +1353,17 @@ export class BitfsWebRtcStreamRuntime {
     throw new Error("BitFS WebRTC signal type is invalid");
   }
 
-  private assertEntryRelation(entry: SessionEntry, requestMessageId: string, webrtcSessionId: string, publicKeyHex: string, ownerSessionEpoch: string): void {
-    if (entry.requestMessageId !== requestMessageId || entry.webrtcSessionId !== webrtcSessionId || entry.publicKeyHex !== publicKeyHex.toLowerCase() || entry.ownerSessionEpoch !== ownerSessionEpoch) {
+  private assertEntryRelation(entry: SessionEntry, requestMessageId: string, webrtcSessionId: string, publicKeyHex: string, ownerRunGeneration: string): void {
+    if (entry.requestMessageId !== requestMessageId || entry.webrtcSessionId !== webrtcSessionId || entry.publicKeyHex !== publicKeyHex.toLowerCase() || entry.ownerRunGeneration !== ownerRunGeneration) {
       throw new Error("BitFS WebRTC signal relation does not match the session");
     }
   }
 
-  private assertOpen(sessionId: string, ownerSessionEpoch: string, signal?: AbortSignal): void {
+  private assertOpen(sessionId: string, ownerRunGeneration: string, signal?: AbortSignal): void {
     if (this.disposed) throw new Error("BitFS WebRTC runtime is disposed");
     if (signal?.aborted) throw new DOMException("BitFS WebRTC setup was cancelled", "AbortError");
     if (!sessionId || sessionId.length > 128) throw new TypeError("BitFS WebRTC session id is invalid");
-    if (ownerSessionEpoch !== this.options.ownerSessionEpoch) throw new Error("BitFS WebRTC owner generation changed");
+    if (ownerRunGeneration !== this.options.ownerRunGeneration) throw new Error("BitFS WebRTC owner generation changed");
   }
 
   private reportError(entry: SessionEntry, error: unknown): void {
@@ -1415,7 +1415,7 @@ export class BitfsWebRtcStreamRuntime {
           type: "bitfs-webrtc-session-closed",
           sessionId: entry.sessionId,
           webrtcSessionId: entry.webrtcSessionId,
-          ownerSessionEpoch: entry.ownerSessionEpoch,
+          ownerRunGeneration: entry.ownerRunGeneration,
           reason: /^[a-z0-9_]{1,64}$/u.test(reason) ? reason : "transport_error",
           ...(error === undefined ? {} : {
             errorCode: typeof error === "object" && error != null && "code" in error && typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "UNKNOWN",

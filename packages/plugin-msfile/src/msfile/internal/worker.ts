@@ -14,7 +14,7 @@ import type { MsFileServiceImpl } from "../../msfileService.js";
 export default function createMsfileWorkerPlugin(ports: {
   lifecycle: Pick<ReturnType<typeof createMsFileWorkerLifecycle>, "volumes" | "service" | "startSeller" | "disposeInstance">;
   release(reason: string): void;
-  start(instanceId: string, stores: { ownerPublicKeyHex: string; sqliteClient: import("@keymaster/contracts").SqliteDomainClient; generation: string; settingsService: () => import("@keymaster/contracts").SettingsService },
+  start(instanceId: string, stores: { ownerPublicKeyHex: string; sqliteClient: import("@keymaster/contracts").SqliteDomainClient; publicKeyHex: string; settingsService: () => import("@keymaster/contracts").SettingsService },
     assertActive: () => void): Promise<MsFileServiceImpl>;
 }) {
   return assemblePlugin(contract, "shared-worker", async context => {
@@ -28,9 +28,9 @@ export default function createMsfileWorkerPlugin(ports: {
     const ownerPublicKeyHex = wallet.snapshot().activePublicKeyHex;
     if (!ownerPublicKeyHex) throw new Error("MSFile requires an active owner");
     const sqliteClient = await ownSqliteDatabase(context.consumer, context.scope);
-    const generation = wallet.snapshot().walletGeneration;
-    if (!generation) throw new Error("MSFile requires wallet generation");
-    const service = await ports.start(context.instanceId, { ownerPublicKeyHex, sqliteClient, generation, settingsService: getSettingsService }, () => context.scope.assertActive());
+    const publicKeyHex = wallet.snapshot().activePublicKeyHex;
+    if (!publicKeyHex) throw new Error("MSFile requires an active wallet public key");
+    const service = await ports.start(context.instanceId, { ownerPublicKeyHex, sqliteClient, publicKeyHex, settingsService: getSettingsService }, () => context.scope.assertActive());
     context.scope.onRevoke(() => {
       if (ports.lifecycle.service() !== service) return;
       ports.release("unit-revoked");

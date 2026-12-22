@@ -369,7 +369,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade, seedTab,
     reader,
     buyPresentation ? "bitfs.lifecycle" : HOME_LIFECYCLE_RESOURCE_ID,
     [],
-    (snapshot) => snapshot.data ?? { status: "booting", sessionEpoch: "boot", runGeneration: "boot", vaultLifecycleRevision: 0 },
+    (snapshot) => snapshot.data ?? { status: "booting", runGeneration: "boot", vaultLifecycleRevision: 0 },
     (a, b) => sameWalletSession(a, b),
   );
 
@@ -402,10 +402,10 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade, seedTab,
   const priceSyncTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const taskSequenceRef = useRef(0);
   const activeKeyRef = useRef<string | undefined>(lifecycle.activePublicKeyHex);
-  const walletSessionTokenRef = useRef<string | undefined>(JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]));
+  const walletSessionTokenRef = useRef<string | undefined>(JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.runGeneration]));
   const vaultRef = useRef(vault);
   activeKeyRef.current = lifecycle.activePublicKeyHex;
-  walletSessionTokenRef.current = JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]);
+  walletSessionTokenRef.current = JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.runGeneration]);
   vaultRef.current = vault;
 
   const revokeUrl = useCallback((url: string | undefined) => {
@@ -493,13 +493,13 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade, seedTab,
     const invalid = vault !== "unlocked" ||
       !lifecycle.activePublicKeyHex ||
       task.activeKey !== lifecycle.activePublicKeyHex ||
-      task.walletSessionToken !== JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]) ||
+      task.walletSessionToken !== JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.runGeneration]) ||
       statusResource.status === "unavailable";
     if (!invalid) return;
     const hash = task.hash;
     abandonTask();
     setState({ phase: "cancelled", hash, stats: [] });
-  }, [abandonTask, lifecycle.activePublicKeyHex, JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]), statusResource.status, vault]);
+  }, [abandonTask, lifecycle.activePublicKeyHex, JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.runGeneration]), statusResource.status, vault]);
 
   useEffect(() => () => abandonTask(), [abandonTask]);
 
@@ -1076,7 +1076,7 @@ function MsFileHomeFileWidgetContent({ service, initialSeedHash, trade, seedTab,
         </section>
       ) : null}
       {state.bitfsPurchaseError ? <p className="msfile-home-file__error" role="alert">{state.bitfsPurchaseError.message} <span className="msfile-home-file__diagnostic">{t("msfile.home.diagnostic")}: <code>{state.bitfsPurchaseError.code}</code></span></p> : null}
-      {trade && state.bitfsDemand ? <MsFilePurchasePanel key={JSON.stringify([state.hash, lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.activePublicKeyHex])}
+      {trade && state.bitfsDemand ? <MsFilePurchasePanel key={JSON.stringify([state.hash, lifecycle.runGeneration, lifecycle.runGeneration, lifecycle.activePublicKeyHex])}
         service={trade} demand={state.bitfsDemand} maximumPrice={forcedPriceLimit} onPurchase={startBitfsPurchase} /> : null}
 
       {state.stats.length > 0 ? (

@@ -41,7 +41,7 @@ export function createSignedPaymentOutbox(connection: SqliteDomainClient) {
     async get(scope: FundingIdentity & { paymentId: string }) {
       const stored = await repository.getSignedPayment(scope.paymentId);
       if (!stored) return undefined;
-      const rawTxHex = await repository.getRawTx(stored.txid);
+      const rawTxHex = await repository.getRawTx(stored.network, stored.txid);
       if (rawTxHex === undefined) throw new Error("Invalid signed staged payment record");
       const row: SignedPaymentExact = { ...structuredClone(stored.record), rawTxHex };
       validateRow(row);

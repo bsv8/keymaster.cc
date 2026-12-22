@@ -16,14 +16,14 @@ export type BitfsStreamEvent =
     type: "bitfs-seller-frame";
     sessionId: string;
     connectionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     frame: Uint8Array;
   }
   | {
     type: "bitfs-seller-session-closed";
     sessionId: string;
     connectionId: string;
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     reason: string;
   };
 
@@ -41,7 +41,7 @@ type BitfsStreamLike = {
 interface StreamSessionEntry {
   sessionId: string;
   connectionId: string;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   connection: AuthenticatedDialConnection;
   stream: BitfsStreamLike;
   controller: AbortController;
@@ -55,7 +55,7 @@ interface StreamSessionEntry {
 export interface BitfsStreamRuntimeOptions {
   host: AuthenticatedDialHost;
   emit(event: BitfsStreamEvent, transfer?: Transferable[]): Promise<void> | void;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   webrtcTimeoutMs?: number;
   dial?: (input: {
     address: string;
@@ -201,7 +201,7 @@ export class BitfsStreamRuntime {
       const entry: StreamSessionEntry = {
         sessionId,
         connectionId: crypto.randomUUID(),
-        ownerSessionEpoch: this.options.ownerSessionEpoch,
+        ownerRunGeneration: this.options.ownerRunGeneration,
         connection,
         stream,
         controller,
@@ -245,7 +245,7 @@ export class BitfsStreamRuntime {
             type: "bitfs-seller-frame",
             sessionId: entry.sessionId,
             connectionId: entry.connectionId,
-            ownerSessionEpoch: entry.ownerSessionEpoch,
+            ownerRunGeneration: entry.ownerRunGeneration,
             frame,
           }, [frame.buffer]);
         } catch {
@@ -288,7 +288,7 @@ export class BitfsStreamRuntime {
           type: "bitfs-seller-session-closed",
           sessionId: entry.sessionId,
           connectionId: entry.connectionId,
-          ownerSessionEpoch: entry.ownerSessionEpoch,
+          ownerRunGeneration: entry.ownerRunGeneration,
           reason: /^[a-z0-9_]{1,64}$/u.test(reason) ? reason : "stream_error",
         });
       }

@@ -5,9 +5,10 @@
 // 单 Key 本地存储（docs/存储.md）后的根身份：
 //   - 同一 Origin 只有一个钱包 Key，没有 Key 列表、没有选择、没有切换。
 //   - KeyHold 固定存放在 `key.json`，解析后不跨出 Worker 边界。
-//   - 句柄绑定钱包身份世代、会话 epoch 与 Worker 运行世代；锁定、改密、
-//     重置和 Worker 重启都会让旧句柄与迟到结果失效。
-//   - 钱包已有 Key 时，创建/导入入口不能覆盖它；更换身份必须先重置钱包。
+//   - 句柄绑定统一运行代次；建立/终止钱包运行、重置、退出和 Worker 重启
+//     都会让旧句柄与迟到结果失效，遮罩、改密不失效。
+//   - 钱包已有 Key 时，创建/导入入口不能覆盖它；退出当前钱包（保留业务
+//     数据）或重置钱包后才能更换身份。
 //   - 短公钥属于 UI 显示格式，由 UI 调 `formatShortPublicKey(publicKeyHex)`
 //     现算，不是 KeyRef 字段。
 //   - 身份根是 bsvNetwork + publicKeyHex；address 仅为身份网络派生的展示值。
@@ -83,19 +84,21 @@ export interface VaultLifecycleSnapshot {
   status: VaultStatus;
   /** 唯一钱包 Key 的公钥；未初始化或锁定时省略。 */
   activePublicKeyHex?: string;
-  /** 钱包运行世代；首次激活、真实运行退出或身份替换时变化，遮罩和改密不变。 */
-  sessionEpoch: string;
   /**
-   * Worker 运行世代。
-   *
-   * 纯本地钱包不再持有跨浏览器 Key 锁，但授权句柄必须绑定本次 Worker 运行：
-   * 重启后所有旧 grant 失效，需要重新发放。
+   * 统一运行代次：建立/终止钱包运行、Worker 重启、重置、退出或身份替换时
+   * 变化；遮罩与解除、改密、改名不变化。句柄绑定此值做运行隔离，持久
+   * 业务归属只看网络与公钥（`activeKeyIdentity`），不以此分割数据。
    */
   runGeneration: string;
   /** 生命周期快照修订号，页面用它丢弃乱序事件。 */
   vaultLifecycleRevision: number;
-  /** 当前钱包身份世代；重置后变化，各 Tab 据此使旧授权失效。 */
-  walletGeneration?: string;
+  /**
+   * 激活完成信号计数（Worker 侧）：Coordinator 在 session.state 发布且
+   * SQLite 装配窗口关闭后递增并再发布一次。装配期初始化据此区分
+   * 「已adopt 未激活」与「正式激活」，把需写入的启动恢复推迟到激活后。
+   * 不是新的代次：不参与身份比较，只作单调完成信号。
+   */
+  activationSignal?: number;
 }
 
 /**
@@ -201,7 +204,7 @@ export function bindWalletIdentity(state: VaultWalletState, signal?: AbortSignal
   const initial = state.snapshot();
   const issued = { ...initial, activeKeyIdentity: initial.activeKeyIdentity ? { ...initial.activeKeyIdentity } : undefined };
   const identity = requireUnlockedWalletIdentity(issued);
-  if ([issued.sessionEpoch, issued.runGeneration, issued.walletGeneration].some(value => !value)) throw new Error("Wallet identity generation is unavailable");
+  if (!issued.runGeneration) throw new Error("Wallet run generation is unavailable");
   Object.freeze(identity.capabilities);
   Object.freeze(identity);
   function isActive(): boolean {
@@ -220,10 +223,14 @@ export function bindWalletIdentity(state: VaultWalletState, signal?: AbortSignal
   return Object.freeze({ identity, isActive, assertActive });
 }
 
-/** 同一公钥再次解锁、Worker 重启、钱包重置都属于不同会话。 */
+/**
+ * 同一运行内是否仍是同一会话：状态、网络、公钥与运行代次全等。同一公钥
+ * 退出后重导或再次冷启动解锁是新运行（代次不同），即使身份相同也判不同；
+ * 持久数据仍按网络与公钥续用，与此判定无关。
+ */
 export function sameWalletSession(a: Readonly<VaultLifecycleSnapshot>, b: Readonly<VaultLifecycleSnapshot>): boolean {
   return a.status === b.status && a.activeKeyIdentity?.bsvNetwork === b.activeKeyIdentity?.bsvNetwork && a.activePublicKeyHex === b.activePublicKeyHex
-    && a.sessionEpoch === b.sessionEpoch && a.runGeneration === b.runGeneration && a.walletGeneration === b.walletGeneration;
+    && a.runGeneration === b.runGeneration;
 }
 
 /** Worker 钱包控制端口：不暴露仓库、私钥或硬件连接对象。 */

@@ -12,7 +12,7 @@ import type {
   CoordinatorCryptoResult,
   CoordinatorResponse,
   EcdsaSignatureFormat,
-  SessionEpoch
+  RunGeneration
 } from "@keymaster/contracts";
 import { ActiveKeySessionRevokedError } from "@keymaster/contracts";
 import { hexToBytes, signEcdsaDigest, verifySessionKeyPair } from "./sessionCryptoCore.js";
@@ -36,7 +36,7 @@ export interface SessionCryptoClientOptions {
   workerFactory?: () => Worker;
   /** 主页面 Coordinator SharedWorker 连接。 */
   coordinatorPort?: MessagePort;
-  sessionEpoch?: SessionEpoch;
+  runGeneration?: RunGeneration;
   mode?: "keymaster" | "appview";
 }
 
@@ -47,7 +47,7 @@ function randomId(): string {
 async function requestCoordinatorCrypto(
   port: MessagePort,
   operation: CoordinatorCryptoOperation,
-  sessionEpoch: SessionEpoch
+  runGeneration: RunGeneration
 ): Promise<CoordinatorCryptoResult> {
   const requestId = randomId();
   return new Promise((resolve, reject) => {
@@ -79,7 +79,7 @@ async function requestCoordinatorCrypto(
       clientId: "session-crypto-client",
       requestId,
       operation,
-      expectedSessionEpoch: sessionEpoch
+      expectedRunGeneration: runGeneration
     };
     port.postMessage(request);
   });
@@ -91,7 +91,7 @@ export async function createSessionCryptoEngine(
 ): Promise<SessionCryptoEngine> {
   if (options.engineFactory) return options.engineFactory(input);
   if (options.coordinatorPort) {
-    return createCoordinatorBackedEngine(input, options.coordinatorPort, options.sessionEpoch ?? "boot");
+    return createCoordinatorBackedEngine(input, options.coordinatorPort, options.runGeneration ?? "boot");
   }
   if (options.mode !== "appview") throw new Error("Keymaster session crypto requires the Session Coordinator");
   if (typeof Worker !== "undefined") return createWorkerBackedEngine(input, options.workerFactory);
@@ -199,7 +199,7 @@ async function createWorkerBackedEngine(
 async function createCoordinatorBackedEngine(
   input: SessionCryptoBootstrapInput,
   port: MessagePort,
-  sessionEpoch: SessionEpoch
+  runGeneration: RunGeneration
 ): Promise<SessionCryptoEngine> {
   let disposed = false;
   const identity: ActiveKeyCryptoIdentity = {
@@ -213,7 +213,7 @@ async function createCoordinatorBackedEngine(
   const guard = (): void => { if (disposed) throw new ActiveKeySessionRevokedError(); };
   const call = (operation: CoordinatorCryptoOperation): Promise<CoordinatorCryptoResult> => {
     guard();
-    return requestCoordinatorCrypto(port, operation, sessionEpoch);
+    return requestCoordinatorCrypto(port, operation, runGeneration);
   };
   return {
     getIdentity: () => { guard(); return identity; },

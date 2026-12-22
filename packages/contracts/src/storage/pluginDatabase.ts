@@ -32,33 +32,55 @@ export interface PluginDatabaseConnection {
   run<T>(storeNames: readonly string[], mode: IDBTransactionMode, work: (transaction: IDBTransaction) => T | Promise<T>): Promise<T>;
 }
 
-export const BOOTSTRAP_DATABASE_NAME = "keymaster.cc.bootstrap";
+/**
+ * 启动库名称（v2 硬切命名空间）。旧库 `keymaster.cc.bootstrap` 原样保留、
+ * 不读不删；新命名空间不含构建号、日期、运行代次或导入 UUID。
+ */
+export const BOOTSTRAP_DATABASE_NAME = "keymaster.cc.bootstrap.v2";
 
-/** 插件库命名：以钱包代次隔离同一私钥的重复导入（细则 §一.3）。 */
-export function pluginDatabaseName(walletGeneration: string, pluginId: string): string {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(walletGeneration)) {
-    throw new Error("walletGeneration is not a UUID");
+const STORAGE_PUBLIC_KEY_PATTERN = /^(02|03)[0-9a-f]{64}$/u;
+
+/**
+ * 规范化按公钥稳定定位存储的公钥（小写压缩公钥 hex）。它只是定位依据，
+ * 不能替代 Key 验证；非法值直接拒绝，避免把任意字符串变成库名。
+ */
+export function validateStoragePublicKeyHex(value: string): string {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!STORAGE_PUBLIC_KEY_PATTERN.test(normalized)) {
+    throw new Error("Storage public key is not a compressed public key hex");
   }
+  return normalized;
+}
+
+/** 插件库命名：以规范公钥稳定定位；同公钥重复导入续用同一库，不按导入次序分库。 */
+export function pluginDatabaseName(publicKeyHex: string, pluginId: string): string {
+  const key = validateStoragePublicKeyHex(publicKeyHex);
   if (!/^[a-z0-9][a-z0-9._-]{0,62}$/i.test(pluginId)) {
     throw new Error(`Invalid pluginId for database name: ${pluginId}`);
   }
-  return `keymaster.cc.plugin.${walletGeneration}.${pluginId}`;
+  return `keymaster.cc.plugin.v2.${key}.${pluginId}`;
 }
 
 export const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/i;
 
-/** 清理意图（持久化于启动库 meta 区，与双文件内容分开保存）。 */
+/** 清理意图（持久化于启动库 meta 区，与 Key 文件分开保存）；只指向目标公钥的存储。 */
 export interface PluginDatabaseCleanupIntent {
   action: "delete-all" | "keep-wallet";
-  walletGeneration: string;
+  publicKeyHex: string;
   /** 需删除的插件 ID 全集（含已退役但已登记归属者）。 */
   pluginIds: string[];
   createdAt: number;
 }
 
-/** 实例归属记录：先登记归属再建库；退役插件保留归属至实际删除。 */
+/**
+ * 实例归属记录（启动库 meta）：与 `key.json` 同事务提交 committed 记录。
+ * `prepared` 只表示一次未提交的创建准备，不能单独表示已初始化；退出当前
+ * 钱包删除 committed 绑定记录，业务库（按公钥命名）原样保留。
+ */
 export interface PluginDatabaseInstanceRecord {
-  walletGeneration: string;
+  publicKeyHex: string;
+  backend: "software";
+  state: "prepared" | "committed";
   pluginIds: string[];
   createdAt: number;
 }

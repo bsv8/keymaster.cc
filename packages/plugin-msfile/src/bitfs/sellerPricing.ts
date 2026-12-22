@@ -58,7 +58,8 @@ interface SellerPriceRow {
   updatedAt: string;
 }
 
-export function createBitfsSellerPricing(connection: SqliteDomainClient): BitfsSellerPricingPort {
+export function createBitfsSellerPricing(connection: SqliteDomainClient, network: () => "main" | "test"): BitfsSellerPricingPort {
+  // 报价按网络分行：同一 Seed 在两网可设不同价格，互不覆盖。
   if (!connection) throw new Error("BitFS seller pricing requires a database connection");
   const pricePairOf = (row: SellerPriceRow): MsFileSellerFilePrice =>
     ({ seedPriceSatoshis: row.seedPriceSatoshis, fullBlockPriceSatoshis: row.fullBlockPriceSatoshis });
@@ -69,11 +70,11 @@ export function createBitfsSellerPricing(connection: SqliteDomainClient): BitfsS
     updatedAt: String(row.updated_at),
   });
   const readSellerPriceRow = async (seedHashHex: string): Promise<SellerPriceRow | undefined> => {
-    const rows = await connection.query(DOMAIN, "bitfs.getSellerPrice", [hexToBytes(seedHashHex)]);
+    const rows = await connection.query(DOMAIN, "bitfs.getSellerPrice", [network(), hexToBytes(seedHashHex)]);
     return rows[0] ? priceRowFromSql(rows[0]) : undefined;
   };
   const readSystemRow = async (): Promise<MsFileSellerFilePrice | undefined> => {
-    const rows = await connection.query(DOMAIN, "bitfs.getSellerSystemPrice");
+    const rows = await connection.query(DOMAIN, "bitfs.getSellerSystemPrice", [network()]);
     if (!rows[0]) return undefined;
     return {
       seedPriceSatoshis: String(rows[0].seed_price_satoshis),
@@ -85,7 +86,7 @@ export function createBitfsSellerPricing(connection: SqliteDomainClient): BitfsS
     async getSellerSystemPricing() {
       const [system, priceRows] = await Promise.all([
         readSystemRow(),
-        connection.query(DOMAIN, "bitfs.listSellerPrices"),
+        connection.query(DOMAIN, "bitfs.listSellerPrices", [network()]),
       ]);
       const files: MsFileSellerFilePrices = {};
       for (const row of priceRows.map(priceRowFromSql)) files[row.seedHashHex] = pricePairOf(row);
@@ -99,22 +100,22 @@ export function createBitfsSellerPricing(connection: SqliteDomainClient): BitfsS
         if (!isValidMsFileHashHex(seedHashHex)) throw new Error("Invalid seller file price seed hash");
         files.set(seedHashHex, normalizePricePair(price));
       }
-      const existingRows = await connection.query(DOMAIN, "bitfs.listSellerPrices");
+      const existingRows = await connection.query(DOMAIN, "bitfs.listSellerPrices", [network()]);
       const steps: SqliteStep[] = [];
       if (system) {
-        steps.push({ statementId: "bitfs.upsertSellerSystemPrice", params: [system.seedPriceSatoshis, system.fullBlockPriceSatoshis, now] });
+        steps.push({ statementId: "bitfs.upsertSellerSystemPrice", params: [network(), system.seedPriceSatoshis, system.fullBlockPriceSatoshis, now] });
       } else {
-        steps.push({ statementId: "bitfs.deleteSellerSystemPrice" });
+        steps.push({ statementId: "bitfs.deleteSellerSystemPrice", params: [network()] });
       }
       for (const row of existingRows.map(priceRowFromSql)) {
         if (!files.has(row.seedHashHex)) {
-          steps.push({ statementId: "bitfs.deleteSellerPrice", params: [hexToBytes(row.seedHashHex)] });
+          steps.push({ statementId: "bitfs.deleteSellerPrice", params: [network(), hexToBytes(row.seedHashHex)] });
         }
       }
       for (const [seedHashHex, price] of files) {
         steps.push({
           statementId: "bitfs.upsertSellerPrice",
-          params: [hexToBytes(seedHashHex), price.seedPriceSatoshis, price.fullBlockPriceSatoshis, now],
+          params: [network(), hexToBytes(seedHashHex), price.seedPriceSatoshis, price.fullBlockPriceSatoshis, now],
         });
       }
       await connection.transact(DOMAIN, steps);
@@ -130,19 +131,19 @@ export function createBitfsSellerPricing(connection: SqliteDomainClient): BitfsS
       if (!isValidMsFileHashHex(seed)) throw new Error("Invalid seller file price seed hash");
       const normalized = normalizePricePair(price);
       const now = new Date().toISOString();
-      await connection.execute(DOMAIN, "bitfs.upsertSellerPrice", [hexToBytes(seed), normalized.seedPriceSatoshis, normalized.fullBlockPriceSatoshis, now]);
+      await connection.execute(DOMAIN, "bitfs.upsertSellerPrice", [network(), hexToBytes(seed), normalized.seedPriceSatoshis, normalized.fullBlockPriceSatoshis, now]);
     },
     async resetSellerFilePrice(seedHashHex) {
       const seed = seedHashHex.toLowerCase();
       if (!isValidMsFileHashHex(seed)) return;
-      await connection.execute(DOMAIN, "bitfs.deleteSellerPrice", [hexToBytes(seed)]);
+      await connection.execute(DOMAIN, "bitfs.deleteSellerPrice", [network(), hexToBytes(seed)]);
     },
     async listSellerPricedEntries() {
-      const rows = await connection.query(DOMAIN, "bitfs.listSellerPrices");
+      const rows = await connection.query(DOMAIN, "bitfs.listSellerPrices", [network()]);
       return rows.map(priceRowFromSql).map((row) => ({ seedHashHex: row.seedHashHex, price: pricePairOf(row) }));
     },
     async listSellerPricedHashes() {
-      const rows = await connection.query(DOMAIN, "bitfs.listSellerPrices");
+      const rows = await connection.query(DOMAIN, "bitfs.listSellerPrices", [network()]);
       return rows.map((row) => bytesToHex(row.seed_hash as Uint8Array));
     },
     async getSellerSystemPrices() {
@@ -151,10 +152,10 @@ export function createBitfsSellerPricing(connection: SqliteDomainClient): BitfsS
     async setSellerSystemPrices(price) {
       const normalized = normalizePricePair(price);
       const now = new Date().toISOString();
-      await connection.execute(DOMAIN, "bitfs.upsertSellerSystemPrice", [normalized.seedPriceSatoshis, normalized.fullBlockPriceSatoshis, now]);
+      await connection.execute(DOMAIN, "bitfs.upsertSellerSystemPrice", [network(), normalized.seedPriceSatoshis, normalized.fullBlockPriceSatoshis, now]);
     },
     async resetSellerSystemPrices() {
-      await connection.execute(DOMAIN, "bitfs.deleteSellerSystemPrice");
+      await connection.execute(DOMAIN, "bitfs.deleteSellerSystemPrice", [network()]);
     },
   };
 }

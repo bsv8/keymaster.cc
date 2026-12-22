@@ -2,6 +2,7 @@
 // 映射到共享 SQLite bitfs 域的同一批表（会话/证据、采购任务、下载计划、资金账本、
 // 交易外发、调度快照），暂存字节走 OPFS bitfs-staging 区，与窗口内容暂存共用布局。
 // 条件写冲突统一以 storage_conflict 分类抛出，保证外部包 CAS 重试循环识别。
+import { validateStoragePublicKeyHex } from "@keymaster/contracts";
 import type { SqliteDomainClient, SqliteStep, SqliteValue } from "@keymaster/contracts";
 import { dbConflict, isDbConflict, sameJson } from "../storage/rowStore.js";
 import { createBitfsOpfsStaging, createBitfsSeedBlockIndexCache, deleteBitfsOpfsBlock, ensureBitfsDiskStaging, type BitfsDiskStagingWiring } from "./windowContent.js";
@@ -28,8 +29,16 @@ function unsupported(path: string): never {
   throw new Error(`BitFS store port path is unsupported: ${path}`);
 }
 
-export function createBitfsStorePort(client: SqliteDomainClient, generation: () => string | undefined, disk?: BitfsDiskStagingWiring) {
-  const staging = createBitfsOpfsStaging(generation);
+export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: () => string | undefined, disk?: BitfsDiskStagingWiring, network?: () => "main" | "test") {
+  // 网络盖章：会话/资金交易/交易发件箱/采购任务/下载计划按当前运行网络分行；
+  // 无提供方时列表跨网（清理路径），写入拒绝无网络归属的行。
+  const stampNetwork = (preferred?: string): "main" | "test" => {
+    const stamped = preferred === "main" || preferred === "test" ? preferred : network?.();
+    if (stamped !== "main" && stamped !== "test") throw new Error("BitFS store port network unavailable");
+    return stamped;
+  };
+  const listNetwork = (): "main" | "test" | null => network?.() ?? null;
+  const staging = createBitfsOpfsStaging(publicKeyHex);
   // 任务级 Seed 位置索引缓存：建图一次，后续块查表（不再逐块重扫 Seed）。
   const seedIndexCache = createBitfsSeedBlockIndexCache();
   const conflict = (message: string): Error => dbConflict(message);
@@ -101,6 +110,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
       typeof record.failureCode === "string" ? record.failureCode : null,
       typeof record.failureMessage === "string" ? record.failureMessage : null,
       typeof record.replacedBySessionId === "string" ? record.replacedBySessionId : null,
+      existingRows[0]?.network === "main" || existingRows[0]?.network === "test" ? String(existingRows[0].network) : stampNetwork(typeof record.network === "string" ? record.network : undefined),
     ];
     const evidenceNames = Array.isArray(record.evidence) ? record.evidence.map((name) => String(name)) : [];
     const evidenceSteps: SqliteStep[] = [
@@ -139,7 +149,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
   };
   const loadTaskRows = async (seed: string): Promise<TaskRow[]> => {
     const [rows, sessionRows] = await Promise.all([
-      client.query(DOMAIN, "bitfs.listPurchaseTasksBySeed", [seed]),
+      client.query(DOMAIN, "bitfs.listPurchaseTasksBySeed", [listNetwork(), listNetwork(), seed]),
       client.query(DOMAIN, "bitfs.listPurchaseTaskSessions"),
     ]);
     const sessionsByTask = new Map<string, string[]>();
@@ -191,7 +201,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
             typeof task.createdAt === "string" ? Date.parse(task.createdAt) : 0,
             typeof task.endedAt === "string" ? task.endedAt : null,
             (prior?.revision ?? 0) + 1, prior?.seq ?? ++maxSeq, task.legacyPlan === true ? 1 : null,
-            prior?.revision ?? 0,
+            stampNetwork(), prior?.revision ?? 0,
           ],
         }));
         steps.push({ statementId: "bitfs.deletePurchaseTaskSessions", params: [taskId] });
@@ -320,6 +330,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
           typeof metaSource.priority === "string" ? metaSource.priority : "price",
           Array.isArray(metaSource.blockHashesHex) ? 1 : 0,
           Array.isArray(metaSource.blockedHashes) ? 1 : 0,
+          stampNetwork(typeof current?.network === "string" ? current.network : undefined),
         ];
         if (current) {
           steps.push(casStep({
@@ -596,17 +607,17 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
               typeof tx.changeSatoshis === "string" ? tx.changeSatoshis : null,
               typeof tx.changeScriptHex === "string" ? tx.changeScriptHex : null],
           });
-          steps.push({ statementId: "bitfs.deleteFundingTxInputs", params: [txid] });
+          steps.push({ statementId: "bitfs.deleteFundingTxInputs", params: [network, txid] });
           ((tx.inputOutpoints ?? []) as unknown[]).forEach((outpoint, inputOrd) => {
-            steps.push({ statementId: "bitfs.insertFundingTxInput", params: [txid, inputOrd, String(outpoint)] });
+            steps.push({ statementId: "bitfs.insertFundingTxInput", params: [network, txid, inputOrd, String(outpoint)] });
           });
-          steps.push({ statementId: "bitfs.deleteFundingTxOutputs", params: [txid] });
+          steps.push({ statementId: "bitfs.deleteFundingTxOutputs", params: [network, txid] });
           ((tx.expectedOutputs ?? []) as JsonRecord[]).forEach((output, outputOrd) => {
-            steps.push({ statementId: "bitfs.insertFundingTxOutput", params: [txid, outputOrd, String(output.txid ?? ""), Number(output.vout ?? 0), typeof output.valueSatoshis === "string" ? output.valueSatoshis : String(output.valueSatoshis ?? ""), typeof output.scriptHex === "string" ? output.scriptHex : ""] });
+            steps.push({ statementId: "bitfs.insertFundingTxOutput", params: [network, txid, outputOrd, String(output.txid ?? ""), Number(output.vout ?? 0), typeof output.valueSatoshis === "string" ? output.valueSatoshis : String(output.valueSatoshis ?? ""), typeof output.scriptHex === "string" ? output.scriptHex : ""] });
           });
         }
       }
-      for (const row of beforeTxs) if (!txIds.has(row.txid)) steps.push({ statementId: "bitfs.deleteFundingTransaction", params: [row.txid] });
+      for (const row of beforeTxs) if (!txIds.has(row.txid)) steps.push({ statementId: "bitfs.deleteFundingTransaction", params: [network, row.txid] });
       try {
         await client.transact(DOMAIN, steps);
         return { revision: String(revision) };
@@ -686,7 +697,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
 
   // ---- tx outbox / raw ----
   const txRecordGet = async (txid: string): Promise<BitfsStorePortObject | undefined> => {
-    const rows = await client.query(DOMAIN, "bitfs.getTxOutbox", [txid]);
+    const rows = await client.query(DOMAIN, "bitfs.getTxOutbox", [stampNetwork(), txid]);
     const row = rows[0];
     if (!row) return undefined;
     const updatedAtMs = Number(row.updated_at_ms);
@@ -706,13 +717,13 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
     const value = dec(bytes);
     const { format: _f, version: _v, updatedAt, ...rest } = value;
     void _f; void _v;
-    const existingRows = await client.query(DOMAIN, "bitfs.getTxOutbox", [txid]);
+    const existingRows = await client.query(DOMAIN, "bitfs.getTxOutbox", [stampNetwork(), txid]);
     const existing = existingRows[0] ? Number(existingRows[0].updated_at_ms) : undefined;
     if (options?.ifNoneMatch === true && existing !== undefined) throw conflict("BitFS transaction record already exists");
     if (options?.ifRevision !== undefined && String(existing) !== options.ifRevision) throw conflict("BitFS transaction record revision changed");
     const updatedAtMs = typeof updatedAt === "string" ? Date.parse(updatedAt) : Date.now();
     await client.execute(DOMAIN, "bitfs.upsertTxOutbox", [
-      txid, String(rest.state ?? ""), typeof rest.submissionPath === "string" ? rest.submissionPath : null,
+      stampNetwork(), txid, String(rest.state ?? ""), typeof rest.submissionPath === "string" ? rest.submissionPath : null,
       typeof rest.attempts === "number" ? rest.attempts : 0,
       typeof rest.lastError === "string" ? rest.lastError : null, updatedAtMs,
     ]);
@@ -725,22 +736,24 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
     upsertCas: string;
     remove: string;
     conflictMessage: string;
+    /** 交易原文按网络分行（intent/deletion 仍按 Seed 全局键）。 */
+    scoped?: boolean;
   };
   const bytesRowGet = async (spec: BytesRowSpec, key: string): Promise<BitfsStorePortObject | undefined> => {
-    const rows = await client.query(DOMAIN, spec.get, [key]);
+    const rows = await client.query(DOMAIN, spec.get, spec.scoped ? [stampNetwork(), key] : [key]);
     const row = rows[0];
     if (!row || !(row.bytes instanceof Uint8Array)) return undefined;
     return { bytes: (row.bytes as Uint8Array).slice(), revision: String(row.rev ?? 1) };
   };
   const bytesRowPut = async (spec: BytesRowSpec, key: string, bytes: Uint8Array, options?: { ifRevision?: string; ifNoneMatch?: true }): Promise<{ revision: string }> => {
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const rows = await client.query(DOMAIN, spec.get, [key]);
+      const rows = await client.query(DOMAIN, spec.get, spec.scoped ? [stampNetwork(), key] : [key]);
       const existing = rows[0] ? { rev: Number(rows[0].rev ?? 1) } : undefined;
       if (options?.ifNoneMatch === true && existing) throw conflict(spec.conflictMessage);
       if (options?.ifRevision !== undefined && String(existing?.rev ?? 1) !== options.ifRevision) throw conflict(spec.conflictMessage.replace("already exists", "revision changed"));
       const rev = (existing?.rev ?? 0) + 1;
       try {
-        await client.transact(DOMAIN, [casStep({ statementId: spec.upsertCas, params: [key, bytes.slice(), rev, existing?.rev ?? 0] })]);
+        await client.transact(DOMAIN, [casStep({ statementId: spec.upsertCas, params: spec.scoped ? [stampNetwork(), key, bytes.slice(), rev, existing?.rev ?? 0] : [key, bytes.slice(), rev, existing?.rev ?? 0] })]);
         return { revision: String(rev) };
       } catch (error) {
         if (!isDbConflict(error) || attempt === 7) {
@@ -753,7 +766,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
   };
   const INTENT_SPEC: BytesRowSpec = { get: "bitfs.getDownloadIntent", upsertCas: "bitfs.upsertDownloadIntentCas", remove: "bitfs.deleteDownloadIntent", conflictMessage: "BitFS bytes row already exists" };
   const DELETION_SPEC: BytesRowSpec = { get: "bitfs.getDownloadDeletion", upsertCas: "bitfs.upsertDownloadDeletionCas", remove: "bitfs.deleteDownloadDeletion", conflictMessage: "BitFS bytes row already exists" };
-  const TX_RAW_SPEC: BytesRowSpec = { get: "bitfs.getTxRaw", upsertCas: "bitfs.upsertTxRawCas", remove: "bitfs.deleteTxRaw", conflictMessage: "BitFS bytes row already exists" };
+  const TX_RAW_SPEC: BytesRowSpec = { get: "bitfs.getTxRaw", upsertCas: "bitfs.upsertTxRawCas", remove: "bitfs.deleteTxRaw", conflictMessage: "BitFS bytes row already exists", scoped: true };
 
   // ---- OPFS 暂存（bitfs-staging/by-seed 路径）：外部包无 CAS 使用，revision 恒为 "1" ----
   const stagingGetSeed = async (seed: string): Promise<BitfsStorePortObject | undefined> => {
@@ -780,14 +793,14 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
     if (options?.ifNoneMatch === true && await staging.getSeed(seed) !== undefined) throw conflict("BitFS bytes row already exists");
     if (options?.ifRevision !== undefined && options.ifRevision !== "1") throw conflict("BitFS bytes row revision changed");
     await staging.putSeed(seed, bytes);
-    if (disk) await ensureBitfsDiskStaging(disk, staging, generation, seed, seedIndexCache).catch(() => undefined);
+    if (disk) await ensureBitfsDiskStaging(disk, staging, publicKeyHex, seed, seedIndexCache).catch(() => undefined);
     return { revision: "1" };
   };
   const stagingPutBlock = async (seed: string, hash: string, bytes: Uint8Array, options?: { ifRevision?: string; ifNoneMatch?: true }): Promise<{ revision: string }> => {
     if (options?.ifNoneMatch === true && await stagingGetBlock(seed, hash) !== undefined) throw conflict("BitFS bytes row already exists");
     if (options?.ifRevision !== undefined && options.ifRevision !== "1") throw conflict("BitFS bytes row revision changed");
     if (disk) {
-      const stagingId = await ensureBitfsDiskStaging(disk, staging, generation, seed, seedIndexCache).catch(() => undefined);
+      const stagingId = await ensureBitfsDiskStaging(disk, staging, publicKeyHex, seed, seedIndexCache).catch(() => undefined);
       if (stagingId) {
         const indexes = await seedIndexCache.lookupAll(seed, hash, () => staging.getSeed(seed));
         if (indexes.length > 0) {
@@ -868,14 +881,14 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
     if ((m = /^download-intents\/([0-9a-f]{64})\.json$/u.exec(path))) return drop(INTENT_SPEC.remove, [m![1]!]);
     if ((m = /^download-deletions\/([0-9a-f]{64})\.json$/u.exec(path))) return drop(DELETION_SPEC.remove, [m![1]!]);
     if ((m = /^download-deleting\/([0-9a-f]{64})\.json$/u.exec(path))) return drop(DELETION_SPEC.remove, [m![1]!]);
-    if ((m = /^transactions\/([0-9a-f]{64})\.json$/u.exec(path))) return drop("bitfs.deleteTxOutbox", [m![1]!]);
-    if ((m = /^transactions\/([0-9a-f]{64})\.bin$/u.exec(path))) return drop(TX_RAW_SPEC.remove, [m![1]!]);
+    if ((m = /^transactions\/([0-9a-f]{64})\.json$/u.exec(path))) return drop("bitfs.deleteTxOutbox", [stampNetwork(), m![1]!]);
+    if ((m = /^transactions\/([0-9a-f]{64})\.bin$/u.exec(path))) return drop(TX_RAW_SPEC.remove, [stampNetwork(), m![1]!]);
     if ((m = /^bitfs-staging\/by-seed\/([0-9a-f]{64})\/seed\.bin$/u.exec(path))) {
       // 删除暂存 Seed 仅删 seed.bin，块目录保留（与按路径删除语义一致）。
-      const gen = generation();
+      const gen = publicKeyHex();
       if (gen) {
         const root = await navigator.storage.getDirectory();
-        const stagingRoot = await root.getDirectoryHandle(`bitfs-staging-${gen}`).catch(() => undefined);
+        const stagingRoot = await root.getDirectoryHandle(`bitfs-staging-v2-${validateStoragePublicKeyHex(gen)}`).catch(() => undefined);
         const seedDir = stagingRoot ? await stagingRoot.getDirectoryHandle(m![1]!).catch(() => undefined) : undefined;
         await seedDir?.removeEntry("seed.bin").catch(() => undefined);
       }
@@ -891,7 +904,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
           }
         }
       }
-      await deleteBitfsOpfsBlock(generation, m![1]!, m![2]!);
+      await deleteBitfsOpfsBlock(publicKeyHex, m![1]!, m![2]!);
       return;
     }
     if ((m = /^download-plans\/([0-9a-f]{64})(?:\/([0-9a-z][0-9a-z._-]{0,127}))?\.json$/u.exec(path))) {
@@ -936,7 +949,8 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
     };
     let m: RegExpExecArray | null;
     if (input.prefix === "sessions/") {
-      const rows = await client.query(DOMAIN, "bitfs.listSessionsAll");
+      const net = listNetwork();
+      const rows = await client.query(DOMAIN, "bitfs.listSessionsAll", [net, net]);
       return pageOf(rows.map((row) => `sessions/${String(row.session_id)}.json`));
     }
     if ((m = /^evidence\/([^/]+)\/$/u.exec(input.prefix))) {
@@ -944,7 +958,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
       return pageOf(rows.map((row) => `evidence/${m![1]!}/${String(row.name)}.bin`));
     }
     if (input.prefix === "transactions/") {
-      const rows = await client.query(DOMAIN, "bitfs.listTxOutboxAll");
+      const rows = await client.query(DOMAIN, "bitfs.listTxOutboxAll", [stampNetwork()]);
       return pageOf(rows.map((row) => `transactions/${String(row.txid)}.json`));
     }
     if ((m = /^bitfs-staging\/by-seed\/([0-9a-f]{64})\/blocks\/$/u.exec(input.prefix))) {
@@ -967,7 +981,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, generation: () 
       return pageOf(paths);
     }
     if (input.prefix === "scheduler/tasks/") {
-      const rows = await client.query(DOMAIN, "bitfs.listSchedulerTasksAll");
+      const rows = await client.query(DOMAIN, "bitfs.listSchedulerTasksAll", [stampNetwork()]);
       return pageOf(rows.map((row) => `scheduler/tasks/${String(row.task_id)}.json`));
     }
     if (input.prefix === "funding/accounts/") {

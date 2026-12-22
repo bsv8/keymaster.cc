@@ -23,7 +23,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
   private arbitration?: BitfsArbitrationTransport;
   private bitfs?: BitfsStreamRuntime;
   private bitfsWebRtc?: BitfsWebRtcStreamRuntime;
-  private ownerSessionEpoch = "";
+  private ownerRunGeneration = "";
   buyer?: ReturnType<typeof createBitfsBuyerWindowRuntime>;
   streamSeedBuyer?: ReturnType<typeof createStreamSeedBuyerWindowRuntime>;
 
@@ -35,7 +35,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
   ) {}
 
   start(context: WindowP2pExecutorLaneContext): void {
-    this.ownerSessionEpoch = context.ownerSessionEpoch ?? "";
+    this.ownerRunGeneration = context.ownerRunGeneration ?? "";
     this.arbitration = createBitfsArbitrationClient({
       host: context.host as MsFileHost,
       allowLoopbackWs: (import.meta as ImportMeta & { env?: { VITE_BITFS_ALLOW_LOOPBACK_WS?: string } }).env?.VITE_BITFS_ALLOW_LOOPBACK_WS === "true",
@@ -43,7 +43,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
     this.bitfs = new BitfsStreamRuntime({
       host: context.host as MsFileHost,
       emit: (event, transfer) => context.emit(event, transfer),
-      ownerSessionEpoch: context.ownerSessionEpoch ?? "",
+      ownerRunGeneration: context.ownerRunGeneration ?? "",
     });
     const interconnect = (context as WindowP2pExecutorLaneContext & { webRtcInterconnect?: WindowWebRtcInterconnectContext }).webRtcInterconnect;
     if (interconnect != null) {
@@ -67,13 +67,13 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
             type: "bitfs-webrtc-runtime-error",
             sessionId: errorContext.sessionId,
             webrtcSessionId: errorContext.webrtcSessionId,
-            ownerSessionEpoch: context.ownerSessionEpoch ?? "",
+            ownerRunGeneration: context.ownerRunGeneration ?? "",
             direction: errorContext.direction,
             message: error instanceof Error ? error.message : eventError === undefined ? String(error) : String(eventError),
             name: error instanceof Error ? error.name : eventError === undefined ? typeof error : "RTCErrorEvent",
           });
         },
-        ownerSessionEpoch: context.ownerSessionEpoch ?? "",
+        ownerRunGeneration: context.ownerRunGeneration ?? "",
         streamMeter: (input) => {
           // 字节与帧计量在流建立处挂载；按 500ms 聚合上报，避免逐块过桥。
           const record = { bytesIn: 0, bytesOut: 0, lastActivityAt: 0 };
@@ -84,7 +84,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
               type: "bitfs-webrtc-meter",
               sessionId: input.sessionId,
               webrtcSessionId: input.webrtcSessionId,
-              ownerSessionEpoch: context.ownerSessionEpoch ?? "",
+              ownerRunGeneration: context.ownerRunGeneration ?? "",
               bytesIn: record.bytesIn,
               bytesOut: record.bytesOut,
               lastActivityAt: record.lastActivityAt,
@@ -108,7 +108,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
     this.arbitration = undefined;
     this.bitfs = undefined;
     this.bitfsWebRtc = undefined;
-    this.ownerSessionEpoch = "";
+    this.ownerRunGeneration = "";
     this.buyer?.stop();
     await this.streamSeedBuyer?.stop();
     await bitfsWebRtc?.dispose().catch(() => undefined);
@@ -185,7 +185,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
           webrtcSessionId: value.webrtcSessionId!,
           peerPublicKeyHex: value.publicKeyHex,
           firstFrame: value.firstFrame,
-          ownerSessionEpoch: this.bitfsOwnerSessionEpoch(),
+          ownerRunGeneration: this.bitfsOwnerRunGeneration(),
           signal,
         });
       }
@@ -210,7 +210,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
         webrtcSessionId: value.webrtcSessionId,
         peerPublicKeyHex: value.publicKeyHex,
         offerSdp: value.offerSdp,
-        ownerSessionEpoch: this.bitfsOwnerSessionEpoch(),
+        ownerRunGeneration: this.bitfsOwnerRunGeneration(),
         signal,
         register: () => buyer.registerOffer(value),
       });
@@ -224,7 +224,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
         webrtcSessionId: value.webrtcSessionId,
         peerPublicKeyHex: value.publicKeyHex,
         signal: value.signal,
-        ownerSessionEpoch: this.bitfsOwnerSessionEpoch(),
+        ownerRunGeneration: this.bitfsOwnerRunGeneration(),
       });
       return null;
     }
@@ -258,7 +258,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
         webrtcSessionId: value.webrtcSessionId,
         peerPublicKeyHex: value.publicKeyHex,
         offerSdp: value.offerSdp,
-        ownerSessionEpoch: this.bitfsOwnerSessionEpoch(),
+        ownerRunGeneration: this.bitfsOwnerRunGeneration(),
         signal,
       });
     }
@@ -285,7 +285,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
         webrtcSessionId: value.webrtcSessionId,
         peerPublicKeyHex: value.publicKeyHex,
         firstFrame: value.firstFrame,
-        ownerSessionEpoch: this.bitfsOwnerSessionEpoch(),
+        ownerRunGeneration: this.bitfsOwnerRunGeneration(),
         signal,
       });
     }
@@ -338,7 +338,7 @@ export class BitfsP2pLane implements WindowP2pExecutorLane {
     return typeof this.protocolSpend === "function" ? this.protocolSpend() : this.protocolSpend;
   }
 
-  private bitfsOwnerSessionEpoch(): string {
-    return this.ownerSessionEpoch;
+  private bitfsOwnerRunGeneration(): string {
+    return this.ownerRunGeneration;
   }
 }

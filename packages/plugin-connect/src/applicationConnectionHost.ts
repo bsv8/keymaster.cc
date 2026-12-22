@@ -3,7 +3,7 @@ import type {
   LaunchAppViewInput, ApplicationOpenMode, ApplicationView, AppBootstrapPayload, ApplicationConnection, ApplicationConnections, ApplicationConnectionsSnapshot,
   ApplicationConnectionEvent, ConnectedApplication, ProtocolCommandRecord, ProtocolMethod, ConnectStorageRepository, ApplicationAiTools, ConnectedAiTool, BsvNetwork,
 } from "@keymaster/contracts";
-import { getConnectDefaults, traceDev } from "@keymaster/contracts";
+import { bindWalletIdentity, getConnectDefaults, traceDev } from "@keymaster/contracts";
 import { KeymasterAiToolReceiver } from "keymaster-connect/server";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -32,6 +32,18 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   private offWallet: () => void;
   private generation: string;
   private loading?: { generation: string; promise: Promise<void> };
+  private loadedGeneration: string | undefined;
+  // 激活信号基线：本运行首次被观察时的 activationSignal。激活完成信号
+  // （Coordinator 发布后递增）越过基线才视为正式激活——在此之前（装配期）
+  // 只读初始化，恢复写入一律推迟到激活后（SQLite 装配窗口只读门禁）。
+  private activationBaseline = 0;
+  private completedRecoveryGeneration: string | undefined;
+  // 本轮固定遗留集合：只读初始化期捕获的开放会话 ID（绑定当前运行）。
+  // 恢复（含重试）只处理该集合，绝不重扫全部开放会话——重试间隔内新建
+  // 的本轮连接不在集合内，不会被误标中断。换代即废弃（随 generation 键）。
+  private pendingRecoveryGeneration: string | undefined;
+  private pendingRecoveryIds: string[] | undefined;
+  private recoveryPromise?: { generation: string; promise: Promise<void> };
 
   private activityRevisions = new Map<string, number>();
   private lastActivityChange?: { applicationKey: string; sessionId: string; operationId?: string; revision: number };
@@ -40,22 +52,27 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     if (this.settings) {
       this.offSettings = this.settings.subscribeMany(["connect.singleLimitSats", "connect.cumulativeLimitSats", "connect.autoApproveDataPublication"], () => this.emit());
     }
-    this.generation = this.walletGeneration();
+    this.generation = this.sessionIdentityKey();
+    this.activationBaseline = deps.walletState.snapshot().activationSignal ?? 0;
     this.offWallet = deps.walletState.subscribe(() => {
-      const generation = this.walletGeneration();
+      const generation = this.sessionIdentityKey();
       if (generation !== this.generation) {
         this.generation = generation;
+        this.activationBaseline = deps.walletState.snapshot().activationSignal ?? 0;
+        this.loadedGeneration = undefined;
+        // 换代立即废弃旧集合及其在途捕获结果（异步返回时按代次复核丢弃）。
+        this.pendingRecoveryGeneration = undefined;
+        this.pendingRecoveryIds = undefined;
         this.openMode = null;
         this.available = false;
         this.error = undefined;
         for (const connection of this.connections.values()) this.endConnection(connection);
         // The storage scope survives lock/unlock. Load its owner-bound data
         // only after the new session is unlocked; old completions stay fenced.
-        void this.initialize();
       } else {
         for (const connection of this.connections.values()) if (!connection.closedAt) connection.service.syncWalletState();
       }
-      this.tryAttachIncoming();
+      void this.activate(generation);
       this.emit();
     });
     this.timer = setInterval(() => {
@@ -63,19 +80,139 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       for (const connection of this.connections.values()) if (connection.source.closed) this.endConnection(connection);
     }, 1000);
   }
-  private walletGeneration(): string {
+  /**
+   * 激活序列：只读初始化 → 激活后恢复写入 → 附着新连接。
+   * 装配期（激活信号未越过基线）只做只读初始化；恢复严格绑定当前运行，
+   * 身份变化即中止（已发出的写入再由 SQLite 运行绑定在 Leader 侧拒绝）。
+   * 同一运行的重复通知不重复执行恢复（完成标记 + 在途去重）。
+   */
+  private async activate(generation: string): Promise<void> {
+    if (this.disposed || generation !== this.sessionIdentityKey()) return;
+    if (this.loadedGeneration !== generation) await this.initialize();
+    if (generation !== this.sessionIdentityKey()) return;
+    await this.runRecovery(generation);
+    // 通知若在恢复循环进行中到达会被去重到同一 Promise；循环耗尽退出后
+    // 补一次新尝试（仍受完成标记与捕获固定集合约束），避免该通知被吞。
+    if (generation === this.sessionIdentityKey() && this.completedRecoveryGeneration !== generation) {
+      await this.runRecovery(generation);
+    }
+    if (generation !== this.sessionIdentityKey()) return;
+    this.tryAttachIncoming();
+    this.emit();
+  }
+
+  /**
+   * 捕获固定遗留集合（只读）。成功后冻结到本运行结束/完成，绝不重扫；
+   * 失败保持未捕获（undefined）——恢复与建连门禁都以此为准，绝不把
+   * 未捕获当作“扫描全部开放会话”的指令。异步返回时复核运行身份：
+   * 期间换代则丢弃结果，不写入新运行的集合。
+   */
+  private async captureLegacySet(generation: string): Promise<string[] | undefined> {
+    if (this.pendingRecoveryGeneration === generation && this.pendingRecoveryIds !== undefined) {
+      return this.pendingRecoveryIds;
+    }
+    if (this.pendingRecoveryGeneration !== generation) {
+      this.pendingRecoveryGeneration = generation;
+      this.pendingRecoveryIds = undefined;
+    }
+    try {
+      const ids = await this.repo.listOpenActivitySessionIds?.();
+      if (generation !== this.sessionIdentityKey() || this.pendingRecoveryGeneration !== generation) {
+        return undefined;
+      }
+      this.pendingRecoveryIds = ids ?? [];
+      return this.pendingRecoveryIds;
+    } catch (error) {
+      traceDev("connect.activity", "legacy.capture.failed", () => ({ error }));
+      return undefined;
+    }
+  }
+
+  /**
+   * 建连唯一门禁（所有入口共享）：正式激活（信号越过基线）且遗留集合已
+   * 捕获（或本轮恢复已完成）才允许新建连接；未捕获/未激活一律拒绝，
+   * opener 仅暂存等待。集合一旦捕获即固定，门禁打开后新建的连接不会
+   * 被后续恢复重扫命中。
+   */
+  private canCreateConnections(generation = this.sessionIdentityKey()): boolean {
+    if (this.disposed || this.deps.runtimeSignal?.aborted) return false;
+    if (generation !== this.sessionIdentityKey()) return false;
+    const snapshot = this.deps.walletState.snapshot();
+    if (snapshot.status !== "unlocked") return false;
+    if ((snapshot.activationSignal ?? 0) <= this.activationBaseline) return false;
+    return this.completedRecoveryGeneration === generation
+      || (this.pendingRecoveryGeneration === generation && this.pendingRecoveryIds !== undefined);
+  }
+
+  private async runRecovery(generation: string): Promise<void> {
+    if (this.completedRecoveryGeneration === generation) return;
+    if (this.recoveryPromise?.generation === generation) return this.recoveryPromise.promise;
+    if (this.disposed || generation !== this.sessionIdentityKey()) return;
+    const snapshot = this.deps.walletState.snapshot();
+    if (snapshot.status !== "unlocked") return;
+    if ((snapshot.activationSignal ?? 0) <= this.activationBaseline) return;
+    let identity: ReturnType<typeof bindWalletIdentity>;
+    try {
+      identity = bindWalletIdentity(this.deps.walletState);
+    } catch {
+      return;
+    }
+    const current = () => !this.disposed && generation === this.sessionIdentityKey();
+    const promise = (async () => {
+      // 有界重试仅吸收跨通道时序（Worker 激活通知先于页面快照在 Leader
+      // 落地）：每次尝试都重新核对运行绑定，代次失效立即停止；耗尽后
+      // 保持未完成，留待下一次钱包通知重试，绝不假定恢复已成功。
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        if (!current()) return;
+        try {
+          identity.assertActive();
+          // 未捕获时先补捕获——捕获成功才允许中断；捕获缺失绝不降级为
+          // 全量扫描（那会把重试期间新建的本轮连接误标中断）。
+          const captured = await this.captureLegacySet(generation);
+          if (!current()) return;
+          if (captured === undefined) throw new Error("Legacy session capture unavailable");
+          identity.assertActive();
+          const interrupted = await this.repo.interruptOpenActivitySessions?.(Date.now(), captured);
+          if (interrupted) traceDev("connect.activity", "sessions.interrupted", () => ({ interrupted }));
+          if (!current()) return;
+          identity.assertActive();
+          const synced = await reconcileLinkedPaymentActivity(this.repo);
+          if (synced) traceDev("connect.activity", "payment.stats.reconciled", () => ({ synced }));
+          identity.assertActive();
+          this.completedRecoveryGeneration = generation;
+          if (this.pendingRecoveryGeneration === generation) {
+            this.pendingRecoveryGeneration = undefined;
+            this.pendingRecoveryIds = undefined;
+          }
+          return;
+        } catch (error) {
+          if (!current()) return;
+          traceDev("connect.activity", "recovery.attempt.failed", () => ({ attempt, error }));
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+    })();
+    this.recoveryPromise = { generation, promise };
+    try { await promise; }
+    finally { if (this.recoveryPromise?.promise === promise) this.recoveryPromise = undefined; }
+  }
+
+  private sessionIdentityKey(): string {
     if (this.disposed || this.deps.runtimeSignal?.aborted) return "released";
     const s = this.deps.walletState.snapshot();
-    return JSON.stringify([s.status, s.walletGeneration, s.runGeneration, s.sessionEpoch]);
+    return JSON.stringify([s.status, s.activePublicKeyHex, s.activeKeyIdentity?.bsvNetwork, s.runGeneration]);
   }
   async initialize(): Promise<void> {
     if (this.disposed || this.deps.runtimeSignal?.aborted || this.deps.walletState.snapshot().status !== "unlocked") return;
-    const generation = this.walletGeneration();
+    const generation = this.sessionIdentityKey();
     if (this.loading?.generation === generation) return this.loading.promise;
-    const current = () => !this.disposed && generation === this.walletGeneration();
+    const current = () => !this.disposed && generation === this.sessionIdentityKey();
     traceDev("connect.applications", "storage.load.start");
     const promise = (async () => {
       try {
+        // 只读捕获固定遗留集合（装配期允许读）：必须在任何连接可能建立前完成；
+        // 捕获失败保持未就绪，建连门禁继续关闭直至捕获成功。
+        await this.captureLegacySet(generation);
         const [apps, commands, events, openMode] = await Promise.all([
           this.repo.listApplications!(), this.repo.listCommands!(), this.repo.listApplicationEvents!(), this.repo.getApplicationOpenMode(),
         ]);
@@ -89,20 +226,10 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         for (const command of commands) if (!this.history.has(command.id)) this.history.set(command.id, command);
         this.available = true;
         this.error = undefined;
-        // 钱包异常退出恢复：上一运行期遗留的未结束活动会话标记中断（不删除记录）。
-        try {
-          const interrupted = await this.repo.interruptOpenActivitySessions?.(Date.now());
-          if (interrupted) traceDev("connect.activity", "sessions.interrupted", () => ({ interrupted }));
-        } catch (error) {
-          traceDev("connect.activity", "sessions.interrupt.failed", () => ({ error }));
-        }
-        // 启动校正：付款记录已落盘而活动统计未更新（异常退出窗口）时按当前状态补齐。
-        try {
-          const synced = await reconcileLinkedPaymentActivity(this.repo);
-          if (synced) traceDev("connect.activity", "payment.stats.reconciled", () => ({ synced }));
-        } catch (error) {
-          traceDev("connect.activity", "payment.stats.reconcile.failed", () => ({ error }));
-        }
+        this.loadedGeneration = generation;
+        // 异常会话恢复与付款统计校正需要持久化写入：一律推迟到正式激活后
+        // 由 activate()/runRecovery() 执行（装配期 SQLite 只读门禁）。
+        // 本轮连接在本运行激活前不存在，故恢复不会误伤本轮新建连接。
         traceDev("connect.applications", "storage.load.ready", () => ({ applications: apps.length, commands: commands.length, events: events.length }));
       } catch (error) {
         if (!current()) {
@@ -130,19 +257,19 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   }
   async setApplicationOpenMode(mode: ApplicationOpenMode): Promise<void> {
     if (this.disposed) throw new Error("Application host stopped");
-    const generation = this.walletGeneration();
+    const generation = this.sessionIdentityKey();
     await this.repo.setApplicationOpenMode(mode);
-    if (this.disposed || generation !== this.walletGeneration()) return;
+    if (this.disposed || generation !== this.sessionIdentityKey()) return;
     this.openMode = mode;
     this.emit();
   }
   async resetApplicationOpenMode(): Promise<void> {
     if (this.disposed) throw new Error("Application host stopped");
-    const generation = this.walletGeneration();
+    const generation = this.sessionIdentityKey();
     // 恢复即删除用户选择：缺省按当前钱包网络显式查询，不猜测网络。
     const network = this.requireWalletNetwork();
     await this.repo.resetApplicationOpenMode();
-    if (this.disposed || generation !== this.walletGeneration()) return;
+    if (this.disposed || generation !== this.sessionIdentityKey()) return;
     try {
       this.openMode = await this.repo.getApplicationOpenMode();
     } catch {
@@ -163,6 +290,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   }
   private tryAttachIncoming(): void {
     if (this.disposed || this.deps.walletState.snapshot().status !== "unlocked") return;
+    if (!this.canCreateConnections()) return;
     for (const source of this.incomingSources) {
       if (source.closed || this.registeredSources.has(source)) continue;
       this.registeredSources.add(source);
@@ -176,6 +304,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     return publication.urls.map(entry => entry.origin);
   }
   private createConnection(source: Window, bootMode: "connect" | "appView" = "connect"): HostedConnection {
+    if (!this.canCreateConnections()) throw new Error("Connect host is not activated");
     const id = crypto.randomUUID();
     const service = createConnectService({ ...this.deps, bootMode, hostedApplication: true, resolveOpener: () => source, storageRepository: this.repo,
       onActivityChanged: (change) => { void this.noteActivityChanged(change); },
@@ -215,7 +344,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   }
   /** 只匹配本次运行仍有效的连接；旧历史和同源不同 App 不能用于复用。无钱包内视图的命中为外部打开，调用方据此提示。 */
   focusExistingApplication(input: LaunchAppViewInput): { appUrl: string; external?: boolean } | undefined {
-    if (this.disposed || this.deps.runtimeSignal?.aborted || this.deps.walletState.snapshot().status !== "unlocked" || this.walletGeneration() !== this.generation) return;
+    if (this.disposed || this.deps.runtimeSignal?.aborted || this.deps.walletState.snapshot().status !== "unlocked" || this.sessionIdentityKey() !== this.generation) return;
     for (const connection of this.connections.values()) {
       const view = this.views.get(connection.source);
       if (view?.closed) continue;
@@ -238,7 +367,8 @@ export class ApplicationConnectionHost implements ApplicationConnections {
 
   async acceptLaunch(payload: AppBootstrapPayload, source: Window, view: ApplicationView): Promise<void> {
     if (this.disposed) throw new Error("Application host stopped");
-    const generation = this.walletGeneration();
+    const generation = this.sessionIdentityKey();
+    if (!this.canCreateConnections(generation)) throw new Error("Connect host is not ready");
     if (view.closed) throw new Error("Application closed during launch");
     this.views.set(source, view);
     const connection = this.createConnection(source, "appView");
@@ -246,9 +376,9 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     connection.expectedAppPublicKeyHex = payload.app.expectedAppPublicKeyHex;
     try {
       await connection.service.acceptLaunchedApplication(payload, source);
-      if (this.disposed || this.walletGeneration() !== generation) throw new Error("Application host stopped or wallet changed");
+      if (this.disposed || this.sessionIdentityKey() !== generation) throw new Error("Application host stopped or wallet changed");
 
-      if (this.disposed || this.walletGeneration() !== generation) throw new Error("Wallet changed while recording connection");
+      if (this.disposed || this.sessionIdentityKey() !== generation) throw new Error("Wallet changed while recording connection");
     } catch (error) { this.endConnection(connection); throw error; }
     this.emit();
   }
@@ -324,6 +454,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
 
     const packetHead = message?.message as { v?: unknown; type?: unknown; method?: unknown } | undefined;
     if (packetHead?.v === 1 && packetHead.type === "request" && (packetHead.method === "connect.login" || packetHead.method === "connect.launch")
+      && this.canCreateConnections()
       && ![...this.connections.values()].some(connection => connection.source === sourceWindow && !connection.closedAt)) {
       this.createConnection(sourceWindow, view ? "appView" : "connect");
     }
@@ -575,16 +706,16 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   async forgetApplication(key: string, commit: () => Promise<void>): Promise<void> {
     assertAppPublicKeyHex(key);
     if (this.disposed || this.deleting.has(key)) throw new Error("Application unavailable");
-    const generation = this.walletGeneration();
+    const generation = this.sessionIdentityKey();
     this.deleting.add(key);
     try {
       for (const connection of this.connections.values()) {
         if (connection.applicationKey === key || connection.identifyingKey === key) this.endConnection(connection);
       }
       if (this.applications.has(key)) await this.disconnect(key);
-      if (generation !== this.walletGeneration()) throw new Error("Wallet changed");
+      if (generation !== this.sessionIdentityKey()) throw new Error("Wallet changed");
       await commit();
-      if (generation !== this.walletGeneration()) throw new Error("Wallet changed");
+      if (generation !== this.sessionIdentityKey()) throw new Error("Wallet changed");
       this.applications.delete(key);
       this.emit();
     } finally { this.deleting.delete(key); }
@@ -622,9 +753,9 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       const archived: ProtocolCommandRecord = terminal ? { ...withoutPreview, ...previewFields } : { ...withoutPreview, ...previewFields, phase: "failed", decision: "failed", status: "connection_expired", errorCode: "connection_expired", errorMessage: "Connection closed", finishedAt: connection.closedAt, updatedAt: connection.closedAt,
         ...(command.method === "payment.pay" ? { paymentStatus: command.phase === "executing" ? "unknown" : "not_signed" } : {}) };
       this.history.set(archived.id, archived);
-      const generation = this.walletGeneration();
+      const generation = this.sessionIdentityKey();
       if (!terminal) void this.repo.putCommand(archived).catch(() => {
-        if (this.disposed || generation !== this.walletGeneration()) return;
+        if (this.disposed || generation !== this.sessionIdentityKey()) return;
         this.available = false; this.error = "断开事件写入失败，未丢弃内存中的业务责任。"; this.emit();
       });
     }
@@ -639,9 +770,9 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     else connection.source.focus();
   }
   private async refreshEvents(): Promise<void> {
-    const generation = this.walletGeneration();
+    const generation = this.sessionIdentityKey();
     const events = await this.repo.listApplicationEvents!();
-    if (this.disposed || generation !== this.walletGeneration()) return;
+    if (this.disposed || generation !== this.sessionIdentityKey()) return;
     this.events = events;
     this.emit();
   }

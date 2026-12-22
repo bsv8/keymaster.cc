@@ -17,7 +17,7 @@ export function createWorkerCryptoRpc(deps: WorkerCryptoRpcDependencies) {
     if (!captured.unlocked || !deps.keySession.hasKey()) throw Object.assign(new Error("Coordinator crypto is unavailable"), { code: "service_unavailable" });
     const result = await deps.withIoLease(call.signal, () => deps.keySession.execute(request));
     const current = deps.identity();
-    if (call.signal.aborted || captured.sessionEpoch !== current.sessionEpoch || !current.unlocked) {
+    if (call.signal.aborted || captured.runGeneration !== current.runGeneration || !current.unlocked) {
       throw Object.assign(new Error("Coordinator crypto session became stale"), { code: "service_reference_stale" });
     }
     return result;

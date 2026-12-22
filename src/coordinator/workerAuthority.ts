@@ -6,7 +6,7 @@ import { createFinalIoAudit, type FinalIoAuditOperation } from "./finalIoAudit.j
 export interface CoordinatorWorkerAuthorityPorts {
   retired?(): boolean;
   buildId: string; protocolVersion: string; identifierSuffix(): string;
-  session(): { sessionEpoch: string; runGeneration: string; vaultStatus: CoordinatorVaultStatus };
+  session(): { runGeneration: string; vaultStatus: CoordinatorVaultStatus };
   admission: { acquire(exclusive: boolean, signal?: AbortSignal): Promise<{ release(): void }> };
 }
 export interface CoordinatorAuthorityRecord {
@@ -366,7 +366,6 @@ export function createCoordinatorWorkerAuthority(ports: CoordinatorWorkerAuthori
     const gate = coordinatorUpgradeGate;
     const session = coordinatorUpgradeSession;
     if (!gate || !session) throw coordinatorUpgradeError("upgrade.gate_unavailable", "Coordinator upgrade gate is unavailable");
-    const initialSessionEpoch = ports.session().sessionEpoch;
     const initialRunGeneration = ports.session().runGeneration;
     if (retiringForUpgrade) throw coordinatorUpgradeError("upgrade.draining", "Coordinator release is changing");
     const lease: UpgradeIoLease = gate.admit({ session, operation, signal });
@@ -400,7 +399,7 @@ export function createCoordinatorWorkerAuthority(ports: CoordinatorWorkerAuthori
         && gate.state === "closed"
         && coordinatorUpgradeGate !== gate
         && ports.session().vaultStatus === "unlocked"
-        && (ports.session().sessionEpoch !== initialSessionEpoch || ports.session().runGeneration !== initialRunGeneration);
+        && (ports.session().runGeneration !== initialRunGeneration || ports.session().runGeneration !== initialRunGeneration);
       // 单 Key 本地存储没有「丢弃目录绑定」这一过渡态：Root 要么有效要么已被撤销。
       const localBindingDiscard = false;
       if (!localLockReplacedGate && !localOwnerTransitionReplacedGate && !localBindingDiscard) lease.assertActive();

@@ -19,7 +19,7 @@ import { subscribeMsFileVolumeChanges } from "./volumeChanges.js";
 
 import { prepareBitfsPoolRecoveryWithCurrentRevision } from "./funding.js";
 import { BitfsArbitrationWorkflow } from "./arbitrationWorkflow.js";
-import type { CoordinatorClientRequest, CoordinatorMsFileControl, CoordinatorResponse, MsFileErrorCode, ActiveKeyCrypto, MsFileSellerSettings, MsFileVolume, SessionEpoch, ProtocolSpendService, P2pkhUtxoSnapshotResult, WocWorkerChainPort, ChannelPublishParams, ChannelPublishResult, ChannelMessageReceivedEventData, MsFileStreamSeedProgramSnapshot } from "@keymaster/contracts";
+import type { CoordinatorClientRequest, CoordinatorMsFileControl, CoordinatorResponse, MsFileErrorCode, ActiveKeyCrypto, MsFileSellerSettings, MsFileVolume, RunGeneration, ProtocolSpendService, P2pkhUtxoSnapshotResult, WocWorkerChainPort, ChannelPublishParams, ChannelPublishResult, ChannelMessageReceivedEventData, MsFileStreamSeedProgramSnapshot } from "@keymaster/contracts";
 import { normalizeMsFileSatoshiAmount, isValidMsFileHashHex } from "@keymaster/contracts";
 import type { WindowP2pExecutorOperation } from "@keymaster/contracts/window-p2p";
 import { BitfsSeedIndex, BitfsSellerRuntime, BitfsSellerSessionManager, createBitfsBuyerTask, createBitfsBuyerDownloadPlan, createBitfsLocalSellerContentResolver, BitfsTransactionBroadcaster, createBitfsJournal, createBitfsSessionJournal, createBitfsTransactionJournal, createBitfsVaultSigner, createBitfsWocChainPort, createMsFileLocalContentSource, readBitfsBuyerLocalPaymentState, assertBitfsBuyerCloseBinding, parseBitfsBuyerCloseBinding, createUnavailableBitfsSellerContentResolver, reconcileBitfsTransactions, reconcileBitfsSessionTransactions, readBitfsPoolSpendChain, prepareBitfsFunding, BitfsSellerProtocol, type BitfsSellerMatch, type BitfsBuyerTask, type BitfsSellerProtocolPort, type BitfsSellerStreamTransport, type BitfsFundingPrepareDeps, type BitfsTransactionJournal, type BitfsFundingLedger, type MsFileServiceImpl } from "../coordinator.js";
@@ -42,16 +42,16 @@ interface BitfsChannelPort {
   signal: AbortSignal;
   publishPublic?(input: ChannelPublishParams, signal?: AbortSignal): Promise<ChannelPublishResult>;
 }
-interface BitfsExecutorLease { leaseId: string; sessionEpoch: string; transportReady: boolean }
+interface BitfsExecutorLease { leaseId: string; runGeneration: string; transportReady: boolean }
 type P2pkhUtxoSnapshotResource = Awaited<ReturnType<WorkerFundingDependencies["ensureResources"]>>[number];
 export interface BitfsWorkerDependencies {
-  session(): { vaultStatus: string; activePublicKeyHex?: string; sessionEpoch: string; runGeneration: string };
+  session(): { vaultStatus: string; activePublicKeyHex?: string; runGeneration: string;};
   service(): MsFileServiceImpl | undefined;
   ensureService(): Promise<MsFileServiceImpl>;
   files(purpose: "content"): MsFileVolume;
   database: SqliteDomainClient;
   /** 当前钱包代次（OPFS 暂存按代次隔离）；惰性读取，装配构造期不得求值。 */
-  generation(): string;
+  publicKeyHex(): string;
   woc(): WocWorkerChainPort | undefined;
   walletIdentity: WorkerFundingDependencies["walletIdentity"];
   effectiveFeeRate: WorkerFundingDependencies["effectiveFeeRate"];
@@ -95,14 +95,14 @@ configureBitfsDebug(deps.diagnosticsEnabled());
 traceBitfs("runtime.created", () => ({ ...deps.session(), network: deps.network() }));
 const demandMonitor = createBitfsDemandMonitor();
 function buyerContentStore(owner: string, seed: string, sessionId: string) {
-  return createBitfsStagingContent(deps.database, () => deps.generation(), { owner, seed, sessionId });
+  return createBitfsStagingContent(deps.database, () => deps.publicKeyHex(), { owner, seed, sessionId });
 }
 const diskStagingWiring = () => ({
   content: createMsFileContent(deps.files("content")),
   ownerPublicKeyHex: () => { try { return deps.walletIdentity().publicKeyHex; } catch { return undefined; } },
 });
 
-const demandMonitorScope = () => { const current = deps.session(); return JSON.stringify([current.activePublicKeyHex, current.sessionEpoch, current.runGeneration]); };
+const demandMonitorScope = () => { const current = deps.session(); return JSON.stringify([current.activePublicKeyHex, current.runGeneration, current.runGeneration]); };
 
 /** 当前 owner 的 BitFS 卖方派生索引；钱包退出、切 Key 或卖方运行态撤销时丢弃。 */
 let msfileSellerIndex: BitfsSeedIndex | undefined;
@@ -181,7 +181,7 @@ const msfileStreamSeedControlLinks = new Map<string, {
   sessionId: string;
   requestMessageId: string;
   peerPublicKeyHex: string;
-  ownerSessionEpoch: SessionEpoch;
+  ownerRunGeneration: RunGeneration;
   streamIdHex: string;
   controlOutboxId?: string;
 }>();
@@ -191,30 +191,30 @@ async function arbitrationWorkflow(service?: MsFileServiceImpl): Promise<BitfsAr
   const owner = identity.activePublicKeyHex;
   if (!owner || identity.vaultStatus !== "unlocked") throw new Error("请先解锁钱包");
   const network = deps.network();
-  const key = `${owner}:${identity.sessionEpoch}:${identity.runGeneration}:${network}`;
+  const key = `${owner}:${identity.runGeneration}:${identity.runGeneration}:${network}`;
   if (arbitrationScope?.key === key) return arbitrationScope.promise;
   arbitrationScope?.controller.abort();
   const controller = new AbortController();
   const assertActive = () => {
     const current = deps.session();
     if (controller.signal.aborted || current.vaultStatus !== "unlocked" || current.activePublicKeyHex !== owner
-      || current.sessionEpoch !== identity.sessionEpoch || current.runGeneration !== identity.runGeneration || deps.network() !== network) throw new Error("仲裁操作所属登录会话已结束");
+      || current.runGeneration !== identity.runGeneration || current.runGeneration !== identity.runGeneration || deps.network() !== network) throw new Error("仲裁操作所属登录会话已结束");
   };
   const scope = { key, controller, promise: Promise.resolve(undefined as unknown as BitfsArbitrationWorkflow), flow: undefined as BitfsArbitrationWorkflow | undefined };
   arbitrationScope = scope;
   scope.promise = (async () => {
     const runtime = service ?? await deps.ensureService();
     const store = deps.database;
-    const sessions = createBitfsSessionJournal(store);
+    const sessions = createBitfsSessionJournal(store, () => deps.network());
     const cryptoPort = await deps.crypto(owner);
     assertActive();
     // 列表可先于链能力就绪；显式操作时读取当前句柄，避免冻结初始缺失状态。
     const requireWoc = () => { const current = deps.woc(); if (!current) throw new Error("链服务尚未就绪，请稍后手动重试"); return current; };
 
-    const transactions = createBitfsTransactionJournal(store);
+    const transactions = createBitfsTransactionJournal(store, () => deps.network());
     const signer = createBitfsVaultSigner(cryptoPort);
     const flow = new BitfsArbitrationWorkflow({
-      owner, sessions, database: store, content: createBitfsStagingContent(store, () => deps.generation(), undefined, diskStagingWiring()), publishContent: async record => {
+      owner, sessions, database: store, content: createBitfsStagingContent(store, () => deps.publicKeyHex(), undefined, diskStagingWiring()), publishContent: async record => {
         // 购买方从原任务恢复（应用任务记应用公钥，钱包任务记任务所属钱包），不改记当前钱包。
         const app = await purchaseDestinations(store).forTask(owner, record.seedHashHex, record.sessionId);
         const sourcePublicKeyHex = app ?? owner;
@@ -287,7 +287,7 @@ let msfileBitfsTransactionJournal: BitfsTransactionJournal | undefined;
 /** 只通过 Worker 内 WoC 句柄广播/对账的 BitFS 交易器。 */
 let msfileBitfsBroadcaster: BitfsTransactionBroadcaster | undefined;
 /** 卖方会话 generation；钱包退出、切 Key 或重新装配卖方时推进。 */
-let msfileSellerSessionEpoch = 0;
+let msfileSellerRunGeneration = 0;
 /** ChannelProtocol WebRTC session_id 到 Worker 卖方会话的短期映射。 */
 const msfileBitfsWebRtcSellerLinks = new Map<string, {
   /** Worker 内 BitFS 卖方会话编号。 */
@@ -298,7 +298,7 @@ const msfileBitfsWebRtcSellerLinks = new Map<string, {
   /** Inbox 对端公钥；答复必须来自此公钥。 */
   peerPublicKeyHex: string;
   /** 建立链接时的 owner session epoch。 */
-  ownerSessionEpoch: SessionEpoch;
+  ownerRunGeneration: RunGeneration;
 }>();
 /** 等待卖方报价的 Hash 请求；只在当前 owner 和请求有效期内保留。 */
 const msfileBitfsBuyerRequests = new Map<string, {
@@ -310,7 +310,7 @@ const msfileBitfsBuyerRequests = new Map<string, {
   demandIdHex: string;
   demandDigestHex: string;
   /** 发送需求时的 owner 会话世代。 */
-  ownerSessionEpoch: SessionEpoch;
+  ownerRunGeneration: RunGeneration;
   /** 请求有效截止毫秒。 */
   expiresAtMs: number;
   windowLeaseId: string;
@@ -329,7 +329,7 @@ const msfileBitfsWebRtcBuyerLinks = new Map<string, {
   ownerPublicKeyHex: string;
   seedHashHex: string;
   kind: "bitfs" | "streamseed";
-  ownerSessionEpoch: SessionEpoch;
+  ownerRunGeneration: RunGeneration;
   registered?: Promise<unknown>;
 }>();
 
@@ -385,7 +385,7 @@ async function restoreMsfileBitfsBuyerPurchaseSummary(input: {
   sessionId?: string;
   task?: BitfsBuyerTask;
 }): Promise<import("@keymaster/contracts").MsFileBitfsPurchaseSnapshot | undefined> {
-  const sessions = createBitfsSessionJournal(deps.database);
+  const sessions = createBitfsSessionJournal(deps.database, () => deps.network());
   const records = await sessions.list();
   const candidate = records
     .filter((record) => record.role === "buyer"
@@ -493,7 +493,7 @@ async function restoreMsfileBitfsBuyerPurchaseSummary(input: {
     }
   }
 
-  const verifiedBlockCount = (await createBitfsStagingContent(deps.database, () => deps.generation(), undefined, diskStagingWiring()).listStagedBlockSizes(latestCandidate.seedHashHex)).length;
+  const verifiedBlockCount = (await createBitfsStagingContent(deps.database, () => deps.publicKeyHex(), undefined, diskStagingWiring()).listStagedBlockSizes(latestCandidate.seedHashHex)).length;
 
   let wholeFileCancellationPending = false;
   if (latestCandidate.evidence.includes("download-plan")) {
@@ -567,9 +567,9 @@ async function markMsfileBitfsDownloadPlanPoolClosed(input: {
 /** 历史记录只迁入一次；之后不再从协议阶段推断生命周期。 */
 async function purchaseTasksFor(owner: string, seed: string) {
   const store = deps.database;
-  const tasks = createBitfsPurchaseTasks(store, owner, seed);
+  const tasks = createBitfsPurchaseTasks(store, owner, seed, () => deps.network());
   if (!await tasks.exists()) {
-    const sessionJournal = createBitfsSessionJournal(store);
+    const sessionJournal = createBitfsSessionJournal(store, () => deps.network());
     const buyerSessions: BitfsSessionRecord[] = [];
     let sessionCursor: string | undefined;
     do {
@@ -600,11 +600,11 @@ async function openMsfileBitfsBuyerDownloadPlan(owner: string, seed: string, ses
   const store = deps.database;
   const task = await taskForSession(owner, seed, sessionId);
   const taskId = task && !task.legacyPlan ? task.taskId : undefined;
-  const object = await createBitfsStorePort(store, () => deps.generation()).get(taskId ? `download-plans/${seed}/${taskId}.json` : `download-plans/${seed}.json`);
+  const object = await createBitfsStorePort(store, () => deps.publicKeyHex(), undefined, () => deps.network()).get(taskId ? `download-plans/${seed}/${taskId}.json` : `download-plans/${seed}.json`);
   if (!object) throw new Error("采购任务的下载计划记录缺失");
   const row = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(object.bytes)) as Record<string, unknown>;
   if (typeof row.fileSizeBytes !== "string" || typeof row.recommendedFilename !== "string") throw new Error("下载计划缺少文件身份信息");
-  return createBitfsBuyerDownloadPlan({ ownerPublicKeyHex: owner, seedHashHex: seed, fileSizeBytes: row.fileSizeBytes, recommendedFilename: row.recommendedFilename, taskId, store: deps.database });
+  return createBitfsBuyerDownloadPlan({ ownerPublicKeyHex: owner, seedHashHex: seed, fileSizeBytes: row.fileSizeBytes, recommendedFilename: row.recommendedFilename, taskId, store: deps.database, network: () => deps.network() });
 }
 /** 协议动作完成后显式结束文件任务，资金状态独立留在账本。 */
 async function finishPurchaseTask(owner: string, seed: string, sessionId: string) {
@@ -617,7 +617,7 @@ async function finishPurchaseTask(owner: string, seed: string, sessionId: string
     if (schedulerFailureSettled(schedulerView(kernel))) await tasks.end(task.taskId, "failed", Date.now());
     return;
   }
-  const journal = createBitfsSessionJournal(deps.database);
+  const journal = createBitfsSessionJournal(deps.database, () => deps.network());
   const records = await Promise.all(task.sessionIds.map(id => journal.get(id)));
   if (kernel) {
     const current = schedulerView(kernel);
@@ -727,7 +727,7 @@ async function snapshotPayment(journal: BitfsSessionJournal, session: BitfsSessi
 async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/contracts").MsFileBitfsTaskSnapshot[]> {
   const owner = deps.session().activePublicKeyHex?.trim().toLowerCase();
   if (!owner || deps.session().vaultStatus !== "unlocked") throw new Error("Vault 已锁定，不能读取 BitFS 购买任务");
-  const sessions = createBitfsSessionJournal(deps.database);
+  const sessions = createBitfsSessionJournal(deps.database, () => deps.network());
   const buyerRecords: BitfsSessionRecord[] = [];
   let buyerCursor: string | undefined;
   do {
@@ -742,7 +742,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
       || record.evidence.includes("purchase-manifest") || record.evidence.includes("download-plan")
       || record.phase === "cancel-opening" || record.phase === "quote-selected"));
   const ledger = currentMsfileBitfsFundingLedger();
-  const stagingContent = createBitfsStagingContent(deps.database, () => deps.generation(), undefined, diskStagingWiring());
+  const stagingContent = createBitfsStagingContent(deps.database, () => deps.publicKeyHex(), undefined, diskStagingWiring());
   const snapshots: import("@keymaster/contracts").MsFileBitfsTaskSnapshot[] = [];
   for (const record of records) {
     let session = await sessions.get(record.sessionId);
@@ -796,7 +796,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
 
     const fileTaskForCount = await taskForSession(owner, session.seedHashHex, session.sessionId);
     const historyPlanPath = fileTaskForCount && !fileTaskForCount.legacyPlan ? `download-plans/${session.seedHashHex}/${fileTaskForCount.taskId}.json` : `download-plans/${session.seedHashHex}.json`;
-    const historyPlan = await createBitfsStorePort(deps.database, () => deps.generation()).get(historyPlanPath);
+    const historyPlan = await createBitfsStorePort(deps.database, () => deps.publicKeyHex(), undefined, () => deps.network()).get(historyPlanPath);
     const history = historyPlan
       ? JSON.parse(new TextDecoder().decode(historyPlan.bytes)) as { blocks?: Record<string, { state: string }>; blockHashesHex?: unknown }
       : undefined;
@@ -881,7 +881,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
     });
   }
 
-  for (const schedulerSnapshot of await listSchedulerTaskSnapshots(deps.database, {})) {
+  for (const schedulerSnapshot of await listSchedulerTaskSnapshots(deps.database, { network: deps.network() })) {
       const hostTaskId = schedulerSnapshot.taskId;
       traceBitfs("scheduler.history.scan", () => ({ taskId: hostTaskId }));
       const state = await readSchedulerTaskState({ database: deps.database, ownerPublicKeyHex: owner, network: deps.network(), taskId: hostTaskId });
@@ -912,7 +912,7 @@ async function listMsfileBitfsBuyerTaskSnapshots(): Promise<import("@keymaster/c
       let failedVerifiedBytes: string | null = "0";
       if (completedBlocks.length > 0) {
         try {
-          const staged = await createBitfsStagingContent(deps.database, () => deps.generation(), undefined, diskStagingWiring()).listStagedBlockSizes(state.seedHash);
+          const staged = await createBitfsStagingContent(deps.database, () => deps.publicKeyHex(), undefined, diskStagingWiring()).listStagedBlockSizes(state.seedHash);
           const sizes = new Map(staged.map(file => [file.blockHashHex, file.sizeBytes]));
           let sum = 0n;
           for (const item of completedBlocks) {
@@ -948,11 +948,11 @@ async function deleteMsfilePurchaseData(seed: string, sessionId?: string): Promi
   const assertActive = () => {
     const current = deps.session();
     if (current.vaultStatus !== "unlocked" || current.activePublicKeyHex?.toLowerCase() !== owner
-      || current.sessionEpoch !== identity.sessionEpoch || current.runGeneration !== identity.runGeneration) throw new Error("删除所属钱包会话已变化");
+      || current.runGeneration !== identity.runGeneration || current.runGeneration !== identity.runGeneration) throw new Error("删除所属钱包会话已变化");
   };
   assertActive();
   await deleteBitfsPurchaseData({
-    database: deps.database, staging: createBitfsStagingContent(deps.database, () => deps.generation(), undefined, diskStagingWiring()), ledger: currentMsfileBitfsFundingLedger(),
+    database: deps.database, staging: createBitfsStagingContent(deps.database, () => deps.publicKeyHex(), undefined, diskStagingWiring()), ledger: currentMsfileBitfsFundingLedger(),
     owner, seed, sessionId, assertActive,
   });
 }
@@ -968,7 +968,7 @@ function stopMsfileSellerRuntime(): void {
   deps.stopSellerSubscriptions();
   arbitrationScope?.controller.abort();
   arbitrationScope = undefined;
-  msfileSellerSessionEpoch += 1;
+  msfileSellerRunGeneration += 1;
   msfileSellerIndexController?.abort();
   msfileSellerIndexController = undefined;
   msfileSellerRuntime?.clear();
@@ -1076,10 +1076,9 @@ async function createMsfileBitfsBuyerTask(input: {
     throw new Error("BitFS 买方任务只允许当前已解锁 Key");
   }
   const runGeneration = deps.session().runGeneration;
-  const sessionEpoch = deps.session().sessionEpoch;
   // BitFS 买方任务的协议端口仍使用一个**数字** generation 做迟到结果撤销。
   // 单 Key 模型下不再有随切 Key 自增的 旧身份计数器，这里改用已存在的
-  // `msfileSellerSessionEpoch` 同族计数：每次创建新任务都会取当前计数 + 1，
+  // `msfileSellerRunGeneration` 同族计数：每次创建新任务都会取当前计数 + 1，
   // 因此同一 Worker 内后创建的任务一定大于先创建的任务，重启后计数重新
   // 开始即可（旧任务句柄本来就随 Worker 重启消失）。
   const generation = nextMsfileBuyerTaskGeneration();
@@ -1088,13 +1087,13 @@ async function createMsfileBitfsBuyerTask(input: {
     if (deps.session().vaultStatus !== "unlocked"
       || deps.session().activePublicKeyHex?.toLowerCase() !== owner
       || deps.session().runGeneration !== runGeneration
-      || deps.session().sessionEpoch !== sessionEpoch) {
+      || deps.session().runGeneration !== runGeneration) {
       throw new Error("BitFS 买方任务的 Key、存储或会话世代已变化");
     }
   };
   const store = deps.database;
-  const sessions = createBitfsSessionJournal(store);
-  const transactions = createBitfsTransactionJournal(store);
+  const sessions = createBitfsSessionJournal(store, () => deps.network());
+  const transactions = createBitfsTransactionJournal(store, () => deps.network());
   const ledger = currentMsfileBitfsFundingLedger();
   assertCurrentContext();
 
@@ -1231,7 +1230,7 @@ function createMsfileSellerStreamTransport(): BitfsSellerStreamTransport {
         throw new Error("Channel runtime is not ready to start the BitFS WebRTC transport");
       }
       const lease = deps.executorLease();
-      if (!lease?.transportReady || lease.sessionEpoch !== deps.session().sessionEpoch) {
+      if (!lease?.transportReady || lease.runGeneration !== deps.session().runGeneration) {
         throw new Error("BitFS 卖方连接页面不可用");
       }
       const link = {
@@ -1239,7 +1238,7 @@ function createMsfileSellerStreamTransport(): BitfsSellerStreamTransport {
         sessionId: input.sessionId,
         requestMessageId: input.requestMessageId,
         peerPublicKeyHex: input.publicKeyHex.toLowerCase(),
-        ownerSessionEpoch: deps.session().sessionEpoch,
+        ownerRunGeneration: deps.session().runGeneration,
       };
       msfileBitfsWebRtcSellerLinks.set(input.webrtcSessionId, link);
       try {
@@ -1287,7 +1286,7 @@ function createMsfileSellerStreamTransport(): BitfsSellerStreamTransport {
 function createMsfileStreamSeedSellerTransport(): BitfsSellerStreamTransport {
   const requireLease = (): BitfsExecutorLease => {
     const lease = deps.executorLease();
-    if (!lease?.transportReady || lease.sessionEpoch !== deps.session().sessionEpoch) throw new Error("StreamSeed seller connection page is unavailable");
+    if (!lease?.transportReady || lease.runGeneration !== deps.session().runGeneration) throw new Error("StreamSeed seller connection page is unavailable");
     return lease;
   };
   return {
@@ -1323,7 +1322,7 @@ function createMsfileStreamSeedSellerTransport(): BitfsSellerStreamTransport {
 function msfileSellerTransportAvailable(): boolean {
   if (testMsfileSellerBridge) return true;
   const lease = deps.executorLease();
-  return lease?.transportReady === true && lease.sessionEpoch === deps.session().sessionEpoch;
+  return lease?.transportReady === true && lease.runGeneration === deps.session().runGeneration;
 }
 
 async function configureMsfileSellerRuntime(
@@ -1381,14 +1380,14 @@ async function configureMsfileSellerRuntime(
     }
     const cryptoPort = await deps.crypto(ownerPublicKeyHex);
     const journal = createBitfsJournal(journalStore);
-    const transactionJournal = createBitfsTransactionJournal(journalStore);
+    const transactionJournal = createBitfsTransactionJournal(journalStore, () => deps.network());
     const woc = deps.woc();
-    const sessions = createBitfsSessionJournal(journalStore);
-    const sellerNetwork=deps.network(),{sessionEpoch:sellerSessionEpoch,runGeneration:sellerRunGeneration}=deps.session();
+    const sessions = createBitfsSessionJournal(journalStore, () => deps.network());
+    const sellerNetwork=deps.network(),{runGeneration:sellerRunGeneration,}=deps.session();
     const assertSellerContext=()=>{
       const current=deps.session();
       if(controller.signal.aborted||msfileSellerIndexController!==controller||current.vaultStatus!=="unlocked"
-        ||current.activePublicKeyHex!==ownerPublicKeyHex||current.sessionEpoch!==sellerSessionEpoch
+        ||current.activePublicKeyHex!==ownerPublicKeyHex||current.runGeneration!==sellerRunGeneration
         ||current.runGeneration!==sellerRunGeneration||deps.network()!==sellerNetwork||deps.service()!==service)
         throw new Error("BitFS seller identity is stale");
     };
@@ -1410,7 +1409,7 @@ async function configureMsfileSellerRuntime(
     const persistedSellerGenerations = (await sessions.list())
       .filter((record) => record.role === "seller" && record.ownerPublicKeyHex === ownerPublicKeyHex)
       .map((record) => record.generation);
-    msfileSellerSessionEpoch = Math.max(msfileSellerSessionEpoch, ...persistedSellerGenerations.map((value) => value + 1), 1);
+    msfileSellerRunGeneration = Math.max(msfileSellerRunGeneration, ...persistedSellerGenerations.map((value) => value + 1), 1);
     const runtimeInstanceId = crypto.randomUUID();
     // 恢复阶段只查询已持久化的 txid，不自动重播不可逆交易。
     const outcomes = await reconcileBitfsTransactions({ journal: transactionJournal, broadcaster, signal: controller.signal });
@@ -1457,7 +1456,7 @@ async function configureMsfileSellerRuntime(
       content: sellerContent,
       broadcaster,
        ownerPublicKeyHex,
-       generation: () => msfileSellerSessionEpoch,
+       generation: () => msfileSellerRunGeneration,
        runtimeInstanceId: () => runtimeInstanceId,
        nowMs: () => Date.now(),
       blockHeight: () => deps.blockHeight(deps.network()),
@@ -1536,10 +1535,10 @@ async function configureMsfileSellerRuntime(
       nowMs: () => Date.now(),
       canSell: () => msfileStreamSeedSessionManager === streamSeedManager && protocolPort.ready && !controller.signal.aborted
         && deps.session().vaultStatus === "unlocked" && deps.session().activePublicKeyHex === ownerPublicKeyHex
-        && deps.session().sessionEpoch === sellerSessionEpoch && deps.session().runGeneration === sellerRunGeneration,
+        && deps.session().runGeneration === sellerRunGeneration && deps.session().runGeneration === sellerRunGeneration,
       async startNodeSession(input) {
         const lease = deps.executorLease();
-        if (!lease?.transportReady || lease.sessionEpoch !== sellerSessionEpoch) throw new StreamSeedSellerError("CONTENT_UNAVAILABLE", "StreamSeed seller connection page is unavailable");
+        if (!lease?.transportReady || lease.runGeneration !== sellerRunGeneration) throw new StreamSeedSellerError("CONTENT_UNAVAILABLE", "StreamSeed seller connection page is unavailable");
         if (streamSeedManager.has(input.sessionId)) return true;
         return streamSeedManager.start({
           sessionId: input.sessionId,
@@ -1643,7 +1642,7 @@ async function syncMsfileStreamSeedSubscriptions(): Promise<void> {
 async function publishMsfileStreamSeedProgramDemand(input: {
   streamIdHex: string;
   owner: string;
-  epoch: SessionEpoch;
+  epoch: RunGeneration;
   leaseId: string;
   signal?: AbortSignal;
   force?: boolean;
@@ -1655,7 +1654,7 @@ async function publishMsfileStreamSeedProgramDemand(input: {
     const requestMessageId = input.prior.requestMessageId;
     const existing = msfileBitfsBuyerRequests.get(requestMessageId);
     if (existing && existing.kind === "streamseed" && existing.seedHashHex === input.streamIdHex
-      && existing.ownerPublicKeyHex === input.owner && existing.ownerSessionEpoch === input.epoch && existing.expiresAtMs > Date.now()) {
+      && existing.ownerPublicKeyHex === input.owner && existing.ownerRunGeneration === input.epoch && existing.expiresAtMs > Date.now()) {
       return { requestMessageId, demandIdHex: existing.demandIdHex, demandDigestHex: existing.demandDigestHex, expiresAtMs: existing.expiresAtMs };
     }
     // A page/lease reconnect reuses the persisted, still-valid public demand.
@@ -1663,7 +1662,7 @@ async function publishMsfileStreamSeedProgramDemand(input: {
     const expiresAtMs = input.prior.expiresAtMs;
     msfileBitfsBuyerRequests.set(requestMessageId, {
       ownerPublicKeyHex: input.owner, seedHashHex: input.streamIdHex, kind: "streamseed",
-      demandIdHex, demandDigestHex: input.prior.demandDigestHex, ownerSessionEpoch: input.epoch,
+      demandIdHex, demandDigestHex: input.prior.demandDigestHex, ownerRunGeneration: input.epoch,
       windowLeaseId: input.leaseId, expiresAtMs,
     });
     return { requestMessageId, demandIdHex, demandDigestHex: input.prior.demandDigestHex, expiresAtMs };
@@ -1685,7 +1684,7 @@ async function publishMsfileStreamSeedProgramDemand(input: {
       demandDigestHex = digest;
       msfileBitfsBuyerRequests.set(id, {
         ownerPublicKeyHex: input.owner, seedHashHex: input.streamIdHex, kind: "streamseed",
-        demandIdHex: streamSeedDemandIdHex(id), demandDigestHex: digest, ownerSessionEpoch: input.epoch,
+        demandIdHex: streamSeedDemandIdHex(id), demandDigestHex: digest, ownerRunGeneration: input.epoch,
         windowLeaseId: input.leaseId, expiresAtMs,
       });
     });
@@ -1700,7 +1699,7 @@ async function publishMsfileStreamSeedProgramDemand(input: {
   const demandIdHex = streamSeedDemandIdHex(requestMessageId);
   msfileBitfsBuyerRequests.set(requestMessageId, {
     ownerPublicKeyHex: input.owner, seedHashHex: input.streamIdHex, kind: "streamseed",
-    demandIdHex, demandDigestHex, ownerSessionEpoch: input.epoch,
+    demandIdHex, demandDigestHex, ownerRunGeneration: input.epoch,
     windowLeaseId: input.leaseId, expiresAtMs,
   });
   return { requestMessageId, demandIdHex, demandDigestHex, expiresAtMs };
@@ -1735,7 +1734,7 @@ async function handleMsfileStreamSeedNotification(event: ChannelMessageReceivedE
   if (!claimed.created || claimed.conflict) return;
   const leaseId = [...msfileBitfsBuyerRequests.values()].find(route => route.kind === "streamseed"
     && route.seedHashHex === streamIdHex && route.ownerPublicKeyHex === owner
-    && route.ownerSessionEpoch === deps.session().sessionEpoch && route.expiresAtMs > Date.now())?.windowLeaseId;
+    && route.ownerRunGeneration === deps.session().runGeneration && route.expiresAtMs > Date.now())?.windowLeaseId;
   if (!leaseId || !deps.isWindowLeaseActive(leaseId)) return;
   await deps.buyerExecutor(leaseId, {
     type: "lane", laneId: "bitfs",
@@ -1766,7 +1765,7 @@ async function replayMsfileStreamSeedNotifications(): Promise<void> {
       || index.getNode(notification.streamIdHex, notification.nodeId)?.availability === "available" || index.hasConflict(notification.streamIdHex, notification.nodeId)) continue;
     const leaseId = [...msfileBitfsBuyerRequests.values()].find(route => route.kind === "streamseed"
       && route.seedHashHex === notification.streamIdHex && route.ownerPublicKeyHex === owner
-      && route.ownerSessionEpoch === deps.session().sessionEpoch && route.expiresAtMs > Date.now())?.windowLeaseId;
+      && route.ownerRunGeneration === deps.session().runGeneration && route.expiresAtMs > Date.now())?.windowLeaseId;
     if (!leaseId || !deps.isWindowLeaseActive(leaseId)) continue;
     await deps.buyerExecutor(leaseId, {
       type: "lane", laneId: "bitfs",
@@ -1791,7 +1790,7 @@ async function handleMsfileStreamSeedProgramRequest(
     if (msfileStreamSeedControlLinks.size >= MSFILE_STREAMSEED_MAX_CONTROL_LINKS) throw new StreamSeedSellerError("RATE_LIMITED", "StreamSeed control connection limit reached");
     const quote = await seller.quoteProgram(request);
     const lease = deps.executorLease();
-    if (!lease?.transportReady || lease.sessionEpoch !== deps.session().sessionEpoch) {
+    if (!lease?.transportReady || lease.runGeneration !== deps.session().runGeneration) {
       throw new StreamSeedSellerError("CONTENT_UNAVAILABLE", "StreamSeed seller connection page is unavailable");
     }
     const sessionId = crypto.randomUUID();
@@ -1801,7 +1800,7 @@ async function handleMsfileStreamSeedProgramRequest(
       sessionId,
       requestMessageId: request.message_id,
       peerPublicKeyHex: request.from_public_key.toLowerCase(),
-      ownerSessionEpoch: deps.session().sessionEpoch,
+      ownerRunGeneration: deps.session().runGeneration,
       streamIdHex,
       controlOutboxId: quote.idHex,
     };
@@ -1883,7 +1882,7 @@ async function handleMsfileSellerHashRequest(
   }
   if (deps.session().vaultStatus !== "unlocked" || !deps.session().activePublicKeyHex) return;
   const ownerPublicKeyHex = deps.session().activePublicKeyHex;
-  const epoch = msfileSellerSessionEpoch;
+  const epoch = msfileSellerRunGeneration;
   if (await handleMsfileStreamSeedProgramRequest(request, request.body.hash)) return;
   // 索引未命中即静默结束：不查库、不刷新索引、不解析售价。索引已在处理期间被
   // 重建时按未命中处理，迟到结果不报价。
@@ -1913,7 +1912,7 @@ async function handleMsfileSellerHashRequest(
     return;
   }
   // 匹配期间重新装配或撤销运行态时，迟到结果不得创建会话。
-  if (epoch !== msfileSellerSessionEpoch
+  if (epoch !== msfileSellerRunGeneration
     || msfileSellerRuntime !== runtime
     || msfileSellerSessionManager !== manager
     || deps.session().vaultStatus !== "unlocked"
@@ -1961,7 +1960,7 @@ async function acceptMsfileBitfsWebRtcOffer(input: {
     seedHashHex: input.seedHashHex,
     hasRequest: request !== undefined,
     requestMatches: request?.ownerPublicKeyHex === deps.session().activePublicKeyHex
-      && request?.ownerSessionEpoch === deps.session().sessionEpoch
+      && request?.ownerRunGeneration === deps.session().runGeneration
       && request?.seedHashHex === input.seedHashHex,
     requestExpired: request !== undefined && request.expiresAtMs <= Date.now(),
     hasRuntime: deps.channel() !== undefined,
@@ -1969,7 +1968,7 @@ async function acceptMsfileBitfsWebRtcOffer(input: {
   });
   if (!request || request.stopping || request.expiresAtMs <= Date.now()
     || request.ownerPublicKeyHex !== deps.session().activePublicKeyHex
-    || request.ownerSessionEpoch !== deps.session().sessionEpoch
+    || request.ownerRunGeneration !== deps.session().runGeneration
     || request.seedHashHex !== input.seedHashHex) return;
   if (msfileBitfsWebRtcBuyerLinks.has(input.webrtcSessionId)) return;
   const runtime = deps.channel();
@@ -1977,7 +1976,7 @@ async function acceptMsfileBitfsWebRtcOffer(input: {
   const existingPeerLink = [...msfileBitfsWebRtcBuyerLinks.values()].some((link) =>
     link.requestMessageId === input.requestMessageId
       && link.peerPublicKeyHex === input.peerPublicKeyHex.toLowerCase()
-      && link.ownerSessionEpoch === request.ownerSessionEpoch);
+      && link.ownerRunGeneration === request.ownerRunGeneration);
   if (existingPeerLink || msfileBitfsWebRtcBuyerLinks.size >= MSFILE_BITFS_MAX_ACTIVE_BUYER_LINKS) return;
   const offerCount = msfileBitfsBuyerOfferCounts.get(input.requestMessageId) ?? 0;
   if (offerCount >= MSFILE_BITFS_MAX_OFFERS_PER_DEMAND) return;
@@ -1991,7 +1990,7 @@ async function acceptMsfileBitfsWebRtcOffer(input: {
     ownerPublicKeyHex: request.ownerPublicKeyHex,
     seedHashHex: request.seedHashHex,
     kind: request.kind,
-    ownerSessionEpoch: request.ownerSessionEpoch,
+    ownerRunGeneration: request.ownerRunGeneration,
   };
   // 在创建 PeerConnection 和发布 answer 前登记，容纳 DataChannel 立即回传的 Kind 1。
   msfileBitfsWebRtcBuyerLinks.set(input.webrtcSessionId, link);
@@ -2022,7 +2021,7 @@ async function acceptMsfileBitfsWebRtcOffer(input: {
     }, runtime.signal);
     if (request.kind === "streamseed") link.registered = registration;
     await registration;
-    if (link.ownerSessionEpoch !== deps.session().sessionEpoch
+    if (link.ownerRunGeneration !== deps.session().runGeneration
       || deps.session().vaultStatus !== "unlocked"
       || deps.session().activePublicKeyHex !== request.ownerPublicKeyHex) {
       throw new Error("BitFS buyer owner changed while accepting an offer");
@@ -2071,15 +2070,15 @@ async function handleMsfileStreamSeedControlEvent(rawEvent: unknown, lease: Bitf
     sessionId?: unknown;
     webrtcSessionId?: unknown;
     connectionId?: unknown;
-    ownerSessionEpoch?: unknown;
+    ownerRunGeneration?: unknown;
     remotePublicKeyHex?: unknown;
     frame?: unknown;
   };
   if (event.type !== "bitfs-webrtc-streamseed-control-frame" || typeof event.sessionId !== "string"
     || typeof event.webrtcSessionId !== "string" || typeof event.connectionId !== "string"
     || typeof event.remotePublicKeyHex !== "string" || !/^(02|03)[0-9a-f]{64}$/u.test(event.remotePublicKeyHex)
-    || !(event.frame instanceof Uint8Array) || event.ownerSessionEpoch !== lease.sessionEpoch
-    || lease.sessionEpoch !== deps.session().sessionEpoch) return;
+    || !(event.frame instanceof Uint8Array) || event.ownerRunGeneration !== lease.runGeneration
+    || lease.runGeneration !== deps.session().runGeneration) return;
   const seller = msfileStreamSeedSeller;
   if (!seller) return;
   let decoded: ReturnType<typeof decodeControl>;
@@ -2138,7 +2137,7 @@ function handleBitfsSellerStreamEvent(rawEvent: unknown, lease: BitfsExecutorLea
     /** Worker 侧 BitFS 会话编号。 */
     sessionId?: unknown;
     /** 创建连接时的 owner 会话世代。 */
-    ownerSessionEpoch?: unknown;
+    ownerRunGeneration?: unknown;
     /** ChannelProtocol WebRTC 会话编号。 */
     webrtcSessionId?: unknown;
     /** StreamSeed 控制流所在认证 connection。 */
@@ -2174,7 +2173,7 @@ function handleBitfsSellerStreamEvent(rawEvent: unknown, lease: BitfsExecutorLea
   const manager = sellerTransport ? msfileSellerSessionManager : undefined;
   if (typeof event.sessionId !== "string" || event.sessionId.length === 0) return;
   // 旧 lease/旧 owner 的迟到事件不得进入新会话。
-  if (event.ownerSessionEpoch !== lease.sessionEpoch || lease.sessionEpoch !== deps.session().sessionEpoch) return;
+  if (event.ownerRunGeneration !== lease.runGeneration || lease.runGeneration !== deps.session().runGeneration) return;
   void writeBitfsDiagnostic("webrtc-stream-event.json", {
     type: event.type,
     sessionId: event.sessionId,
@@ -2185,7 +2184,7 @@ function handleBitfsSellerStreamEvent(rawEvent: unknown, lease: BitfsExecutorLea
     errorName: event.errorName,
     frameBytes: event.frame instanceof Uint8Array ? event.frame.byteLength : null,
     observedAtMs: Date.now(),
-    leaseSessionEpoch: lease.sessionEpoch
+    leaseRunGeneration: lease.runGeneration
   });
   if (event.type === "bitfs-webrtc-streamseed-control-frame") {
     void handleMsfileStreamSeedControlEvent(rawEvent, lease).catch(error =>
@@ -2222,7 +2221,7 @@ function handleBitfsSellerStreamEvent(rawEvent: unknown, lease: BitfsExecutorLea
       || (streamSeedLink && (streamSeedLink.windowLeaseId !== lease.leaseId || streamSeedLink.sessionId !== event.sessionId))
       || link.requestMessageId !== event.requestMessageId
       || link.peerPublicKeyHex !== event.publicKeyHex.toLowerCase()
-      || link.ownerSessionEpoch !== deps.session().sessionEpoch) {
+      || link.ownerRunGeneration !== deps.session().runGeneration) {
       void writeBitfsDiagnostic("webrtc-signal-unrouted.json", { webrtcSessionId: event.webrtcSessionId, hasLink: !!link });
       return;
     }
@@ -2285,10 +2284,10 @@ function handleBitfsSellerStreamEvent(rawEvent: unknown, lease: BitfsExecutorLea
   if (event.type === "bitfs-webrtc-quote-sent") {
     if (!sellerTransport) return;
     const link = typeof event.webrtcSessionId === "string" ? msfileBitfsWebRtcSellerLinks.get(event.webrtcSessionId) : undefined;
-    if (link && link.sessionId === event.sessionId && link.ownerSessionEpoch === deps.session().sessionEpoch)
+    if (link && link.sessionId === event.sessionId && link.ownerRunGeneration === deps.session().runGeneration)
       demandMonitor.updateQuote(demandMonitorScope(), link.requestMessageId, link.peerPublicKeyHex, "quoted");
     const streamSeedLink = typeof event.webrtcSessionId === "string" ? msfileStreamSeedControlLinks.get(event.webrtcSessionId) : undefined;
-    if (streamSeedLink && streamSeedLink.sessionId === event.sessionId && streamSeedLink.ownerSessionEpoch === deps.session().sessionEpoch) {
+    if (streamSeedLink && streamSeedLink.sessionId === event.sessionId && streamSeedLink.ownerRunGeneration === deps.session().runGeneration) {
       demandMonitor.updateQuote(demandMonitorScope(), streamSeedLink.requestMessageId, streamSeedLink.peerPublicKeyHex, "quoted");
       if (streamSeedLink.controlOutboxId && msfileStreamSeedStore) {
         void msfileStreamSeedStore.markControlOutbound(streamSeedLink.controlOutboxId, "sent", Date.now()).catch(() => undefined);
@@ -2305,7 +2304,7 @@ function handleBitfsSellerStreamEvent(rawEvent: unknown, lease: BitfsExecutorLea
       direction: event.direction,
       message: event.message,
       name: event.name,
-      leaseSessionEpoch: lease.sessionEpoch,
+      leaseRunGeneration: lease.runGeneration,
     });
     return;
   }
@@ -2339,7 +2338,7 @@ function handleBitfsSellerStreamEvent(rawEvent: unknown, lease: BitfsExecutorLea
     if (!(event.frame instanceof Uint8Array) || typeof event.webrtcSessionId !== "string") return;
     const sellerLink = msfileBitfsWebRtcSellerLinks.get(event.webrtcSessionId);
     if (sellerTransport && sellerLink && sellerLink.sessionId === event.sessionId
-      && sellerLink.ownerSessionEpoch === deps.session().sessionEpoch) {
+      && sellerLink.ownerRunGeneration === deps.session().runGeneration) {
        void manager?.handleFrame({ sessionId: event.sessionId, frame: event.frame }).catch(error => {
          traceDev("keymaster.bitfs.seller", "protocol.frame.failed", () => ({
            sessionId: event.sessionId, webrtcSessionId: event.webrtcSessionId, error,
@@ -2394,7 +2393,7 @@ async function executeBitfsControl(
 ): Promise<CoordinatorResponse> {
   const execute = async () => {
     const startedAt = performance.now();
-    traceBitfs("control.start", () => ({ requestId: request.requestId, type: request.control.type, sessionEpoch: request.expectedSessionEpoch }));
+    traceBitfs("control.start", () => ({ requestId: request.requestId, type: request.control.type, runGeneration: request.expectedRunGeneration }));
     try {
       const result = await executeBitfsControlNow(request, signal);
       traceBitfs("control.finish", () => ({ requestId: request.requestId, type: request.control.type, ack: result.ack, elapsedMs: performance.now() - startedAt }));
@@ -2417,13 +2416,13 @@ async function executeBitfsControlNow(
 ): Promise<CoordinatorResponse> {
   // 审查修复：排队中的请求必须携带其入队时的 epoch；任务开始时与当前 epoch
   // 比较——入队后发生 lock/unlock/key switch 都会推进 epoch，从而在此被拒。
-  const requestEpoch = request.expectedSessionEpoch;
+  const requestEpoch = request.expectedRunGeneration;
   if (signal?.aborted) throw msfileError("msfile_unavailable", "MSFile control request was cancelled");
   if (deps.session().vaultStatus !== "unlocked") {
-    return { requestId: request.requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "locked" } };
+    return { requestId: request.requestId, runGeneration: deps.session().runGeneration, ack: { status: "locked" } };
   }
-  if (requestEpoch !== deps.session().sessionEpoch) {
-    return { requestId: request.requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "stale-epoch" } };
+  if (requestEpoch !== deps.session().runGeneration) {
+    return { requestId: request.requestId, runGeneration: deps.session().runGeneration, ack: { status: "stale-epoch" } };
   }
   const service = await deps.ensureService();
   if (signal?.aborted) throw msfileError("msfile_unavailable", "MSFile control request was cancelled");
@@ -2456,7 +2455,7 @@ async function executeBitfsControlNow(
       if (!isValidMsFileHashHex(control.seedHashHex)) throw new Error("BitFS Seed Hash 无效");
       const owner = deps.session().activePublicKeyHex;
       const lease = deps.buyerExecutorLease(request.clientId);
-      if (!owner || !lease?.transportReady || lease.sessionEpoch !== requestEpoch) throw new Error("下载页面连接未就绪");
+      if (!owner || !lease?.transportReady || lease.runGeneration !== requestEpoch) throw new Error("下载页面连接未就绪");
       const channel = await deps.ensureChannel();
       await deps.buyerSubscriptions(channel);
       let requestId: string | undefined;
@@ -2471,7 +2470,7 @@ async function executeBitfsControlNow(
             demandDigestHex = digest;
             msfileBitfsBuyerRequests.set(id, {
               ownerPublicKeyHex: owner, seedHashHex: control.seedHashHex, kind: "bitfs",
-              demandIdHex: streamSeedDemandIdHex(id), demandDigestHex: digest, ownerSessionEpoch: requestEpoch,
+              demandIdHex: streamSeedDemandIdHex(id), demandDigestHex: digest, ownerRunGeneration: requestEpoch,
               windowLeaseId: lease.leaseId, expiresAtMs,
             });
           });
@@ -2490,7 +2489,7 @@ async function executeBitfsControlNow(
     }
     case "bitfs.demand.snapshot": {
       const route = [...msfileBitfsBuyerRequests].find(([, row]) => row.kind === "bitfs" && row.seedHashHex === control.seedHashHex
-        && row.ownerPublicKeyHex === deps.session().activePublicKeyHex && row.ownerSessionEpoch === requestEpoch && row.expiresAtMs > Date.now());
+        && row.ownerPublicKeyHex === deps.session().activePublicKeyHex && row.ownerRunGeneration === requestEpoch && row.expiresAtMs > Date.now());
       value = { seedHashHex: control.seedHashHex, requestMessageId: route?.[0] ?? null,
         expiresAtMs: route?.[1].expiresAtMs ?? null, quotes: [], currentMaxFullBlockPriceSatoshis: null };
       break;
@@ -2498,12 +2497,12 @@ async function executeBitfsControlNow(
     case "bitfs.buyer.wallet": {
       const owner = deps.session().activePublicKeyHex;
       const lease = deps.buyerExecutorLease(request.clientId);
-      if (!owner || !lease?.transportReady || lease.sessionEpoch !== requestEpoch || !isValidMsFileHashHex(control.seedHashHex)) {
+      if (!owner || !lease?.transportReady || lease.runGeneration !== requestEpoch || !isValidMsFileHashHex(control.seedHashHex)) {
         throw new Error("下载页面连接未就绪");
       }
       const operation = control.operation;
       const activeRoute = [...msfileBitfsBuyerRequests.values()].some(route =>
-        route.windowLeaseId === lease.leaseId && route.ownerSessionEpoch === requestEpoch && route.expiresAtMs > Date.now()
+        route.windowLeaseId === lease.leaseId && route.ownerRunGeneration === requestEpoch && route.expiresAtMs > Date.now()
         && (route.seedHashHex === control.seedHashHex
           || (route.kind === "streamseed" && route.seedHashHex === operation.programStreamIdHex)));
       if (!activeRoute) throw new Error("下载页面没有此文件的活动请求");
@@ -2568,7 +2567,7 @@ async function executeBitfsControlNow(
     }
     case "bitfs.purchase.reconcile": {
       const owner = deps.session().activePublicKeyHex?.toLowerCase();
-      const saved = await createBitfsSessionJournal(deps.database).get(control.sessionId);
+      const saved = await createBitfsSessionJournal(deps.database, () => deps.network()).get(control.sessionId);
       if (!owner || !saved || saved.role !== "buyer" || saved.ownerPublicKeyHex !== owner || saved.seedHashHex !== control.seedHashHex) throw new Error("购买记录不属于当前 Key");
       const task = await createMsfileBitfsBuyerTask({ ownerPublicKeyHex: owner, seedHashHex: control.seedHashHex, network: deps.network(), signal });
       await navigator.locks.request(bitfsDownloadLockName(owner, control.seedHashHex), { ifAvailable: true }, async lock => {
@@ -2622,7 +2621,7 @@ async function executeBitfsControlNow(
       if (!isValidMsFileHashHex(control.streamIdHex)) throw new Error("StreamSeed ProgramInfo Hash 无效");
       const owner = deps.session().activePublicKeyHex;
       const lease = deps.buyerExecutorLease(request.clientId);
-      if (!owner || !lease?.transportReady || lease.sessionEpoch !== requestEpoch) throw new Error("StreamSeed 下载页面连接未就绪");
+      if (!owner || !lease?.transportReady || lease.runGeneration !== requestEpoch) throw new Error("StreamSeed 下载页面连接未就绪");
       const { store } = await ensureMsfileStreamSeedBuyerState();
       const follows = await store.listFollows(control.streamIdHex);
       const prior = follows.find(follow => follow.followerPublicKeyHex === owner);
@@ -2662,7 +2661,7 @@ async function executeBitfsControlNow(
       const lease = deps.buyerExecutorLease(request.clientId);
       const active = [...msfileBitfsBuyerRequests.values()].some(route => route.kind === "streamseed" && !route.stopping
         && route.seedHashHex === control.streamIdHex && route.ownerPublicKeyHex === owner
-        && route.ownerSessionEpoch === requestEpoch && route.windowLeaseId === lease?.leaseId && route.expiresAtMs > Date.now());
+        && route.ownerRunGeneration === requestEpoch && route.windowLeaseId === lease?.leaseId && route.expiresAtMs > Date.now());
       if (!owner || !lease?.transportReady || !active) throw new Error("StreamSeed 控制签名没有活动节目请求");
       const crypto = await deps.crypto(owner);
       const signer = createStreamSeedControlSigner(crypto);
@@ -2676,9 +2675,9 @@ async function executeBitfsControlNow(
       const owner = deps.session().activePublicKeyHex;
       const lease = deps.buyerExecutorLease(request.clientId);
       const route = msfileBitfsBuyerRequests.get(control.requestMessageId);
-      if (!owner || !lease?.transportReady || lease.sessionEpoch !== requestEpoch || !route || route.kind !== "streamseed" || route.stopping
+      if (!owner || !lease?.transportReady || lease.runGeneration !== requestEpoch || !route || route.kind !== "streamseed" || route.stopping
         || route.seedHashHex !== control.streamIdHex || route.ownerPublicKeyHex !== owner || route.windowLeaseId !== lease.leaseId
-        || route.ownerSessionEpoch !== requestEpoch || route.expiresAtMs <= Date.now()) throw new Error("StreamSeed 主动重连没有对应节目请求");
+        || route.ownerRunGeneration !== requestEpoch || route.expiresAtMs <= Date.now()) throw new Error("StreamSeed 主动重连没有对应节目请求");
       try { parseSessionID(control.webrtcSessionId); }
       catch { throw new Error("StreamSeed 主动重连 session_id 无效"); }
       const message = verifyControl(control.firstFrame, 2, deps.hexToBytes(owner));
@@ -2697,7 +2696,7 @@ async function executeBitfsControlNow(
         ownerPublicKeyHex: owner,
         seedHashHex: control.streamIdHex,
         kind: "streamseed" as const,
-        ownerSessionEpoch: requestEpoch,
+        ownerRunGeneration: requestEpoch,
       };
       msfileBitfsWebRtcBuyerLinks.set(control.webrtcSessionId, link);
       try {
@@ -2821,19 +2820,19 @@ async function executeBitfsControlNow(
       value = null;
       break;
     }
-    default: return { requestId: request.requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "validation-error", message: "Unknown BitFS control" } };
+    default: return { requestId: request.requestId, runGeneration: deps.session().runGeneration, ack: { status: "validation-error", message: "Unknown BitFS control" } };
   }
   if (signal?.aborted) throw msfileError("msfile_unavailable", "MSFile control request was cancelled");
   // K-V commit 后复核：请求 epoch、Vault、runtime 身份任一变化都报告为
   // stale-epoch（写入已提交、不可撤销，与 Storage 数据面语义一致）。
   if (
-    requestEpoch !== deps.session().sessionEpoch ||
+    requestEpoch !== deps.session().runGeneration ||
     deps.session().vaultStatus !== "unlocked" ||
     deps.service() !== runtimeAtStart
   ) {
-    return { requestId: request.requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "stale-epoch" } };
+    return { requestId: request.requestId, runGeneration: deps.session().runGeneration, ack: { status: "stale-epoch" } };
   }
-  return { requestId: request.requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "ok" }, operationResult: value };
+  return { requestId: request.requestId, runGeneration: deps.session().runGeneration, ack: { status: "ok" }, operationResult: value };
 }
 
 async function extendMsfileStreamSeedNodeTasks(streamIdHex: string, nodeId: string, sellerPublicKeyHex: string, windowLeaseId?: string): Promise<void> {
@@ -2920,11 +2919,11 @@ async function handleInboxWebRtc(webrtcBody: import("bsv8-channel-protocol/webrt
             const link = sellerLink
               ? sellerLink
               : buyerLink
-                ? { sessionId: buyerLink.transportSessionId, requestMessageId: buyerLink.requestMessageId, peerPublicKeyHex: buyerLink.peerPublicKeyHex, ownerSessionEpoch: buyerLink.ownerSessionEpoch, windowLeaseId: buyerLink.windowLeaseId }
+                ? { sessionId: buyerLink.transportSessionId, requestMessageId: buyerLink.requestMessageId, peerPublicKeyHex: buyerLink.peerPublicKeyHex, ownerRunGeneration: buyerLink.ownerRunGeneration, windowLeaseId: buyerLink.windowLeaseId }
                 : undefined;
             if (link) {
               const executor = deps.buyerExecutor.bind(deps, link.windowLeaseId);
-              if (link.ownerSessionEpoch !== deps.session().sessionEpoch
+              if (link.ownerRunGeneration !== deps.session().runGeneration
                 || link.requestMessageId !== webrtcBody.request_message_id
                 || link.peerPublicKeyHex !== opened.from_public_key.toLowerCase()) {
                 throw new Error("BitFS WebRTC signal owner or peer relation mismatch");

@@ -143,9 +143,7 @@ function runtimeIdentityFromSnapshot(
   return {
     vaultStatus: snapshot.vaultStatus,
     ownerPublicKeyHex: snapshot.vaultStatus === "unlocked" ? snapshot.activePublicKeyHex : undefined,
-    sessionEpoch: snapshot.sessionEpoch,
     runGeneration: snapshot.runGeneration,
-    ...(snapshot.walletGeneration ? { walletGeneration: snapshot.walletGeneration } : {}),
   };
 }
 
@@ -174,7 +172,7 @@ function bindCoordinatorMethods<T>(
 /** 公开给业务插件的 Coordinator 视图：冻结普通对象，不继承真实 client 原型。 */
 export function createPublicCoordinatorClient(client: SessionCoordinatorClient): Omit<SessionCoordinatorClient, "chainFeePolicyUpdate"> {
   return bindCoordinatorMethods<Omit<SessionCoordinatorClient, "chainFeePolicyUpdate">>(client, [
-    "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
+    "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getRunGeneration", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
     "msfileControl", "msfileGrant", "msfileData", "msfileCancel", "msfileSessionAbort",
     "windowP2pExecutorAcquire", "windowP2pExecutorRelease", "windowP2pExecutorSignNoiseStaticKey", "windowP2pExecutorSignPeerRecord",
     "satOperation", "channelOperation",
@@ -185,7 +183,7 @@ export function createPublicCoordinatorClient(client: SessionCoordinatorClient):
 /** Vault 插件专用 facade：只有 Vault 可以操作私钥与会话生命周期。 */
 export function createVaultCoordinatorClient(client: SessionCoordinatorClient): VaultCoordinatorControl {
   const facade = bindCoordinatorMethods<VaultCoordinatorControl>(client, [
-    "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "subscribeTopic",
+    "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getRunGeneration", "getActivePublicKeyHex", "subscribeTopic",
     "unlock", "lock", "vaultOperation", "crypto", "walletControl", "autolockSettingsUpdate", "autolockSettingsReset", "settingsResetAll", "sendActivity"
   ]);
   return facade;
@@ -198,7 +196,7 @@ export function createVaultCoordinatorClient(client: SessionCoordinatorClient): 
  */
 export function createPluginCoordinatorFacade(client: SessionCoordinatorClient, pluginId: string): unknown {
   const networkMethods = [
-    "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
+    "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getRunGeneration", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
     "windowP2pExecutorAcquire", "windowP2pExecutorRelease",
     "windowP2pExecutorSignNoiseStaticKey", "windowP2pExecutorSignPeerRecord"
   ] as const;
@@ -209,13 +207,13 @@ export function createPluginCoordinatorFacade(client: SessionCoordinatorClient, 
       "backgroundCancel", "backgroundCancelByKey", "backgroundSettingsUpdate", "backgroundSettingsReset", "settingsResetAll", "reportRecoverableCoordinatorFailure"
     ]);
     case "p2pkh": return bindCoordinatorMethods<P2pkhCoordinatorControl & Pick<SessionCoordinatorClient, "p2pkhBroadcast">>(client, [
-      "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
+      "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getRunGeneration", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
       "p2pkhProviderConfigGet", "p2pkhProviderConfigUpdate", "p2pkhProviderConfigReset",
       "p2pkhUtxosGet", "p2pkhUtxosRefresh", "p2pkhBroadcast",
       "p2pkhTransferExecute", "p2pkhTransferPrepare", "p2pkhTransferSubmit", "p2pkhPaymentStatus", "p2pkhProtocolCommand"
     ]);
     case "woc": return bindCoordinatorMethods<WocCoordinatorControl>(client, [
-      "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getSessionEpoch", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
+      "connect", "getIsConnected", "getConnectionState", "getBootstrapSnapshot", "getRunGeneration", "getActivePublicKeyHex", "getChainFeeSnapshots", "getChainHeightSnapshot", "subscribeTopic", "sendActivity",
       "chainFeePolicyUpdate", "chainFeePolicyReset", "settingsResetAll", "p2pkhProviderConfigGet", "p2pkhProviderConfigUpdate", "p2pkhProviderConfigReset", "p2pkhUtxosGet", "p2pkhUtxosRefresh"
     ]);
     case "bitfs":
@@ -385,21 +383,31 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     operation: "create-coordinator-client"
   }, () => getCoordinatorClient());
   const releaseDatabaseRuntime = configureDatabaseRuntime(async pluginId => {
-    const generation = coordinatorClient.getBootstrapSnapshot().walletGeneration;
-    if (!generation) throw new Error("Wallet generation is not ready");
-    if (pagePluginDatabases.generation !== generation) pagePluginDatabases.setGeneration(generation);
+    const publicKeyHex = coordinatorClient.getBootstrapSnapshot().activePublicKeyHex;
+    if (!publicKeyHex) throw new Error("Wallet storage public key is not ready");
+    if (pagePluginDatabases.publicKeyHex !== publicKeyHex) pagePluginDatabases.setPublicKey(publicKeyHex);
     return pagePluginDatabases.open(pluginId);
   });
   // 本标签页若当选 Leader，则独占持有专用 DB Worker 并应答全 Origin 的语句请求；
   // 未当选时保持静默客户端。与页面生命周期同启停（页面销毁即释放选举）。
   const pageSqliteClient = createSqliteDomainClient({
-    generation: () => coordinatorClient.getBootstrapSnapshot().walletGeneration,
+    publicKeyHex: () => coordinatorClient.getBootstrapSnapshot().activePublicKeyHex,
+    runGeneration: () => coordinatorClient.getBootstrapSnapshot().runGeneration,
   });
   const releaseSqliteRuntime = configureSqliteRuntime(() => pageSqliteClient);
   const disposeSqliteLeaderHost = installSqliteLeaderHost({
     domains: SQLITE_DOMAIN_DEFINITIONS,
-    generation: () => coordinatorClient.getBootstrapSnapshot().walletGeneration,
+    publicKeyHex: () => coordinatorClient.getBootstrapSnapshot().activePublicKeyHex,
+    runGeneration: () => coordinatorClient.getBootstrapSnapshot().runGeneration,
+    vaultStatus: () => coordinatorClient.getBootstrapSnapshot().vaultStatus,
+    subscribeIdentity: (handler) => coordinatorClient.subscribeTopic("session.state", () => handler()),
   });
+  // 当前运行代次的只读可见性（非秘密：同一值已随 session.state 推给每个窗口）：
+  // 供同源验收/诊断直读通道在发请求时携带同一绑定代次，页面销毁时清除。
+  const runGenerationHolder = window as unknown as { __keymasterRunGeneration?: string; __keymasterAuthorityInstanceId?: string; __keymasterNetwork?: string };
+  runGenerationHolder.__keymasterRunGeneration = coordinatorClient.getBootstrapSnapshot().runGeneration;
+  runGenerationHolder.__keymasterAuthorityInstanceId = coordinatorClient.getBootstrapSnapshot().authorityInstanceId;
+  runGenerationHolder.__keymasterNetwork = coordinatorClient.getBootstrapSnapshot().activeKeyIdentity?.bsvNetwork;
   let pageHost: PluginHost | undefined;
   let pageWindowApp: WindowApp | undefined;
   let pageLifecycleClosed = false;
@@ -415,6 +423,9 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     // 页面继续使用旧代理。Worker 资源由 SharedWorker Host 的 dispose 收口。
     // shutdown 本身只撤销当前页面连接并发送 disconnect；Host cleanup
     // 仍在后台尽力执行，不能反过来阻塞新 Worker 的接管判定。
+    delete runGenerationHolder.__keymasterRunGeneration;
+    delete runGenerationHolder.__keymasterAuthorityInstanceId;
+    delete runGenerationHolder.__keymasterNetwork;
     runtimeReadyOff?.();
     runtimeReadyOff = undefined;
     resetOff?.();
@@ -437,9 +448,15 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
   };
   // 不进入旧身份的异步 transition 队列；直接废弃整个 Window Host。
   resetOff = coordinatorClient.subscribeTopic("session.state", event => {
-    if (event.type === "session.state.changed" && event.cause === "reset-wallet") {
-      restartPageRuntime(event.vaultStatus !== "uninitialized");
-    }
+    if (event.type !== "session.state.changed") return;
+    runGenerationHolder.__keymasterRunGeneration = event.runGeneration;
+    runGenerationHolder.__keymasterAuthorityInstanceId = coordinatorClient.getBootstrapSnapshot().authorityInstanceId;
+    runGenerationHolder.__keymasterNetwork = event.activeKeyIdentity?.bsvNetwork;
+    // 重置与退出都不进入旧身份的异步 transition 队列：直接废弃整个 Window
+    // Host 并重载页面（退出不终止 Worker：其他标签页保持连接时同一 Worker
+    // 继续服务，重载页以新运行代次重新加入）。
+    if (event.cause === "reset-wallet") restartPageRuntime(event.vaultStatus !== "uninitialized");
+    else if (event.cause === "exit-wallet") restartPageRuntime(false);
   });
   if (typeof window !== "undefined") {
     // beforeunload 比 pagehide 更早，给 SharedWorker 的 disconnect 控制
@@ -510,10 +527,8 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     lifecycleIdentityForPlugin: () => {
       const snapshot = coordinatorClient.getBootstrapSnapshot();
       return {
-        sessionEpoch: snapshot.sessionEpoch,
-    runGeneration: snapshot.runGeneration,
+        runGeneration: snapshot.runGeneration,
         ownerPublicKeyHex: snapshot.vaultStatus === "unlocked" ? snapshot.activePublicKeyHex : undefined,
-        walletGeneration: snapshot.walletGeneration,
       };
     },
     // 页面销毁时给插件一个有限的异步收尾窗口；撤权本身仍同步发生。
@@ -633,7 +648,7 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
   let observedRuntimeIdentityKey = runtimeIdentityKeyFor(observedRuntimeIdentity);
 
   function runtimeIdentityKeyFor(identity: RuntimeIdentityTransition): string {
-    return `${identity.vaultStatus}|${identity.ownerPublicKeyHex ?? ""}|${identity.sessionEpoch}|${identity.walletGeneration ?? "unknown"}|${identity.runGeneration ?? "unknown"}`;
+    return `${identity.vaultStatus}|${identity.ownerPublicKeyHex ?? ""}|${identity.runGeneration}`;
   }
 
   /**
@@ -843,7 +858,7 @@ export async function bootstrapPlugins(onRuntimeReset?: (failed: boolean) => voi
     const identityChanged = nextKey !== observedRuntimeIdentityKey;
     const ownerIdentityChanged = observedRuntimeIdentity.vaultStatus !== nextIdentity.vaultStatus
       || (observedRuntimeIdentity.ownerPublicKeyHex ?? "") !== (nextIdentity.ownerPublicKeyHex ?? "")
-      || observedRuntimeIdentity.sessionEpoch !== nextIdentity.sessionEpoch
+      || observedRuntimeIdentity.runGeneration !== nextIdentity.runGeneration
       || observedRuntimeIdentity.runGeneration !== nextIdentity.runGeneration;
 
     // Worker 运行单元属于 session 世代；Coordinator client 在世代切换时

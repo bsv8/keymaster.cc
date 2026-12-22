@@ -548,7 +548,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
     reader,
     BUCKET_LIFECYCLE_RESOURCE_ID,
     [],
-    (snapshot) => snapshot.data ?? { status: "booting", sessionEpoch: "boot", runGeneration: "boot", vaultLifecycleRevision: 0 },
+    (snapshot) => snapshot.data ?? { status: "booting", runGeneration: "boot", vaultLifecycleRevision: 0 },
     (a, b) => sameWalletSession(a, b),
   );
 
@@ -865,7 +865,7 @@ function MsFileBucketPageContent({ service, trade }: { service: MsFileBucketServ
       listControllerRef.current?.abort();
       opControllerRef.current?.abort();
     };
-  }, [canOperate, clearListTimer, lifecycle.activePublicKeyHex, JSON.stringify([lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration]), refreshMediaTypes, refreshSources, releasePreview]);
+  }, [canOperate, clearListTimer, lifecycle.activePublicKeyHex, JSON.stringify([lifecycle.runGeneration, lifecycle.runGeneration]), refreshMediaTypes, refreshSources, releasePreview]);
 
   useEffect(() => () => releasePreview(), [releasePreview]);
 

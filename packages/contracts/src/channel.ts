@@ -128,7 +128,7 @@ export interface ChannelMessageReceivedEventData {
 /** 对外事件之外，Coordinator 内部使用的 Channel 事件。 */
 export interface ChannelMessageReceivedEvent extends ChannelMessageReceivedEventData {
   /** 当前 owner 会话世代；仅供 Coordinator 做失效隔离。 */
-  sessionEpoch: string;
+  runGeneration: string;
 }
 
 /** 已通过 owner inbox 固定路由的内部私有消息。 */

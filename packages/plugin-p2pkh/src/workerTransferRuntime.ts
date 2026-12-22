@@ -90,7 +90,7 @@ export function createWorkerTransferRuntime(deps: WorkerTransferDependencies) {
     const run = (async () => {
       const broadcast: WorkerTransferDependencies["broadcast"] = async (input) => {
         const now = deps.session();
-        if (token !== generation || !now.unlocked || now.owner !== owner || now.epoch !== epoch) return { status: "ok", value: { status: "not-dispatched", reason: "stale-session-epoch" }, sessionEpoch: now.epoch };
+        if (token !== generation || !now.unlocked || now.owner !== owner || now.epoch !== epoch) return { status: "ok", value: { status: "not-dispatched", reason: "stale-session-epoch" }, runGeneration: now.epoch };
         const result = await deps.broadcast(input);
         assertFresh();
         return result;
@@ -169,9 +169,9 @@ export function createWorkerTransferRuntime(deps: WorkerTransferDependencies) {
     // 广播前先落盘原文与责任输入（预签路径已在证据事务内写入时为幂等补写）：
     // 未知结果重启后只能按相同字节查询或重发，不能重签。
     const repository = createP2pkhDatabaseRepository(deps.database());
-    await repository.putRawTx(input.txid, input.rawTxHex);
+    await repository.putRawTx(input.network, input.txid, input.rawTxHex);
     await repository.putResponsibilityInputs(
-      entry.plan.submissionId,
+      entry.plan.submissionId, input.network,
       entry.plan.inputs.map((row) => ({ txid: row.txid, vout: row.vout })),
     );
     let result: CoordinatorValueResult<unknown>;

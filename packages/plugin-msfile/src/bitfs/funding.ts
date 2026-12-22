@@ -435,7 +435,7 @@ export function createBitfsFundingLedger(client: SqliteDomainClient): BitfsFundi
       }
       const nextTxs = new Map(next.transactions.map((item) => [item.txid, item]));
       for (const item of current.transactions) {
-        if (!nextTxs.has(item.txid)) steps.push({ statementId: "bitfs.deleteFundingTransaction", params: [item.txid] });
+        if (!nextTxs.has(item.txid)) steps.push({ statementId: "bitfs.deleteFundingTransaction", params: [network, item.txid] });
       }
       let maxTxOrd = priorTxOrds.size ? Math.max(...priorTxOrds.values()) : -1;
       for (const item of next.transactions) {
@@ -446,13 +446,13 @@ export function createBitfsFundingLedger(client: SqliteDomainClient): BitfsFundi
             statementId: "bitfs.upsertFundingTransaction",
             params: [item.txid, network, seed, item.purpose, item.state, ord, item.p2pkhSubmissionId ?? null, item.poolId ?? null, item.maxFeeSatoshis ?? null, item.changeSatoshis ?? null, item.changeScriptHex ?? null],
           });
-          steps.push({ statementId: "bitfs.deleteFundingTxInputs", params: [item.txid] });
+          steps.push({ statementId: "bitfs.deleteFundingTxInputs", params: [network, item.txid] });
           item.inputOutpoints.forEach((outpoint, inputOrd) => {
-            steps.push({ statementId: "bitfs.insertFundingTxInput", params: [item.txid, inputOrd, outpoint] });
+            steps.push({ statementId: "bitfs.insertFundingTxInput", params: [network, item.txid, inputOrd, outpoint] });
           });
-          steps.push({ statementId: "bitfs.deleteFundingTxOutputs", params: [item.txid] });
+          steps.push({ statementId: "bitfs.deleteFundingTxOutputs", params: [network, item.txid] });
           item.expectedOutputs.forEach((output, outputOrd) => {
-            steps.push({ statementId: "bitfs.insertFundingTxOutput", params: [item.txid, outputOrd, output.txid, output.vout, output.valueSatoshis, output.scriptHex] });
+            steps.push({ statementId: "bitfs.insertFundingTxOutput", params: [network, item.txid, outputOrd, output.txid, output.vout, output.valueSatoshis, output.scriptHex] });
           });
         }
       }

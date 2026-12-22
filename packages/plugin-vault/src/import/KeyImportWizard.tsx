@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { NetworkIdentitySelect } from "../NetworkIdentitySelect.js";
-import type { BsvNetwork } from "@keymaster/contracts";
+import { runtimeNetworkFromBuildEnv } from "@keymaster/contracts";
 import { useInternalVault, useVaultImporters } from "../VaultInternalContext.js";
 // packages/plugin-vault/src/import/KeyImportWizard.tsx
 // Key 导入向导（原 src/shell/FirstTimeImportWizard.tsx 迁移）：
@@ -87,7 +86,7 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
   // draft / 初始化时 Vault 可能还没有安装；导入步骤只负责解析并把内存草稿
   // 交还给宿主页面，不能因为缺少 vault.service 让整个向导 fatal。
   const vault = useInternalVault();
-  const [bsvNetwork, setBsvNetwork] = useState<BsvNetwork>("main");
+  const runNetwork = runtimeNetworkFromBuildEnv((import.meta as { env?: { DEV?: boolean; MODE?: string; VITE_KEYMASTER_TESTNET?: string } }).env);
   const { t, text } = usePluginI18n();
   // draft 模式：只解析并交还草稿；首启模式才创建 Vault。
   const isDraftMode = draftMode ?? Boolean(vaultPassword);
@@ -97,7 +96,7 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
   const [state, dispatch] = useReducer(reduceWizard, initialWizardState);
   const step = state.step;
   const importer = state.importState.importer;
-  const walletNetwork = importer?.id === "wif" ? state.importState.result?.network : bsvNetwork;
+  const walletNetwork = runNetwork;
   const jsonInputMode = state.importState.jsonInputMode;
   const importPasswordDraft = state.importState.password;
 
@@ -152,7 +151,6 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
         return;
       }
       const result = r[0]!;
-      if (importer.id === "wif" && result.network === undefined) throw new Error("WIF network is required");
       // reducer 内一并处理：转存 resolvedImportPassword + 跳到 confirm-key。
       dispatch({
         type: "parse-resolved",
@@ -190,11 +188,9 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
       const parsed = state.importState.result;
       const label = state.label.trim() || `key-${Date.now()}`;
       onComplete({
-        bsvNetwork: walletNetwork,
         label,
         material: {
-          hex: parsed.material.hex,
-          ...(parsed.material.wif === undefined ? {} : { wif: parsed.material.wif })
+          hex: parsed.material.hex
         },
         format: parsed.detectedFormat,
         ...(importer?.id === undefined ? {} : { source: importer.id }),
@@ -262,7 +258,6 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
         transactionId: `key-import-${Date.now()}`,
         firstKey: {
           kind: "import",
-          bsvNetwork: walletNetwork,
           label: state.label.trim() || `key-${Date.now()}`,
           material: parsed.material,
           format: parsed.detectedFormat,
@@ -366,7 +361,7 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
             selected={importer?.id}
             onSelect={(imp) => dispatch({ type: "pick-importer", importer: imp })}
           />
-          {importer?.id === "wif" ? <p>{t("vault.import.page.wifNetwork", {defaultValue: "WIF 自带网络标记，解析后自动识别主网或测试网。"})}</p> : importer ? <NetworkIdentitySelect value={bsvNetwork} onChange={setBsvNetwork} /> : null}
+<p>{t("vault.import.page.network", {defaultValue: "当前运行网络："})}{walletNetwork === "test" ? t("vault.import.page.testnet", {defaultValue: "测试网"}) : t("vault.import.page.mainnet", {defaultValue: "主网"})}</p>
         </section>
         {state.importState.error ? <p className="first-time-import__error">{state.importState.error}</p> : null}
         <div className="first-time-import__actions">
@@ -480,7 +475,7 @@ export function KeyImportWizard({ onCancel, vaultPassword, draftMode, onComplete
               value={state.importState.text}
               onChange={(e) => onTextChange(e.currentTarget.value)}
               placeholder={t("vault.import.page.placeholder.text", {
-                defaultValue: "粘贴 WIF 或 hex 私钥"
+                defaultValue: "粘贴 hex 私钥"
               })}
             />
           ) : null}

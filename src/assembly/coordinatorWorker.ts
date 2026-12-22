@@ -1,4 +1,4 @@
-import { bindSqliteDomainClient, configureDatabaseRuntime, configureSqliteRuntime, createSqliteDomainClient, deleteMsFileKvDatabase, deleteMsFileSeedsGeneration, ensureMsFileKvDatabase } from "@keymaster/runtime/storage";
+import { bindSqliteDomainClient, configureDatabaseRuntime, configureSqliteRuntime, createSqliteDomainClient, deleteMsFileKvDatabase, deleteMsFileSeedsForPublicKey, ensureMsFileKvDatabase } from "@keymaster/runtime/storage";
 import { createPlugins as createWorkerPlugins } from "../../generated/worker.js";
 import { isBitfsControl, type CoordinatorMsFileControl } from "@keymaster/contracts";
 import { serviceBaseUrl, serviceOverride } from "@keymaster/contracts";
@@ -9,7 +9,7 @@ import { connectPrivateCapabilities } from "./connectPrivateCapabilities.js";
 import { marketPrivateCapabilities } from "./marketPrivateCapabilities.js";
 import { settingsPrivateCapabilities } from "./settingsPrivateCapabilities.js";
 import { createRuntimeExit, RuntimeRestartRequiredError } from "../coordinator/runtimeExit.js";
-import { traceDev } from "@keymaster/contracts";
+import { runtimeNetworkFromBuildEnv, traceDev } from "@keymaster/contracts";
 import { requireWocNetwork } from "@keymaster/contracts";
 import { defaultChainFeePolicies, parseChainFeePolicy, type ChainFeePolicies } from "@keymaster/contracts";
 import { createCoordinatorWorkerAuthority, type CoordinatorAuthorityRecord } from "../coordinator/workerAuthority.js";
@@ -31,7 +31,7 @@ import { createWocWorkerRuntime } from "@keymaster/plugin-woc/worker";
 
 import { type NetworkIdentity } from "@keymaster/contracts";
 
-import { createPluginDatabaseRegistry, TEST_WALLET_GENERATION } from "./pluginDatabases.js";
+import { createPluginDatabaseRegistry, TEST_WALLET_PUBLIC_KEY_HEX } from "./pluginDatabases.js";
 import { createBootstrapEngine } from "./bootstrapLifecycle.js";
 import { type PluginDatabaseConnection } from "@keymaster/contracts";
 import { createSignatureRecordRepository, type SignatureRecordRepository } from "@keymaster/plugin-vault/coordinator";
@@ -58,7 +58,7 @@ import { createWalletStateSource } from "@keymaster/plugin-vault/coordinator";
 //   - 所有 Keymaster 主页面 tab 共享同一个 SharedWorker 中的 Vault 会话
 //   - 私钥只在 Worker 内存中，永不离开
 //   - 删除所有多 tab 竞争机制（leader 选举、BroadcastChannel 等）
-//   - sessionEpoch 是每个异步操作的世代栅栏
+//   - runGeneration 是每个异步操作的世代栅栏
 //
 // 关键约束：
 //   - 不得 import React、页面 shell 或 plugin manifest
@@ -67,7 +67,7 @@ import { createWalletStateSource } from "@keymaster/plugin-vault/coordinator";
 
 import "../shims/buffer.js";
 
-import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorClientRequest, CoordinatorResponse, CoordinatorTopicEvent, CoordinatorBootstrapSnapshot, CoordinatorTopic, CoordinatorBackgroundSyncSettings, CoordinatorTopicBaseline, SessionStateEvent, P2pkhTransactionBroadcastProvider, P2pkhUtxoSnapshotResult, CoordinatorSatStateEvent, CoordinatorWorkerUnitStateEvent, CoordinatorWorkerUnitPublicSnapshot, CoordinatorAuthorityRecovery, CoordinatorRpcRequest, CoordinatorRpcResponse, CoordinatorRpcCommandRequest, CoordinatorSessionOpenRequest, CoordinatorSessionBinding, CoordinatorTopicSubscription, SqliteDomainClient} from "@keymaster/contracts";
+import type { RunGeneration, CoordinatorVaultStatus, CoordinatorClientRequest, CoordinatorResponse, CoordinatorTopicEvent, CoordinatorBootstrapSnapshot, CoordinatorTopic, CoordinatorBackgroundSyncSettings, CoordinatorTopicBaseline, SessionStateEvent, P2pkhTransactionBroadcastProvider, P2pkhUtxoSnapshotResult, CoordinatorSatStateEvent, CoordinatorWorkerUnitStateEvent, CoordinatorWorkerUnitPublicSnapshot, CoordinatorAuthorityRecovery, CoordinatorRpcRequest, CoordinatorRpcResponse, CoordinatorRpcCommandRequest, CoordinatorSessionOpenRequest, CoordinatorSessionBinding, CoordinatorTopicSubscription, SqliteDomainClient} from "@keymaster/contracts";
 
 import { coordinatorClientRequestFromRpc, projectCoordinatorResponse, isValidBackgroundSyncIntervalMs, BACKGROUND_TRIGGER_REASON, isValidAutoLockTimeoutMs, normalizeAutoLockTimeoutMs, getSettingsDefaults, getVaultDefaults, getBackgroundDefaults } from "@keymaster/contracts";
 import { createLogContext, setDevLogAssociatedSessionIds } from "@keymaster/dev-logging";
@@ -228,16 +228,26 @@ function defaultCoordinatorRuntimeSettings(network: BsvNetwork): CoordinatorRunt
     p2pkhProviderConfigs: {},
   };
 }
-/** 当前钱包网络；load 时从已解锁身份或钱包文件解析并缓存，钱包切换/重置时重解析。 */
+/**
+ * 本次运行网络：装配边界按统一规则解析一次（dev 固定测试网；非 dev 由
+ * `KEYMASTER_TESTNET` 决定，缺省主网），运行期间固定。Coordinator、页面与
+ * 插件不得从 Key 文件或草稿推断网络；测试域夹具可经测试 seam 覆盖下行缓存。
+ */
+export const COORDINATOR_RUNTIME_NETWORK: BsvNetwork = runtimeNetworkFromBuildEnv(
+  typeof import.meta !== "undefined" ? (import.meta as { env?: { DEV?: boolean; MODE?: string; VITE_KEYMASTER_TESTNET?: string } }).env : undefined,
+);
+/** 当前钱包网络缓存；load 时在钱包存在时由运行网络填充，重置时清空重解析。 */
 let coordinatorSettingsNetwork: BsvNetwork | undefined;
-/** 解析当前钱包网络：已解锁身份优先，否则读钱包文件；无钱包返回 undefined。 */
+/**
+ * 解析当前钱包网络：值恒为本次运行网络；仅当钱包存在（已解锁摘要或已提交
+ * Key 文件）时才视为就绪，无钱包返回 undefined（设置缺省不得提前发布）。
+ */
 async function resolveSettingsNetwork(): Promise<BsvNetwork | undefined> {
   const summary = vaultWorkerKeys.coordinatorActiveKeySummary?.();
-  if (summary && (summary.bsvNetwork === "main" || summary.bsvNetwork === "test")) return summary.bsvNetwork;
+  if (summary) return COORDINATOR_RUNTIME_NETWORK;
   try {
     const file = await vaultWalletWorker.walletKeys?.read();
-    const network = file?.document?.bsvNetwork;
-    if (network === "main" || network === "test") return network;
+    if (file) return COORDINATOR_RUNTIME_NETWORK;
   } catch { /* 无钱包或不可读：调用方按无网络处理 */ }
   return undefined;
 }
@@ -245,9 +255,9 @@ async function resolveSettingsNetwork(): Promise<BsvNetwork | undefined> {
 function requireSettingsNetwork(): BsvNetwork {
   if (coordinatorSettingsNetwork === "main" || coordinatorSettingsNetwork === "test") return coordinatorSettingsNetwork;
   const summary = vaultWorkerKeys.coordinatorActiveKeySummary?.();
-  if (summary && (summary.bsvNetwork === "main" || summary.bsvNetwork === "test")) {
-    coordinatorSettingsNetwork = summary.bsvNetwork;
-    return summary.bsvNetwork;
+  if (summary) {
+    coordinatorSettingsNetwork = COORDINATOR_RUNTIME_NETWORK;
+    return COORDINATOR_RUNTIME_NETWORK;
   }
   throw new Error("settings network is unavailable");
 }
@@ -274,7 +284,7 @@ const COORDINATOR_UPGRADE_PROTOCOL_VERSION = COORDINATOR_SERVICE_PROTOCOL_VERSIO
 const coordinatorAuthority = createCoordinatorWorkerAuthority({  
   retired: () => walletResetting,
 buildId: COORDINATOR_BUILD_ID, protocolVersion: COORDINATOR_UPGRADE_PROTOCOL_VERSION, identifierSuffix: randomIdentifierSuffix,
-  session: () => ({ sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration, vaultStatus: coordinatorState.vaultStatus }), admission: { acquire: (exclusive, signal) => vaultWorkerKeys.migrationFence.acquire(exclusive, signal) },
+  session: () => ({ runGeneration: coordinatorState.runGeneration, vaultStatus: coordinatorState.vaultStatus }), admission: { acquire: (exclusive, signal) => vaultWorkerKeys.migrationFence.acquire(exclusive, signal) },
 });
 const { makeCoordinatorAuthorityInstanceId, coordinatorUpgradeError, readCoordinatorAuthorityRecord, claimCoordinatorAuthority, scheduleCoordinatorAuthorityClaim, ensureCoordinatorAuthorityClaim, assertCoordinatorAuthorityCurrent, makeCoordinatorFinalIoLeaseId, acquireCoordinatorFinalIoLeaseExclusive, withCoordinatorSharedReadLeaseMutation, hasCurrentCoordinatorSharedReadLease, acquireCoordinatorFinalIoLease, ensureCoordinatorUpgradeSession, withCoordinatorFinalIoLease, withCoordinatorFinalIoLeaseAdmitted, closeCoordinatorUpgradeSession } = coordinatorAuthority;
 
@@ -302,7 +312,7 @@ const wocWorkerRuntime = createWocWorkerRuntime({
   feePolicies: () => coordinatorMeta.chainFeePolicies,
   feePolicy: {
     network: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork,
-    sessionEpoch: () => coordinatorState.sessionEpoch,
+    runGeneration: () => coordinatorState.runGeneration,
     overrides: () => coordinatorSettingsOverrides.chainFeePolicies ?? {},
     async commit(policies) {
       await updateCoordinatorOverrides(next => {
@@ -312,8 +322,8 @@ const wocWorkerRuntime = createWocWorkerRuntime({
       recomputeCoordinatorEffective();
     },
   },
-  publishFees: chainFees => { publishTopicEvent("chain.fees", { type: "chain.fees.changed", sessionEpoch: coordinatorState.sessionEpoch, chainFees }); },
-  publishHeight: chainHeight => { publishTopicEvent("chain.height", { type: "chain.height.changed", sessionEpoch: coordinatorState.sessionEpoch, chainHeight }); },
+  publishFees: chainFees => { publishTopicEvent("chain.fees", { type: "chain.fees.changed", runGeneration: coordinatorState.runGeneration, chainFees }); },
+  publishHeight: chainHeight => { publishTopicEvent("chain.height", { type: "chain.height.changed", runGeneration: coordinatorState.runGeneration, chainHeight }); },
 });
 let testP2pkhBroadcastProvider: P2pkhTransactionBroadcastProvider | undefined;
 /** 测试专用：替换快照 store 的 `unspent/all` 数据源，避免测试出网。 */
@@ -370,23 +380,23 @@ const pluginDatabases = createPluginDatabaseRegistry({
   },
 });
 
-/** 同步取得当前代次连接；测试域无钱包文件时惰性打开测试代次库。 */
-function currentPluginDatabaseGeneration(): string {
-  return coordinatorState.walletGeneration || (testDomainUnitReadiness ? TEST_WALLET_GENERATION : "");
+/** 同步取得当前存储公钥；测试域无钱包文件时惰性打开测试公钥库。 */
+function currentStoragePublicKeyHex(): string {
+  return coordinatorState.storagePublicKeyHex || (testDomainUnitReadiness ? TEST_WALLET_PUBLIC_KEY_HEX : "");
 }
 function requirePluginDatabase(pluginId: string): PluginDatabaseConnection {
-  const generation = currentPluginDatabaseGeneration();
-  if (!generation) throw storageUnavailableError("Plugin database generation is not ready");
-  if (pluginDatabases.generation !== generation) {
-    void pluginDatabases.ensureForGeneration(generation).catch(() => undefined);
+  const publicKeyHex = currentStoragePublicKeyHex();
+  if (!publicKeyHex) throw storageUnavailableError("Plugin database public key is not ready");
+  if (pluginDatabases.publicKeyHex !== publicKeyHex) {
+    void pluginDatabases.ensureForPublicKey(publicKeyHex).catch(() => undefined);
     throw storageUnavailableError("Plugin database is opening");
   }
   return pluginDatabases.requireConnection(pluginId);
 }
 async function requirePluginDatabaseConnection(pluginId: string): Promise<PluginDatabaseConnection> {
-  const generation = currentPluginDatabaseGeneration();
-  if (!generation) throw storageUnavailableError("Plugin database generation is not ready");
-  if (pluginDatabases.generation !== generation) await pluginDatabases.ensureForGeneration(generation);
+  const publicKeyHex = currentStoragePublicKeyHex();
+  if (!publicKeyHex) throw storageUnavailableError("Plugin database public key is not ready");
+  if (pluginDatabases.publicKeyHex !== publicKeyHex) await pluginDatabases.ensureForPublicKey(publicKeyHex);
   return pluginDatabases.open(pluginId);
 }
 
@@ -395,7 +405,8 @@ configureDatabaseRuntime(requirePluginDatabaseConnection);
 // 共享 SQLite 客户端（Coordinator 侧）：连接由 Leader 标签页的专用 DB Worker 持有，
 // 本进程只发已注册语句；写操作经最终 I/O 租约，与 IDB 写事务同一审计口径。
 const sqliteDbClient = createSqliteDomainClient({
-  generation: () => currentPluginDatabaseGeneration() || undefined,
+  publicKeyHex: () => currentStoragePublicKeyHex() || undefined,
+  runGeneration: () => coordinatorState.runGeneration,
 });
 const sqliteDbWrapped: SqliteDomainClient = {
   query: (domain, statementId, params) => withCoordinatorFinalIoLease(
@@ -411,8 +422,8 @@ const sqliteDbWrapped: SqliteDomainClient = {
     { auditOperation: "plugin.database.write", durableLease: true },
   ),
   ensureReady: () => sqliteDbClient.ensureReady(),
-  ensureGeneration: (generation) => sqliteDbClient.ensureGeneration(generation),
-  deleteGeneration: (generation) => sqliteDbClient.deleteGeneration(generation),
+  ensureForPublicKey: (generation) => sqliteDbClient.ensureForPublicKey(generation),
+  deleteForPublicKey: (generation) => sqliteDbClient.deleteForPublicKey(generation),
   close: () => sqliteDbClient.close(),
 };
 
@@ -427,25 +438,26 @@ const sqliteBitfsClient = bindSqliteDomainClient(sqliteDbWrapped, "bitfs");
 const sqliteSatClient = bindSqliteDomainClient(sqliteDbWrapped, "sat-subscription");
 const sqliteP2pkhClient = bindSqliteDomainClient(sqliteDbWrapped, "p2pkh");
 /** 售价真值（bitfs 域）端口：供 MsFileService 缓存预热与写穿（#D2）。 */
-const bitfsSellerPricing = createBitfsSellerPricing(sqliteBitfsClient);
+const bitfsSellerPricing = createBitfsSellerPricing(sqliteBitfsClient, () => COORDINATOR_RUNTIME_NETWORK);
 
 const walletEngine = createBootstrapEngine(pluginDatabases, {
   onBlocked: () => { traceDev("plugin-database", "bootstrap.blocked"); emitStorageState(); },
   sqlite: {
-    ensureGeneration: async (generation) => {
-      await sqliteDbClient.ensureGeneration(generation);
+    ensureForPublicKey: async (generation) => {
+      await sqliteDbClient.ensureForPublicKey(generation);
       await ensureMsFileKvDatabase(generation);
     },
-    deleteGeneration: async (generation) => {
-      await sqliteDbClient.deleteGeneration(generation);
+    deleteForPublicKey: async (generation) => {
+      await sqliteDbClient.deleteForPublicKey(generation);
       await deleteMsFileKvDatabase(generation, { onBlocked: () => { traceDev("plugin-database", "msfile-kv.delete.blocked"); emitStorageState(); } });
-      await deleteMsFileSeedsGeneration(generation);
+      await deleteMsFileSeedsForPublicKey(generation);
     },
   },
 });
 
 const vaultWalletWorker = createVaultWalletWorker({
-  session: () => ({ walletGeneration: coordinatorState.walletGeneration, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration }),
+  network: () => COORDINATOR_RUNTIME_NETWORK,
+  session: () => ({ runGeneration: coordinatorState.runGeneration, storagePublicKeyHex: coordinatorState.storagePublicKeyHex }),
   commit: patch => Object.assign(coordinatorState, patch),
   files: walletEngine.files, lifecycle: walletEngine.lifecycle,
   unavailable: storageUnavailableError,
@@ -476,8 +488,7 @@ function emitStorageState(): void {
     topic: "storage.state",
     type: "storage.state.changed",
     storageRevision,
-    sessionEpoch: coordinatorState.sessionEpoch,
-    ...(coordinatorState.walletGeneration ? { walletGeneration: coordinatorState.walletGeneration } : {}),
+    runGeneration: coordinatorState.runGeneration,
     ...(coordinatorAuthority.coordinatorAuthorityRecovery ? { authorityRecovery: coordinatorAuthority.coordinatorAuthorityRecovery } : {}),
     status: coordinatorStorageStatus(),
     summary: null,
@@ -507,20 +518,26 @@ let storageRootInstallationActive = false;
  */
 async function installPluginStorageBinding(): Promise<void> {
   if (storageRootInstallationActive) return;
-  const generation = coordinatorState.walletGeneration;
-  if (!generation) throw storageUnavailableError("Wallet generation is unavailable");
+  const publicKeyHex = coordinatorState.storagePublicKeyHex;
+  if (!publicKeyHex) throw storageUnavailableError("Wallet storage public key is unavailable");
   storageRootInstallationActive = true;
-  const binding = { walletGeneration: generation, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration };
+  const binding = { storagePublicKeyHex: publicKeyHex, runGeneration: coordinatorState.runGeneration };
   let candidateSettings: WalletSettings | undefined;
   try {
-    await pluginDatabases.ensureForGeneration(generation);
-    await sqliteDbClient.ensureGeneration(generation);
+    // 显式打开装配窗口：本轮装配期业务请求先行于快照发布；ensure 只做准备，
+    // 窗口资格由本调用授予、由 completeUnlockedBinding 发布后关闭（激活观察兜底）。
+    await sqliteDbClient.beginAssemblyForPublicKey?.(publicKeyHex, binding.runGeneration);
+    await pluginDatabases.ensureForPublicKey(publicKeyHex);
+    await sqliteDbClient.ensureForPublicKey(publicKeyHex);
     candidateSettings = await openWalletSettings(sqliteSettingsClient, requireSettingsNetwork);
     if (!platformArtifactsMatch(binding)) throw storageUnavailableError("Plugin storage candidate became stale");
     walletSettings?.close();
     configureConnectStorageRepository(
       sqliteProtocolClient,
       candidateSettings.service,
+      () => coordinatorState.storagePublicKeyHex
+        ? { bsvNetwork: COORDINATOR_RUNTIME_NETWORK, publicKeyHex: coordinatorState.storagePublicKeyHex }
+        : undefined,
     );
     walletSettings = candidateSettings;
     candidateSettings = undefined;
@@ -554,13 +571,13 @@ function discardCurrentStorageBinding(): void {
 }
 
 const vaultWorkerKeys = createVaultWorkerKeys({
-  session: () => ({ vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex, runGeneration: coordinatorState.runGeneration }),
+  session: () => ({ vaultStatus: coordinatorState.vaultStatus, runGeneration: coordinatorState.runGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   storage: {
     ready: () => storageBindingReady, token: () => undefined,
     unavailable: storageUnavailableError
   },
   signatureRecords: () => {
-    try { return createSignatureRecordRepository(sqliteVaultClient); }
+    try { return createSignatureRecordRepository(sqliteVaultClient, () => COORDINATOR_RUNTIME_NETWORK); }
     catch { return undefined; }
   },
   lock: reason => closeWalletRuntime(reason), providerScope: () => vaultWorkerRuntime.providerScope(),
@@ -572,7 +589,7 @@ const vaultWorkerKeys = createVaultWorkerKeys({
 
 /** 当前已装配的平台存储根；重置或 Worker 重启后重建。 */
 
-/** Root 安装令牌；不能用 walletGeneration 代替，因为重置后可能复用世代值。 */
+/** Root 安装令牌；与运行代次独立：保留钱包重置后公钥不变，装配仍靠运行代次区分本次运行。 */
 
 let walletSettings: WalletSettings | undefined;
 function currentSettings(): WalletSettings {
@@ -583,10 +600,10 @@ const settingsService = () => currentSettings().service;
 /** 当前用户原始设置（Overrides），仅保存明确设置的字段；旧快照不读取。 */
 let coordinatorSettingsOverrides: CoordinatorSettingsOverrides = {};
 /** 平台缓存句柄与模块句柄一样受会话代际约束；不能跨锁定/解锁复用。 */
-let coordinatorPlatformArtifactsBinding: { walletGeneration: string; sessionEpoch: string; runGeneration: string } | undefined;
+let coordinatorPlatformArtifactsBinding: { storagePublicKeyHex: string; runGeneration: string } | undefined;
 function platformArtifactsMatch(binding = coordinatorPlatformArtifactsBinding): boolean {
-  return Boolean(binding && binding.walletGeneration === coordinatorState.walletGeneration
-    && binding.sessionEpoch === coordinatorState.sessionEpoch && binding.runGeneration === coordinatorState.runGeneration);
+  return Boolean(binding && binding.storagePublicKeyHex === coordinatorState.storagePublicKeyHex
+    && binding.runGeneration === coordinatorState.runGeneration);
 }
 /** 冷启动只读结果；corrupt/unsupported 时进入明确错误界面，不静默建空钱包。 */
 
@@ -598,7 +615,7 @@ const vaultWorkerOperations = createVaultWorkerOperations({
   keys: vaultWorkerKeys, wallet: vaultWalletWorker,
   revealScreen: revealWalletScreen,
   beforeActivate: waitForRuntimeExit,
-  session: () => ({ vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration, walletGeneration: coordinatorState.walletGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
+  session: () => ({ vaultStatus: coordinatorState.vaultStatus, runGeneration: coordinatorState.runGeneration, storagePublicKeyHex: coordinatorState.storagePublicKeyHex, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   commit: patch => Object.assign(coordinatorState, patch), peerRevoked: peerId => revokedCoordinatorPeerIds.has(peerId),
   publishWallet: () => workerWalletState.publish(), publishSession: cause => { if (cause !== "reset-wallet") publishSessionState(cause); }, clearActivationCredential: () => { testHarnessActivationSecret = undefined; },
   storage: {
@@ -621,9 +638,43 @@ function clearWalletControlSecrets(control: Extract<CoordinatorClientRequest, { 
     control.plan.firstKey.password = "";
     if (control.plan.firstKey.kind === "import") {
       control.plan.firstKey.material.hex = "";
-      control.plan.firstKey.material.wif = undefined;
     }
   }
+}
+
+/**
+ * 退出失败收敛：closeWalletRuntime 已终止当前运行（换代、清私钥、撤权）且
+ * 延迟锁定发布，失败若无声传播，Worker 已 locked 而页面仍停留在旧业务
+ * 界面。按启动库实际状态向所有标签页发布最终权威状态：
+ * 删除已提交 -> uninitialized；Key 仍在 -> locked（要求重新验证密码）；
+ * 无法确定 -> fatal 存储错误状态。已撤销运行不复活。
+ */
+async function convergeFailedExitWallet(): Promise<void> {
+  let cold: Awaited<ReturnType<ReturnType<typeof walletControl>["coldStart"]>> | undefined;
+  try {
+    cold = await walletControl().coldStart();
+  } catch {
+    cold = undefined;
+  }
+  vaultWalletWorker.storageColdStartState = cold;
+  if (cold?.state === "uninitialized") {
+    coordinatorState.vaultStatus = "uninitialized";
+    coordinatorState.storagePublicKeyHex = "";
+    coordinatorState.activePublicKeyHex = undefined;
+    publishSessionState("exit-wallet");
+    return;
+  }
+  if (cold?.state === "ready" && cold.key) {
+    coordinatorState.vaultStatus = "locked";
+    coordinatorState.storagePublicKeyHex = cold.key.publicKeyHex;
+    coordinatorState.activePublicKeyHex = undefined;
+    publishSessionState("lock");
+    return;
+  }
+  coordinatorState.vaultStatus = "fatal";
+  coordinatorState.activePublicKeyHex = undefined;
+  publishSessionState("bootstrap");
+  emitStorageState();
 }
 
 async function executeWalletControlRequest(
@@ -632,7 +683,7 @@ async function executeWalletControlRequest(
   const control = request.control;
   const ok = (operationResult?: unknown): CoordinatorResponse => ({
     requestId: request.requestId,
-    sessionEpoch: coordinatorState.sessionEpoch,
+    runGeneration: coordinatorState.runGeneration,
     ack: { status: "ok" },
     ...(operationResult === undefined ? {} : { operationResult }),
   });
@@ -642,7 +693,7 @@ async function executeWalletControlRequest(
         const detail = coordinatorAuthority.coordinatorAuthorityRecoveryOperationNames.length
           ? `; active final I/O=${coordinatorAuthority.coordinatorAuthorityRecoveryOperationNames.join(",")}`
           : "";
-        return { requestId: request.requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "error", message: `Storage startup failed${detail}`, code: "storage_unavailable" } };
+        return { requestId: request.requestId, runGeneration: coordinatorState.runGeneration, ack: { status: "error", message: `Storage startup failed${detail}`, code: "storage_unavailable" } };
       }
       return ok(coordinatorStorageStatus());
     }
@@ -653,13 +704,28 @@ async function executeWalletControlRequest(
       return ok({
         status: coordinatorStorageStatus(),
         medium: "indexeddb" as const,
-        ...(coordinatorState.walletGeneration ? { walletGeneration: coordinatorState.walletGeneration } : {}),
         ...(coordinatorState.activePublicKeyHex ? { publicKeyHex: coordinatorState.activePublicKeyHex } : {}),
         ...(vaultWalletWorker.walletKeys ? { label: await readWalletKeyLabel(vaultWalletWorker.walletKeys) } : {}),
         persistence: await walletEngine.persistence(),
       });
     }
     if (control.type === "initialize") await waitForRuntimeExit();
+    if (control.type === "exit-wallet") {
+      // 同一生命周期锁与串行路由内：先密封入口并终止当前运行（换代、跨标签
+      // 撤权、停后台调度、排空已接受写入并关闭连接），再由生命周期条件删除
+      // 当前 Key 与启动绑定；事务提交后才报告退出并回到初始化入口。中断在
+      // 提交前时 Key 保留原样，状态停在 locked 并要求重新验证。退出不写清理
+      // 意图、不删除任何业务存储，也不终止物理 Worker（同 Worker 内重导后
+      // 以新运行代次建立新运行）。任何一步失败都按实际启动状态收敛发布
+      // （convergeFailedExitWallet），再把错误如实返回发出方。
+      try {
+        await closeWalletRuntime("exit-wallet", { deferLockPublish: true });
+        return ok(await walletControl().execute(control));
+      } catch (error) {
+        await convergeFailedExitWallet().catch(() => undefined);
+        throw error;
+      }
+    }
     const bypassBinding = control.type === "initialize"
       || (control.type === "reset-wallet" && control.recovery !== undefined)
       || (control.type === "export-key-hold" && control.recovery === true);
@@ -681,7 +747,7 @@ const walletControlRoute = defineWorkerRequestRoute<Extract<CoordinatorClientReq
   },
   async execute(request, call) {
     const control = request.control;
-    const transitionsSession = control.type === "initialize" || control.type === "reset-wallet";
+    const transitionsSession = control.type === "initialize" || control.type === "reset-wallet" || control.type === "exit-wallet";
     const kind: "read" | "write" = control.type === "status" || control.type === "summary" || control.type === "cold-start" || control.type === "export-key-hold" ? "read" : "write";
     return withCoordinatorFinalIoLease(kind, call.signal, () => executeWalletControlRequest(request), {
       auditOperation: "wallet.control",
@@ -709,16 +775,18 @@ function replaceCoordinatorMeta(network: BsvNetwork, next: CoordinatorRuntimeSet
 }
 
 async function loadCoordinatorMeta(): Promise<void> {
+  // 钱包网络显式解析：已解锁身份优先，否则读钱包文件；无钱包时不计算生效值。
+  // 必须先建立网络缓存：设置仓储按网络前缀读取覆盖行时经 requireSettingsNetwork
+  // 取值，缓存未建就读 overrides 会在冷启动 locked 态误判无网络。
+  const network = await resolveSettingsNetwork();
+  if (!network) return;
+  coordinatorSettingsNetwork = network;
   const stored = await walletSettings?.service.overrides(["vault.autoLockTimeoutMs", "background.taskIntervals", "chainFee.main", "chainFee.test"]);
   coordinatorSettingsOverrides = validateCoordinatorSettingsOverrides({
     autoLockTimeoutMs: stored?.["vault.autoLockTimeoutMs"],
     taskIntervals: stored?.["background.taskIntervals"],
     chainFeePolicies: { main: stored?.["chainFee.main"], test: stored?.["chainFee.test"] },
   });
-  // 钱包网络显式解析：已解锁身份优先，否则读钱包文件；无钱包时不计算生效值。
-  const network = await resolveSettingsNetwork();
-  if (!network) return;
-  coordinatorSettingsNetwork = network;
   const unifiedAutoLock = getVaultDefaults(network).autoLockTimeoutMs;
   const feeDefaults = defaultChainFeePolicies();
   const effective: CoordinatorRuntimeSettings = {
@@ -826,7 +894,8 @@ export function installCoordinatorResetExit(terminate: () => void): void {
 
 function abandonWalletRuntime(): void {
   walletResetting = true;
-  coordinatorState.sessionEpoch = generateEpoch();
+  rotateCoordinatorRunGeneration();
+  coordinatorState.storagePublicKeyHex = "";
   coordinatorState.vaultStatus = "locked";
   coordinatorState.activePublicKeyHex = undefined;
   vaultWorkerKeys.dropActivePrivateKey();
@@ -869,9 +938,9 @@ function maskWalletScreen(): void {
 async function revealWalletScreen(password: string): Promise<void> {
   if (!screenMasked) return;
   const revision = screenMaskRevision;
-  const epoch = coordinatorState.sessionEpoch;
+  const epoch = coordinatorState.runGeneration;
   await vaultWalletWorker.requireWalletLifecycle().verifyPassword(password);
-  if (revision !== screenMaskRevision || epoch !== coordinatorState.sessionEpoch || coordinatorState.vaultStatus !== "unlocked") {
+  if (revision !== screenMaskRevision || epoch !== coordinatorState.runGeneration || coordinatorState.vaultStatus !== "unlocked") {
     throw storageUnavailableError("Wallet screen changed while verifying password");
   }
   screenMaskTotalMs += Math.max(0, Date.now() - (screenMaskStartedAtMs ?? Date.now()));
@@ -902,7 +971,6 @@ function readSessionProjection(): {
   activePublicKeyHex?: string;
   activeKeyIdentity?: NonNullable<ReturnType<typeof vaultWorkerKeys.coordinatorActiveKeySummary>>;
   runGeneration: string;
-  walletGeneration?: string;
   autoLockTimeoutMs?: number;
   authorityRecovery?: typeof coordinatorAuthority.coordinatorAuthorityRecovery;
   storageIoOwnerPeer?: NonNullable<CoordinatorBootstrapSnapshot["storageIoOwnerPeer"]>;
@@ -919,7 +987,6 @@ function readSessionProjection(): {
     ...(activePublicKeyHex ? { activePublicKeyHex } : {}),
     ...(activeKeyIdentity ? { activeKeyIdentity } : {}),
     runGeneration: coordinatorState.runGeneration,
-    ...(coordinatorState.walletGeneration ? { walletGeneration: coordinatorState.walletGeneration } : {}),
     // 未就绪（无钱包）时不发布任何业务缺省；调用方按缺省字段处理。
     ...(coordinatorSettingsReady && Number.isSafeInteger(coordinatorMeta.autoLockTimeoutMs)
       ? { autoLockTimeoutMs: coordinatorMeta.autoLockTimeoutMs }
@@ -940,7 +1007,6 @@ function publishSessionState(cause: SessionStateEvent["cause"], deferCleanup = f
     type: "session.state.changed",
     cause,
     sessionRevision: 0,
-    sessionEpoch: coordinatorState.sessionEpoch,
     vaultStatus: projection.vaultStatus,
     screenMasked: projection.screenMasked,
     screenMaskTotalMs: projection.screenMaskTotalMs,
@@ -948,7 +1014,6 @@ function publishSessionState(cause: SessionStateEvent["cause"], deferCleanup = f
     activePublicKeyHex: projection.activePublicKeyHex ?? null,
     ...(projection.activeKeyIdentity ? { activeKeyIdentity: projection.activeKeyIdentity } : {}),
     runGeneration: projection.runGeneration,
-    ...(projection.walletGeneration ? { walletGeneration: projection.walletGeneration } : {}),
     ...(projection.autoLockTimeoutMs !== undefined ? { autoLockTimeoutMs: projection.autoLockTimeoutMs } : {}),
     ...(projection.authorityRecovery ? { authorityRecovery: projection.authorityRecovery } : {}),
     // owner 投影与 session 同一提交点推送：Window 只读缓存据此判断真实 owner。
@@ -963,11 +1028,18 @@ function publishSessionState(cause: SessionStateEvent["cause"], deferCleanup = f
 // ============================================================
 
 interface CoordinatorState {
-  /** 钱包身份世代；来自 `.keymaster/meta`，重置或重新初始化后改变。 */
-  walletGeneration: string;
-  sessionEpoch: SessionEpoch;
-  /** Worker 运行世代；每次载入生成，Worker 重启后所有旧句柄失效。 */
-  runGeneration: string;
+  /**
+   * 当前存储公钥：冷启动 ready 或建立钱包运行后已知；退出/重置墓碑后清空。
+   * 只在 Worker 内部作存储定位，锁定时不向页面公布（页面只见解锁身份）。
+   */
+  storagePublicKeyHex: string;
+  /**
+   * 统一运行代次：Worker 启动占位值，钱包运行建立/终止、重置、退出或身份
+   * 替换时轮换；遮罩、改密、改名不换代。句柄与迟到结果按此隔离。
+   */
+  runGeneration: RunGeneration;
+  /** 激活完成信号计数（见 VaultLifecycleSnapshot.activationSignal）。 */
+  activationSignal: number;
   vaultStatus: CoordinatorVaultStatus;
   activePublicKeyHex?: string;
   scheduleSettings: CoordinatorBackgroundSyncSettings;
@@ -977,9 +1049,13 @@ interface CoordinatorState {
   lastActivityAt: number;
 }
 
-/** 重新生成运行世代；用于让所有已发放句柄立即 fail closed。 */
+/**
+ * 统一换代入口：生成新运行代次并立即取代旧值，所有已发放句柄、请求与迟到
+ * 结果因不等而 fail closed。建立钱包运行、运行终止、重置与退出都经此换代；
+ * 遮罩、改密、改名与共享 Worker 的页面刷新不经此。
+ */
 function rotateCoordinatorRunGeneration(): void {
-  coordinatorState.runGeneration = crypto.randomUUID();
+  coordinatorState.runGeneration = generateRunGeneration();
 }
 
 // Test-only seams keep worker ownership/dispatch tests independent from
@@ -1001,13 +1077,13 @@ function isStorageConflictError(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "storage_conflict");
 }
 
-const msfileWorkerProjection = createMsFileWorkerProjection({ session: () => ({ epoch: coordinatorState.sessionEpoch, unlocked: coordinatorState.vaultStatus === "unlocked" }), network: requireSettingsNetwork, service: () => msfileWorkerLifecycle.service(), configChanged: () => Promise.allSettled([...bitfsNetworks.values()].map(network => network.syncWindowP2pExecutorConfig())), pump: () => msfileWorkerRequests.pumpMsfileDataWaiters(), publish: event => { publishTopicEvent("msfile.state", event); } });
+const msfileWorkerProjection = createMsFileWorkerProjection({ session: () => ({ epoch: coordinatorState.runGeneration, unlocked: coordinatorState.vaultStatus === "unlocked" }), network: requireSettingsNetwork, service: () => msfileWorkerLifecycle.service(), configChanged: () => Promise.allSettled([...bitfsNetworks.values()].map(network => network.syncWindowP2pExecutorConfig())), pump: () => msfileWorkerRequests.pumpMsfileDataWaiters(), publish: event => { publishTopicEvent("msfile.state", event); } });
 function emitMsFileState() {
   if (!coordinatorSettingsNetwork) return;
   msfileWorkerProjection.emitMsFileState();
 }
 
-const networkSession = () => ({ vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex });
+const networkSession = () => ({ vaultStatus: coordinatorState.vaultStatus, runGeneration: coordinatorState.runGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex });
 const networkAdmission: WindowP2pWorkerPorts["admission"] = {
   disconnected: peerId => revokedCoordinatorPeerIds.has(peerId),
   response: disconnectedClientResponse,
@@ -1119,7 +1195,7 @@ const windowNetworkRoute = defineWorkerRequestRoute<WindowP2pExecutorRequest>({
     if (network) return network.executeWindowP2pExecutorRequest(request, call.peerId);
     return {
       requestId: request.requestId,
-      sessionEpoch: coordinatorState.sessionEpoch,
+      runGeneration: coordinatorState.runGeneration,
       ack: request.kind === "window-p2p.executor.release"
         ? { status: "ok" }
         : { status: "error", message: "Window network lease is unavailable" },
@@ -1143,7 +1219,7 @@ let testSettingsService: import("@keymaster/contracts").SettingsService | undefi
 let testMsfileRuntimeOverride: MsFileServiceImpl | undefined;
 type MsFileRuntimeStores = import("@keymaster/plugin-msfile/worker").MsFileWorkerStores;
 const msfileWorkerRequests = createMsFileWorkerRequests({
-  session: () => ({ vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
+  session: () => ({ vaultStatus: coordinatorState.vaultStatus, runGeneration: coordinatorState.runGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   runtime: { current: () => msfileWorkerLifecycle.service(), ensure: () => ensureMsfileRuntime() },
   settings: () => msfileWorkerProjection.msfileReadConcurrencySettings, appSession: readProtocolConnectSession,
   changed: () => emitMsFileState(),
@@ -1164,14 +1240,14 @@ function activeMsfileCollector() {
   const session = networkSession();
   const owner = session.activePublicKeyHex?.trim().toLowerCase();
   if (!owner) throw new Error("collector requires unlocked owner");
-  const epoch = session.sessionEpoch;
+  const epoch = session.runGeneration;
   const service = collectorForOwner(owner, epoch, {
     volume: msfileWorkerLifecycle.volumes().volume,
     database: sqliteMsfileClient,
     crypto: () => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner),
     isAlive: () => {
       const current = networkSession();
-      return current.vaultStatus === "unlocked" && current.activePublicKeyHex?.trim().toLowerCase() === owner && current.sessionEpoch === epoch;
+      return current.vaultStatus === "unlocked" && current.activePublicKeyHex?.trim().toLowerCase() === owner && current.runGeneration === epoch;
     },
     settings: settingsService(),
     defaultEnabled: getSettingsDefaults(requireSettingsNetwork()).msfile.collectorEnabled,
@@ -1192,7 +1268,7 @@ const msfileWorkerLifecycle = createMsFileWorkerLifecycle({
       ? productArbitrationServices(network, JSON.stringify(override)) : [];
   },
   assertAvailable() { assertCoordinatorUnitConstructible("msfile.coordinator-worker"); assertStorageDataAvailable(); },
-  session: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.sessionEpoch }),
+  session: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.runGeneration }),
   configureSeller: (service, owner, settings) => configureMsfileSellerRuntime(service, owner, settings),
   changed: () => emitMsFileState(),
   startCollector(signal) {
@@ -1209,7 +1285,7 @@ const msfileWorkerLifecycle = createMsFileWorkerLifecycle({
 });
 
 const msfileFundingRuntime = createWorkerFundingRuntime({
-  session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch }),
+  session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, runGeneration: coordinatorState.runGeneration }),
   database: sqliteBitfsClient,
   funding: () => testDomainUnitReadiness
     ? createBitfsFunding(p2pkhWorkerRuntime.transfer, () => assertCoordinatorUnitConstructible("p2pkh.coordinator-worker"))
@@ -1224,12 +1300,12 @@ const msfileFundingRuntime = createWorkerFundingRuntime({
 });
 const msfileBitfsRuntime = createBitfsWorkerRuntime({
   // 无审批直签：BitFS业务自核后经Vault直接签名，不走支付账本。
-  session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration }),
+  session: () => ({ vaultStatus: coordinatorState.vaultStatus, activePublicKeyHex: coordinatorState.activePublicKeyHex, runGeneration: coordinatorState.runGeneration,}),
   service: () => msfileWorkerLifecycle.service(),
   ensureService: () => ensureMsfileRuntime(),
   files: () => msfileWorkerLifecycle.volumes().volume,
   database: sqliteBitfsClient,
-  generation: () => currentPluginDatabaseGeneration(),
+  publicKeyHex: () => currentStoragePublicKeyHex(),
   woc: () => testDomainUnitReadiness ? p2pkhWocService : bitfsBindings.chain(),
   walletIdentity: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity(),
   effectiveFeeRate: () => currentWalletFeeRate(),
@@ -1284,7 +1360,7 @@ const msfileBitfsRuntime = createBitfsWorkerRuntime({
     if (!network) throw new Error("BitFS 下载标签页已断开");
     const result = await network.requestWindowP2pExecutorOperation(operation, signal);
     const lease = network.windowP2pExecutorLease;
-    if (lease?.leaseId !== leaseId || lease.sessionEpoch !== coordinatorState.sessionEpoch) {
+    if (lease?.leaseId !== leaseId || lease.runGeneration !== coordinatorState.runGeneration) {
       throw new Error("BitFS 下载标签页已断开");
     }
     return result;
@@ -1336,7 +1412,7 @@ function bitfsNetwork(): BitfsNetwork {
 
 const satWorkerLifecycle = createSatWorkerLifecycle({
   assertAvailable: () => assertCoordinatorUnitConstructible("sat-subscription.coordinator-worker"),
-  session: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.sessionEpoch }),
+  session: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.runGeneration }),
   transport: () => satSubscriptionTransport, network: satDefaultNetwork,
   devSupplierJson: () => JSON.stringify(serviceOverride(vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork, "satSupplier")),
   incoming: event => channelWorkerRuntime.handleIncomingChannelPublish(event),
@@ -1357,7 +1433,7 @@ let channelRevision = 0;
 
 const { transport: satSubscriptionTransport, incomingHandlers: satIncomingHandlers, stateHandlers: satConnectionStateHandlers } = createSatWorkerTransport({
   isReady: () => satNetwork.windowP2pExecutorLease?.transportReady === true
-    && satNetwork.windowP2pExecutorLease.sessionEpoch === coordinatorState.sessionEpoch,
+    && satNetwork.windowP2pExecutorLease.runGeneration === coordinatorState.runGeneration,
   operation: (operation, signal) => testDomainUnitReadiness ? satNetwork.satWindowLaneOperation(operation, signal) : satWorkerLifecycle.executor({type: "lane", laneId: "sat-subscription", operation}, signal),
   cancelInbound: (connectionId, reason) => satNetwork.cancelSatInboundHandlersForConnection(connectionId, reason),
 });
@@ -1379,7 +1455,7 @@ async function ensureMsfileRuntime(expectedInstanceId?: string, boundStores?: Ms
       return testSettingsService;
     },
     sqliteClient: sqliteMsfileClient,
-    generation: currentPluginDatabaseGeneration(),
+    publicKeyHex: currentStoragePublicKeyHex(),
   };
   if (stores && !stores.sellerPricing) stores = { ...stores, sellerPricing: bitfsSellerPricing };
   const runtime = await msfileWorkerLifecycle.ensure(stores, assertScopeActive);
@@ -1394,7 +1470,7 @@ function emitSatState(event: import("@keymaster/contracts").CoordinatorSatEvent)
     topic: "sat.events",
     type: "sat.events.changed",
     satRevision,
-    sessionEpoch: coordinatorState.sessionEpoch,
+    runGeneration: coordinatorState.runGeneration,
     event,
   };
   lastSatState = next;
@@ -1403,7 +1479,7 @@ function emitSatState(event: import("@keymaster/contracts").CoordinatorSatEvent)
 
 async function ensureSatRuntime(expectedInstanceId?: string, database?: SqliteDomainClient, assertScopeActive: () => void = () => undefined): Promise<SatWorkerRuntimeState> {
   assertCoordinatorUnitConstructible("sat-subscription.coordinator-worker");
-  const runtime = await satWorkerLifecycle.ensure(database ?? (coordinatorState.walletGeneration || testDomainUnitReadiness ? sqliteSatClient : undefined), assertScopeActive);
+  const runtime = await satWorkerLifecycle.ensure(database ?? (coordinatorState.storagePublicKeyHex || testDomainUnitReadiness ? sqliteSatClient : undefined), assertScopeActive);
   const unit = activateCoordinatorOwnerWorkerUnit("sat-subscription.coordinator-worker", expectedInstanceId);
   coordinatorWorkerUnitRegistry.ready(unit.unitId, unit.instanceId);
   return runtime;
@@ -1450,7 +1526,7 @@ function blockWorkerTasksForStorage(): void {
   backgroundWorkerRuntime.block("Storage unavailable");
   publishTopicEvent("background.snapshot", {
     type: "background.snapshot.changed",
-    sessionEpoch: coordinatorState.sessionEpoch,
+    runGeneration: coordinatorState.runGeneration,
     snapshots: getTaskSnapshots(),
     scheduleSettings: coordinatorState.scheduleSettings
   });
@@ -1712,7 +1788,7 @@ function coordinatorSessionStaleError(message = "Coordinator session open became
 function sameCoordinatorSessionBinding(left: CoordinatorSessionBinding | undefined, right: CoordinatorSessionBinding | undefined): boolean {
   return left !== undefined && right !== undefined
     && left.peerGeneration === right.peerGeneration
-    && left.sessionEpoch === right.sessionEpoch
+    && left.runGeneration === right.runGeneration
     && left.leaseId === right.leaseId;
 }
 
@@ -1858,9 +1934,9 @@ function enqueueCoordinatorSessionInitialization<T>(operation: () => Promise<T>)
 // ============================================================
 
 const coordinatorState: CoordinatorState = {
-  walletGeneration: "",
-  sessionEpoch: generateEpoch(),
+  storagePublicKeyHex: "",
   runGeneration: makeCoordinatorAuthorityInstanceId(),
+  activationSignal: 0,
   vaultStatus: "booting",
   scheduleSettings: { taskIntervals: {} },
   // load 前未知；任何读取都发生在 load 之后（load 计算出生效值并写入此处）。
@@ -2008,7 +2084,7 @@ function coordinatorRuntimeUnitSnapshots(): CoordinatorWorkerUnitPublicSnapshot[
       serviceIds: [...(descriptor.serviceIds ?? [])],
       taskIds: [...descriptor.taskIds],
       ...(descriptor.scopeKind === "owner-session" && coordinatorState.activePublicKeyHex
-        ? { ownerPublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch }
+        ? { ownerPublicKeyHex: coordinatorState.activePublicKeyHex, runGeneration: coordinatorState.runGeneration }
         : {}),
     });
   }
@@ -2076,7 +2152,7 @@ function publishCoordinatorWorkerUnitSnapshot(): void {
     authorityInstanceId: coordinatorAuthority.coordinatorAuthorityInstanceId,
     workerUnitRevision: coordinatorRuntimeUnitRevision(),
     units: coordinatorRuntimeUnitSnapshots(),
-  } satisfies Omit<CoordinatorWorkerUnitStateEvent, "topic" | "sessionEpoch">);
+  } satisfies Omit<CoordinatorWorkerUnitStateEvent, "topic" | "runGeneration">);
 }
 
 /**
@@ -2090,7 +2166,7 @@ let currentBusinessRunId: string | undefined;
 let currentLoadBatchId: string | undefined;
 function businessRunId(): string | undefined {
   if (coordinatorState.vaultStatus !== "unlocked" || !coordinatorState.activePublicKeyHex) return undefined;
-  return `${coordinatorState.sessionEpoch}:${coordinatorState.runGeneration}:${coordinatorState.walletGeneration ?? ""}:${coordinatorState.activePublicKeyHex}`;
+  return `${coordinatorState.runGeneration}:${coordinatorState.storagePublicKeyHex}:${coordinatorState.activePublicKeyHex}`;
 }
 function businessLoadParticipants(): string[] {
   return [...new Set(COORDINATOR_WORKER_UNIT_CATALOG.map(unit => unit.productId))];
@@ -2119,13 +2195,13 @@ function startBusinessLoadBatch(): void {
   }
 }
 
-function currentOwnerWorkerUnitIdentity(): { ownerPublicKeyHex: string; sessionEpoch: SessionEpoch } {
+function currentOwnerWorkerUnitIdentity(): { ownerPublicKeyHex: string; runGeneration: RunGeneration } {
   if (coordinatorState.vaultStatus !== "unlocked" || !coordinatorState.activePublicKeyHex) {
     throw new Error("Coordinator owner Worker unit requires an unlocked active owner");
   }
   return {
     ownerPublicKeyHex: coordinatorState.activePublicKeyHex,
-    sessionEpoch: coordinatorState.sessionEpoch,
+    runGeneration: coordinatorState.runGeneration,
   };
 }
 
@@ -2135,7 +2211,7 @@ function activateOwnerSessionUnit(
   identity: ReturnType<typeof currentOwnerWorkerUnitIdentity>,
 ): ReturnType<typeof coordinatorWorkerUnitRegistry.activate> {
   const existing = coordinatorWorkerUnitRegistry.get(unitId);
-  if (existing && (existing.ownerPublicKeyHex !== identity.ownerPublicKeyHex || existing.sessionEpoch !== identity.sessionEpoch)) {
+  if (existing && (existing.ownerPublicKeyHex !== identity.ownerPublicKeyHex || existing.runGeneration !== identity.runGeneration)) {
     coordinatorWorkerUnitRegistry.stop(unitId, existing.instanceId);
   }
   return coordinatorWorkerUnitRegistry.activate(unitId, identity);
@@ -2163,7 +2239,7 @@ function activateCoordinatorOwnerWorkerUnit(
   // 否则 activate() 会以“已被其它 owner/session 占用”拒绝当前身份。
   if (existing && ((instanceId !== undefined && existing.instanceId !== instanceId)
     || existing.ownerPublicKeyHex !== identity.ownerPublicKeyHex
-    || existing.sessionEpoch !== identity.sessionEpoch)) {
+    || existing.runGeneration !== identity.runGeneration)) {
     coordinatorWorkerUnitRegistry.stop(unitId, existing.instanceId);
   }
   return coordinatorWorkerUnitRegistry.activate(unitId, {
@@ -2350,7 +2426,7 @@ function isProviderAvailabilityBlockedReason(reason: string | undefined): boolea
 function coordinatorProductBlockedResponse(requestId: string, pluginId: string): CoordinatorResponse {
   return {
     requestId,
-    sessionEpoch: coordinatorState.sessionEpoch,
+    runGeneration: coordinatorState.runGeneration,
     ack: {
       status: "blocked",
       reason: { key: "plugin.blocked.unavailable", fallback: `Plugin unavailable: ${pluginId}` },
@@ -2373,7 +2449,7 @@ function coordinatorProductBlockedResponse(requestId: string, pluginId: string):
 /** 智能调度：WoC 队列空闲满 30 秒后刷新余额快照。 */
 const backgroundWorkerRuntime = createWorkerBackgroundRuntime({
   createTaskRuntime: input => createCoordinatorTaskRuntime(input),
-  state: () => ({ scheduleSettings: coordinatorState.scheduleSettings, vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
+  state: () => ({ scheduleSettings: coordinatorState.scheduleSettings, vaultStatus: coordinatorState.vaultStatus, runGeneration: coordinatorState.runGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   network: () => requireSettingsNetwork(),
   blockedReason: coordinatorTaskBlockedReason,
   isAvailabilityBlocked: isRuntimeAvailabilityBlockedReason,
@@ -2414,8 +2490,9 @@ function workerWalletSnapshot(): import("@keymaster/contracts").VaultLifecycleSn
     status: coordinatorState.vaultStatus === "fatal" ? "locked" : coordinatorState.vaultStatus,
     activePublicKeyHex: coordinatorState.vaultStatus === "unlocked" ? coordinatorState.activePublicKeyHex : undefined,
     activeKeyIdentity: coordinatorState.vaultStatus === "unlocked" ? vaultWorkerKeys.coordinatorActiveKeySummary() : undefined,
-    sessionEpoch: coordinatorState.sessionEpoch, runGeneration: coordinatorState.runGeneration,
-    walletGeneration: coordinatorState.walletGeneration, vaultLifecycleRevision: sessionRevision
+    runGeneration: coordinatorState.runGeneration,
+    vaultLifecycleRevision: sessionRevision,
+    activationSignal: coordinatorState.activationSignal,
   };
 }
 const workerWalletState = createWalletStateSource(workerWalletSnapshot);
@@ -2443,7 +2520,7 @@ const p2pkhWorkerRuntime = createP2pkhWorkerRuntime({
       assertCoordinatorUnitConstructible("p2pkh.coordinator-worker");
       if (!testDomainUnitReadiness) { if (!p2pkhWorkerRuntime.binding()) throw new Error("P2PKH Worker instance is unavailable"); p2pkhWorkerRuntime.binding()!.assertActive(); }
     },
-    session: () => ({ owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.sessionEpoch, unlocked: coordinatorState.vaultStatus === "unlocked" }),
+    session: () => ({ owner: coordinatorState.activePublicKeyHex, epoch: coordinatorState.runGeneration, unlocked: coordinatorState.vaultStatus === "unlocked" }),
     loadSettings: (owner) => loadP2pkhSettingForOwner(owner),
     effectiveFeeRate: network => wocWorkerRuntime.fees.snapshot()[network].effectiveSatoshisPerKb,
     walletState: () => testDomainUnitReadiness ? createWorkerWalletState() : p2pkhWorkerRuntime.binding()!.walletState,
@@ -2451,16 +2528,16 @@ const p2pkhWorkerRuntime = createP2pkhWorkerRuntime({
     crypto: (owner) => testDomainUnitReadiness ? vaultWorkerKeys.createWorkerActiveKeyCrypto(owner) : p2pkhWorkerRuntime.binding()!.crypto.createActiveKeyCrypto(),
     vaultStatus: () => coordinatorState.vaultStatus === "fatal" ? "locked" : coordinatorState.vaultStatus,
     snapshot: async (input, refresh) => {
-      const request = { ...input, expectedSessionEpoch: coordinatorState.sessionEpoch, clientId: "sat-subscription", requestId: generateRequestId() };
+      const request = { ...input, expectedRunGeneration: coordinatorState.runGeneration, clientId: "sat-subscription", requestId: generateRequestId() };
       const response = refresh
         ? await handleP2pkhUtxosRefresh(request.requestId, { ...request, kind: "p2pkh.utxos.refresh" })
         : await handleP2pkhUtxosGet(request.requestId, { ...request, kind: "p2pkh.utxos.get" });
-      return response.ack.status === "ok" ? { status: "ok", value: response.operationResult as P2pkhUtxoSnapshotResult, sessionEpoch: response.sessionEpoch } : response.ack;
+      return response.ack.status === "ok" ? { status: "ok", value: response.operationResult as P2pkhUtxoSnapshotResult, runGeneration: response.runGeneration } : response.ack;
     },
     broadcast: async (input) => {
-      const request = { ...input, expectedSessionEpoch: coordinatorState.sessionEpoch, clientId: "sat-subscription", requestId: generateRequestId(), kind: "p2pkh.broadcast" as const };
+      const request = { ...input, expectedRunGeneration: coordinatorState.runGeneration, clientId: "sat-subscription", requestId: generateRequestId(), kind: "p2pkh.broadcast" as const };
       const response = await handleP2pkhBroadcast(request.requestId, request);
-      return response.ack.status === "ok" ? { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch } : response.ack;
+      return response.ack.status === "ok" ? { status: "ok", value: response.operationResult, runGeneration: response.runGeneration } : response.ack;
     },
     subscribeUtxo: listener => p2pkhWorkerRuntime.subscribeUtxoSeq(listener),
     query: () => p2pkhWorkerRuntime.query() ?? p2pkhWocService,
@@ -2504,11 +2581,11 @@ async function registerCoordinatorTasks() {
   await domainFixtureInstaller?.();
   bindCoordinatorTaskUnitsToOwner();
   for (const runtime of backgroundWorkerRuntime.taskRuntimes.values()) scheduleRuntime(runtime);
-  publishTopicEvent("background.snapshot", { type: "background.snapshot.changed", sessionEpoch: coordinatorState.sessionEpoch, snapshots: getTaskSnapshots() });
+  publishTopicEvent("background.snapshot", { type: "background.snapshot.changed", runGeneration: coordinatorState.runGeneration, snapshots: getTaskSnapshots() });
   triggerImmediateSync(BACKGROUND_TRIGGER_REASON.INIT);
 }
 
-function generateEpoch(): SessionEpoch {
+function generateRunGeneration(): RunGeneration {
   return crypto.randomUUID();
 }
 
@@ -2532,8 +2609,8 @@ async function buildTopicBaselines(
 ): Promise<CoordinatorTopicBaseline[]> {
   const baselines: CoordinatorTopicBaseline[] = request.topics.flatMap((topic): CoordinatorTopicBaseline[] => {
     if (topic === "asset.data-changed") return [];
-    if (topic === "chain.fees") return [{ topic, baselineRevision: chainFeeRevision, sessionEpoch: coordinatorState.sessionEpoch,
-      snapshot: { topic, type: "chain.fees.changed", chainFeeRevision, sessionEpoch: coordinatorState.sessionEpoch, chainFees: wocWorkerRuntime.fees.snapshot() } }];
+    if (topic === "chain.fees") return [{ topic, baselineRevision: chainFeeRevision, runGeneration: coordinatorState.runGeneration,
+      snapshot: { topic, type: "chain.fees.changed", chainFeeRevision, runGeneration: coordinatorState.runGeneration, chainFees: wocWorkerRuntime.fees.snapshot() } }];
     if (topic === "chain.height") {
       if (!coordinatorSettingsNetwork) return [];
       // 链高度是公共链状态：新 Tab 拿到的 baseline 就是 Worker 当前读数；
@@ -2541,12 +2618,12 @@ async function buildTopicBaselines(
       return [{
         topic,
         baselineRevision: chainHeightRevision,
-        sessionEpoch: coordinatorState.sessionEpoch,
+        runGeneration: coordinatorState.runGeneration,
         snapshot: {
           topic: "chain.height" as const,
           type: "chain.height.changed" as const,
           chainHeightRevision,
-          sessionEpoch: coordinatorState.sessionEpoch,
+          runGeneration: coordinatorState.runGeneration,
           chainHeight: wocWorkerRuntime.snapshot(),
         },
       }];
@@ -2558,20 +2635,19 @@ async function buildTopicBaselines(
       // 本地介质永远「已配置」，可失败的原因只有冷启动结论本身。
       const cached = lastStorageState ?? {
         topic: "storage.state" as const, type: "storage.state.changed" as const,
-        storageRevision: baselineRevision, sessionEpoch: coordinatorState.sessionEpoch,
-        ...(coordinatorState.walletGeneration ? { walletGeneration: coordinatorState.walletGeneration } : {}),
+        storageRevision: baselineRevision, runGeneration: coordinatorState.runGeneration,
         ...(coordinatorAuthority.coordinatorAuthorityRecovery ? { authorityRecovery: coordinatorAuthority.coordinatorAuthorityRecovery } : {}),
         status: coordinatorStorageStatus(),
         summary: null,
       };
-      return [{ topic, baselineRevision, sessionEpoch: coordinatorState.sessionEpoch, snapshot: cached }];
+      return [{ topic, baselineRevision, runGeneration: coordinatorState.runGeneration, snapshot: cached }];
     }
     if (topic === "msfile.state") {
       const baselineRevision = msfileWorkerProjection.msfileRevision;
       // A fresh origin can subscribe before a wallet exists. The first live
       // projection supplies the network-specific state once the wallet is ready.
       if (msfileWorkerProjection.lastMsFileState) {
-        return [{ topic, baselineRevision, sessionEpoch: coordinatorState.sessionEpoch, snapshot: msfileWorkerProjection.lastMsFileState }];
+        return [{ topic, baselineRevision, runGeneration: coordinatorState.runGeneration, snapshot: msfileWorkerProjection.lastMsFileState }];
       }
       const baselineNetwork = coordinatorSettingsNetwork;
       if (!baselineNetwork) return [];
@@ -2579,7 +2655,7 @@ async function buildTopicBaselines(
       const baselineSeller = getMsFileSellerDefaults(baselineNetwork);
       const cached = {
         topic: "msfile.state" as const, type: "msfile.state.changed" as const,
-        msfileRevision: baselineRevision, sessionEpoch: coordinatorState.sessionEpoch,
+        msfileRevision: baselineRevision, runGeneration: coordinatorState.runGeneration,
         status: (coordinatorState.vaultStatus === "unlocked" ? "unconfigured" : "unavailable") as import("@keymaster/contracts").MsFileServiceStatus,
         supplierGeneration: 0, supplierCapabilities: {},
         ...baselineConcurrency,
@@ -2587,7 +2663,7 @@ async function buildTopicBaselines(
         sellerSettings: { ...baselineSeller, supportedArbiterPublicKeys: [] },
         sellerRuntimeStatus: coordinatorState.vaultStatus === "unlocked" ? "waiting-dependency" as const : "waiting-unlock" as const,
       };
-      return [{ topic, baselineRevision, sessionEpoch: coordinatorState.sessionEpoch, snapshot: cached }];
+      return [{ topic, baselineRevision, runGeneration: coordinatorState.runGeneration, snapshot: cached }];
     }
     if (topic === "sat.events") {
       const baselineRevision = satRevision;
@@ -2597,22 +2673,22 @@ async function buildTopicBaselines(
         topic: "sat.events" as const,
         type: "sat.events.changed" as const,
         satRevision: baselineRevision,
-        sessionEpoch: coordinatorState.sessionEpoch,
+        runGeneration: coordinatorState.runGeneration,
         event: { type: "noop" as const },
       };
-      return [{ topic, baselineRevision, sessionEpoch: coordinatorState.sessionEpoch, snapshot: cached }];
+      return [{ topic, baselineRevision, runGeneration: coordinatorState.runGeneration, snapshot: cached }];
     }
     if (topic === "channel.events") {
       const subscriptionStatuses = channelWorkerRuntime.channelSubscriptionStatusBaseline();
       return [{
         topic,
         baselineRevision: channelRevision,
-        sessionEpoch: coordinatorState.sessionEpoch,
+        runGeneration: coordinatorState.runGeneration,
         snapshot: {
           topic: "channel.events" as const,
           type: "channel.subscription.changed" as const,
           channelRevision,
-          sessionEpoch: coordinatorState.sessionEpoch,
+          runGeneration: coordinatorState.runGeneration,
           subscriptionStatuses,
         }
       }];
@@ -2622,13 +2698,13 @@ async function buildTopicBaselines(
       return [{
         topic,
         baselineRevision,
-        sessionEpoch: coordinatorState.sessionEpoch,
+        runGeneration: coordinatorState.runGeneration,
         snapshot: {
           topic: "worker.units" as const,
           type: "coordinator.worker-units.changed" as const,
           authorityInstanceId: coordinatorAuthority.coordinatorAuthorityInstanceId,
           workerUnitRevision: baselineRevision,
-          sessionEpoch: coordinatorState.sessionEpoch,
+          runGeneration: coordinatorState.runGeneration,
           units: coordinatorRuntimeUnitSnapshots(),
         },
       }];
@@ -2638,15 +2714,15 @@ async function buildTopicBaselines(
       ? (() => {
         const sessionProjection = readSessionProjection();
         return {
-          topic, type: "session.state.changed" as const, sessionRevision: baselineRevision, sessionEpoch: coordinatorState.sessionEpoch, cause: "bootstrap" as const, vaultStatus: sessionProjection.vaultStatus,
+          topic, type: "session.state.changed" as const, sessionRevision: baselineRevision, runGeneration: coordinatorState.runGeneration, cause: "bootstrap" as const, vaultStatus: sessionProjection.vaultStatus,
           screenMasked: sessionProjection.screenMasked, screenMaskTotalMs: sessionProjection.screenMaskTotalMs, screenMaskStartedAtMs: sessionProjection.screenMaskStartedAtMs, activePublicKeyHex: sessionProjection.activePublicKeyHex ?? null,
-          ...(sessionProjection.activeKeyIdentity ? { activeKeyIdentity: sessionProjection.activeKeyIdentity } : {}), runGeneration: sessionProjection.runGeneration, ...(sessionProjection.walletGeneration ? { walletGeneration: sessionProjection.walletGeneration } : {}), autoLockTimeoutMs: sessionProjection.autoLockTimeoutMs,
+          ...(sessionProjection.activeKeyIdentity ? { activeKeyIdentity: sessionProjection.activeKeyIdentity } : {}), ...(sessionProjection.autoLockTimeoutMs !== undefined ? { autoLockTimeoutMs: sessionProjection.autoLockTimeoutMs } : {}),
           ...(sessionProjection.authorityRecovery ? { authorityRecovery: sessionProjection.authorityRecovery } : {}),
           ...(sessionProjection.storageIoOwnerPeer ? { storageIoOwnerPeer: sessionProjection.storageIoOwnerPeer } : {}),
         };
       })()
-      : { topic, type: "background.snapshot.changed" as const, backgroundSnapshotRevision: baselineRevision, sessionEpoch: coordinatorState.sessionEpoch, snapshots: getTaskSnapshots(), scheduleSettings: coordinatorState.scheduleSettings };
-    return [{ topic, baselineRevision, sessionEpoch: coordinatorState.sessionEpoch, snapshot }];
+      : { topic, type: "background.snapshot.changed" as const, backgroundSnapshotRevision: baselineRevision, runGeneration: coordinatorState.runGeneration, snapshots: getTaskSnapshots(), scheduleSettings: coordinatorState.scheduleSettings };
+    return [{ topic, baselineRevision, runGeneration: coordinatorState.runGeneration, snapshot }];
   });
 
   return baselines;
@@ -2675,7 +2751,7 @@ function storageErrorResponse(requestId: string, error: unknown): CoordinatorRes
     : undefined;
   return {
     requestId,
-    sessionEpoch: coordinatorState.sessionEpoch,
+    runGeneration: coordinatorState.runGeneration,
     ack: {
       status: "error",
       message: error instanceof Error ? error.message : String(error),
@@ -2693,7 +2769,7 @@ function disconnectedClientResponse(requestId: string): CoordinatorResponse {
 // ============================================================
 
 const channelWorkerRuntime = createChannelWorkerRuntime({
-  session: () => ({ vaultStatus: coordinatorState.vaultStatus, sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
+  session: () => ({ vaultStatus: coordinatorState.vaultStatus, runGeneration: coordinatorState.runGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   runtime: { current: () => satWorkerLifecycle.current(), ensure: () => ensureSatRuntime() },
   io: { run: (operation, signal, execute, options) => withCoordinatorFinalIoLease(operation, signal, execute, { ...options, auditOperation: options.auditOperation }) },
   admission: { disconnected: peerId => revokedCoordinatorPeerIds.has(peerId), response: disconnectedClientResponse },
@@ -2704,7 +2780,7 @@ const channelWorkerRuntime = createChannelWorkerRuntime({
   related: {
     prune(now) {
       for (const [messageId, request] of msfileBitfsBuyerRequests) {
-        if (request.expiresAtMs <= now || request.ownerSessionEpoch !== coordinatorState.sessionEpoch) {
+        if (request.expiresAtMs <= now || request.ownerRunGeneration !== coordinatorState.runGeneration) {
           msfileBitfsBuyerRequests.delete(messageId); msfileBitfsBuyerOfferCounts.delete(messageId);
         }
       }
@@ -2799,13 +2875,16 @@ function enqueueCoordinatorRequest(request: CoordinatorClientRequest, actualClie
 async function executeProcessRequest(request: CoordinatorClientRequest, actualClientId: string, requestSignal?: AbortSignal): Promise<CoordinatorResponse> {
   const requestId = "requestId" in request ? request.requestId : generateRequestId();
   const route = coordinatorRequestRoutes.get(request.kind);
-  if (!route) return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "validation-error", message: "Unknown request kind" } };
+  if (!route) return { requestId, runGeneration: coordinatorState.runGeneration, ack: { status: "validation-error", message: "Unknown request kind" } };
   const call = { peerId: actualClientId, requestId, signal: requestSignal };
   if (requestSignal?.aborted || revokedCoordinatorPeerIds.has(actualClientId)) return disconnectedClientResponse(requestId);
   const policy = route.policy(request);
-  if (policy.validateEpoch && "expectedSessionEpoch" in request && request.expectedSessionEpoch !== coordinatorState.sessionEpoch && request.expectedSessionEpoch !== "boot" && request.expectedSessionEpoch !== "locked") {
+  // "boot" 是客户端首个权威快照到达前的占位值：仅放行到处理器复核
+  // （解锁/初始化路径），处理器仍按 vaultStatus 与身份 fail-closed，
+  // 占位值本身不签发任何业务权限。已退役的真实代次一律 stale-epoch。
+  if (policy.validateEpoch && "expectedRunGeneration" in request && request.expectedRunGeneration !== coordinatorState.runGeneration && request.expectedRunGeneration !== "boot") {
     const evidence = await route.stale?.(request, call);
-    return evidence ?? { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "stale-epoch" } };
+    return evidence ?? { requestId, runGeneration: coordinatorState.runGeneration, ack: { status: "stale-epoch" } };
   }
   try { return await route.execute(request, call); }
   catch (error) { markStorageIoFailure(error); return storageErrorResponse(requestId, error); }
@@ -2813,7 +2892,7 @@ async function executeProcessRequest(request: CoordinatorClientRequest, actualCl
 
 async function processRequestCore(request: CoordinatorClientRequest, actualClientId = (request as { clientId?: string }).clientId ?? "unknown", requestSignal?: AbortSignal): Promise<CoordinatorResponse> {
   const requestId = "requestId" in request ? request.requestId : generateRequestId();
-  if (walletResetting) return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "error", code: "storage_unavailable", message: "Wallet runtime is restarting after reset" } };
+  if (walletResetting) return { requestId, runGeneration: coordinatorState.runGeneration, ack: { status: "error", code: "storage_unavailable", message: "Wallet runtime is restarting after reset" } };
   if (revokedCoordinatorPeerIds.has(actualClientId) || requestSignal?.aborted) return disconnectedClientResponse(requestId);
   const policy = coordinatorRequestRoutes.get(request.kind)?.policy(request);
   if (coordinatorAuthority.retiringForUpgrade && !policy?.cleanupOnly) {
@@ -2860,22 +2939,22 @@ async function processRequest(request: CoordinatorClientRequest, actualClientId 
  */
 async function completeUnlockedBinding(cause: SessionStateEvent["cause"] = "unlock"): Promise<void> {
   const publicKeyHex = coordinatorState.activePublicKeyHex;
-  const bindingEpoch = coordinatorState.sessionEpoch;
+  const bindingEpoch = coordinatorState.runGeneration;
   if (!publicKeyHex) throw storageUnavailableError("Unlocked wallet has no active key");
   try {
     await ensureCoordinatorUpgradeSession();
-    // lifecycle.unlock 已推进 sessionEpoch。旧设置快照与 Protocol K-V 的 fence
+    // lifecycle.unlock 已推进 runGeneration。旧设置快照与 Protocol K-V 的 fence
     // 必须继续拒绝旧句柄；在恢复业务单元之前按新代际重新装配，不能捕获 stale
     // 后重试旧句柄，也不能移除底层世代校验。
     if (!platformArtifactsMatch()) {
       await installPluginStorageBinding();
       await loadCoordinatorMeta();
-      if (coordinatorState.sessionEpoch !== bindingEpoch) throw storageUnavailableError("Wallet unlock was revoked during platform storage binding");
+      if (coordinatorState.runGeneration !== bindingEpoch) throw storageUnavailableError("Wallet unlock was revoked during platform storage binding");
     }
     noteBusinessRunStarted();
     bindCoordinatorTaskUnitsToOwner();
     await reconcileCoordinatorRuntime();
-    if (coordinatorState.sessionEpoch !== bindingEpoch || coordinatorState.vaultStatus !== "unlocked") throw storageUnavailableError("Wallet unlock was revoked during runtime binding");
+    if (coordinatorState.runGeneration !== bindingEpoch || coordinatorState.vaultStatus !== "unlocked") throw storageUnavailableError("Wallet unlock was revoked during runtime binding");
     // 批次在 reconcile 之后开启：观察本轮加载的最新收敛结果，避免把
     // reconcile 之前的阻塞/就绪旧态当成本轮结束而提前结算。
     startBusinessLoadBatch();
@@ -2888,12 +2967,20 @@ async function completeUnlockedBinding(cause: SessionStateEvent["cause"] = "unlo
   backgroundWorkerRuntime.resume("Vault is locked");
   triggerImmediateSync(BACKGROUND_TRIGGER_REASON.UNLOCK);
   publishSessionState(cause);
+  // 发布激活后关闭装配窗口；关闭失败不回滚已激活运行（Leader 的激活观察
+  // 会使该对永久失去窗口资格），仅记录诊断。
+  await sqliteDbClient.endAssemblyForPublicKey?.(publicKeyHex, bindingEpoch)
+    .catch((cause) => console.error("Coordinator assembly window close failed", cause));
+  // 激活信号：装配窗口关闭后递增并再发布 Worker 钱包状态，业务单元据此
+  // 执行装配期禁写的启动恢复（此时 Leader 侧窗口快照已同步到激活态）。
+  coordinatorState.activationSignal += 1;
+  workerWalletState.publish();
   void ensureSatRuntime()
     .then((runtime) => channelWorkerRuntime.ensureChannelSubscriptionMux(runtime))
     .catch((error) => console.warn("[channel] owner runtime startup deferred", error instanceof Error ? error.message : String(error)));
   publishTopicEvent("background.snapshot", {
     type: "background.snapshot.changed",
-    sessionEpoch: coordinatorState.sessionEpoch,
+    runGeneration: coordinatorState.runGeneration,
     snapshots: getTaskSnapshots(),
   });
   resetAutoLockTimer();
@@ -2911,10 +2998,10 @@ async function completeUnlockedBinding(cause: SessionStateEvent["cause"] = "unlo
 /**
  * lifecycle 的授权撤销回调。
  *
- * 锁定与重置都必须先走这里：把授权、任务和 Connect 运行绑定一起撤销，
+ * 锁定、重置与退出都必须先走这里：把授权、任务和 Connect 运行绑定一起撤销，
  * 让已经拿到句柄的迟到写入在任何数据检查之前就被拒绝。
  */
-function revokeWalletGrants(reason: "lock" | "reset"): void {
+function revokeWalletGrants(reason: "lock" | "reset" | "exit"): void {
   if (reason === "reset") { abandonWalletRuntime(); return; }
   releaseMsfileRuntime(reason);
   // 授权已经撤销，不能让退出依赖旧存储句柄写入或旧身份签名。
@@ -2926,15 +3013,16 @@ function revokeWalletGrants(reason: "lock" | "reset"): void {
   stopCoordinatorOwnerWorkerUnits();
 }
 
-/** 建立新会话的运行绑定；Coordinator 侧 grant 与存储绑定都读这几个字段。 */
-function establishWalletSession(input: {
-  sessionEpoch: string;
-  walletGeneration: string;
-  publicKeyHex: string;
-}): void {
-  coordinatorState.walletGeneration = input.walletGeneration;
-  coordinatorState.sessionEpoch = input.sessionEpoch;
+/**
+ * 建立新钱包运行的权威转换入口：每次建立都换代（即使复用原 Worker 与同一把
+ * Key，也不继承上一次运行的授权），并登记存储公钥。返回本次运行代次供 Vault
+ * 把私钥副本与随后发布的快照绑定到同一运行。
+ */
+function establishWalletSession(input: { publicKeyHex: string }): string {
+  rotateCoordinatorRunGeneration();
+  coordinatorState.storagePublicKeyHex = input.publicKeyHex;
   coordinatorState.activePublicKeyHex = input.publicKeyHex;
+  return coordinatorState.runGeneration;
 }
 
 async function handleLock(
@@ -2943,7 +3031,7 @@ async function handleLock(
   peerId: string,
 ): Promise<CoordinatorResponse> {
   maskWalletScreen();
-  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
+  return { requestId, runGeneration: coordinatorState.runGeneration, ack: { status: "accepted" } };
 }
 
 /**
@@ -2953,13 +3041,16 @@ async function handleLock(
  * 本浏览器本 Origin 的单实例，锁定是完全的内存态迁移。
  */
 /** 真实运行终止：用于失败恢复或身份退出，不由页面遮罩触发。 */
-function closeWalletRuntime(reason: string): Promise<void> {
+function closeWalletRuntime(reason: string, options?: { deferLockPublish?: boolean }): Promise<void> {
   if (runtimeExitCleanup) return runtimeExitCleanup();
+  // 退出前捕获旧运行绑定（公钥+代次），排空后显式撤销（见 storage drain）。
+  const exitingPublicKeyHex = coordinatorState.storagePublicKeyHex || coordinatorState.activePublicKeyHex || "";
+  const exitingRunGeneration = coordinatorState.runGeneration;
   screenMasked = false;
   screenMaskTotalMs = 0;
   screenMaskStartedAtMs = undefined;
   screenMaskRevision += 1;
-  coordinatorState.sessionEpoch = generateEpoch();
+  rotateCoordinatorRunGeneration();
   coordinatorState.vaultStatus = "locked";
   coordinatorState.activePublicKeyHex = undefined;
   vaultWorkerKeys.dropActivePrivateKey();
@@ -2976,7 +3067,9 @@ function closeWalletRuntime(reason: string): Promise<void> {
   discardCurrentStorageBinding();
   stopCoordinatorOwnerWorkerUnits();
   closeCoordinatorUpgradeSession(reason);
-  publishSessionState("lock");
+  // 退出路径延迟锁定发布：只在 Key 删除提交后发布 exit-wallet 一次，
+  // 避免页面经历 unlocked -> locked -> uninitialized 双 transition。
+  if (!options?.deferLockPublish) publishSessionState("lock");
   let firstConnectionAttempt = true;
   let terminalCleanupFailure: RuntimeRestartRequiredError | undefined;
   const cleanup = createRuntimeExit([
@@ -2989,7 +3082,31 @@ function closeWalletRuntime(reason: string): Promise<void> {
       }
       await satWorkerLifecycle.retryCleanup();
     } },
-    { label: "storage drain", run: () => Promise.resolve() },
+    { label: "storage drain", run: async () => {
+      // 真实排空：先等本轮撤权清理与后台完成收敛（已接受写入在此期间完成
+      // 或以原错误收口），再显式撤销旧运行的 SQLite 绑定——Leader 终止
+      // DB Worker 并记录撤销对，发布延迟窗口内迟到的旧代次请求同样被拒；
+      // 尚未落盘的在途事务由 SQLite 原子性保证整笔回滚，不留半写。
+      // 撤销未确认不得静默当作成功：有限次重试后上抛，由退出收敛路径
+      // 按启动库实际状态发布 locked/uninitialized（旧对同时被快照代次
+      // 与激活记忆双重拒绝，不会因本次失败恢复业务权）。
+      await Promise.allSettled([...revocations, backgroundCompletions]);
+      if (exitingPublicKeyHex) {
+        const revoke = sqliteDbClient.revokeForPublicKey;
+        if (!revoke) throw new Error("SQLite binding revocation is unavailable");
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            await revoke.call(sqliteDbClient, exitingPublicKeyHex, exitingRunGeneration);
+            lastError = undefined;
+            break;
+          } catch (cause) {
+            lastError = cause;
+          }
+        }
+        if (lastError) throw lastError;
+      }
+    } },
     { label: "background tasks", run: async () => { await Promise.allSettled(backgroundCompletions); } },
     { label: "runtime instances", run: async () => {
       if (terminalCleanupFailure) throw terminalCleanupFailure;
@@ -3046,7 +3163,7 @@ const p2pkhWorkerSettings = createWorkerP2pkhSettings({
   admission: { available: isCoordinatorProductRegistered, blocked: coordinatorProductBlockedResponse },
   network: () => vaultWorkerKeys.requireCoordinatorNetworkIdentity().bsvNetwork,
   settings: settingsService,
-  session: () => ({ sessionEpoch: coordinatorState.sessionEpoch, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
+  session: () => ({ runGeneration: coordinatorState.runGeneration, activePublicKeyHex: coordinatorState.activePublicKeyHex }),
   projection: coordinatorMeta,
   beforeWrite: () => {
     if (testFailNextP2pkhSettingWrite) {
@@ -3112,8 +3229,8 @@ async function handleSettingsResetAll(requestId: string): Promise<CoordinatorRes
   backgroundWorkerRuntime.applyIntervals({});
   wocWorkerRuntime.fees.changed();
   publishSessionState("autolock-settings");
-  publishTopicEvent("background.snapshot", { type: "background.snapshot.changed", sessionEpoch: coordinatorState.sessionEpoch, snapshots: backgroundWorkerRuntime.snapshots() });
-  return { requestId, sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "accepted" } };
+  publishTopicEvent("background.snapshot", { type: "background.snapshot.changed", runGeneration: coordinatorState.runGeneration, snapshots: backgroundWorkerRuntime.snapshots() });
+  return { requestId, runGeneration: coordinatorState.runGeneration, ack: { status: "accepted" } };
 }
 
 const settingsResetRoute = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "settings.resetAll" }>>({
@@ -3171,7 +3288,6 @@ function buildSnapshot(): CoordinatorBootstrapSnapshot {
     authorityInstanceId: coordinatorAuthority.coordinatorAuthorityInstanceId,
     runGeneration: projection.runGeneration,
     buildId: COORDINATOR_BUILD_ID,
-    sessionEpoch: coordinatorState.sessionEpoch,
     vaultStatus: projection.vaultStatus,
     screenMasked: projection.screenMasked,
     screenMaskTotalMs: projection.screenMaskTotalMs,
@@ -3180,7 +3296,6 @@ function buildSnapshot(): CoordinatorBootstrapSnapshot {
     ...(projection.activeKeyIdentity ? { activeKeyIdentity: projection.activeKeyIdentity } : {}),
     // 钱包身份世代：单 Key 模型下没有 selectedPublicKeyHex（没有可切换的
     // Key），页面只用它判断重置/重新初始化后旧授权是否已经失效。
-    ...(projection.walletGeneration ? { walletGeneration: projection.walletGeneration } : {}),
     ...(projection.authorityRecovery ? { authorityRecovery: projection.authorityRecovery } : {}),
     coordinatorWorkerUnits: coordinatorRuntimeUnitSnapshots(),
     coordinatorWorkerUnitSnapshotRevision: coordinatorRuntimeUnitRevision(),
@@ -3209,7 +3324,7 @@ function publishTopicEvent(topic: CoordinatorTopic, event: any): CoordinatorTopi
     ...(vaultWorkerKeys.coordinatorActiveKeySummary() ? { networkIdentity: { bsvNetwork: vaultWorkerKeys.coordinatorActiveKeySummary()!.bsvNetwork, publicKeyHex: vaultWorkerKeys.coordinatorActiveKeySummary()!.publicKeyHex } } : {}),
     topic,
     ...(topic === "session.state" ? { sessionRevision: ++sessionRevision } : topic === "background.snapshot" ? { backgroundSnapshotRevision: ++backgroundSnapshotRevision } : topic === "chain.fees" ? { chainFeeRevision: ++chainFeeRevision } : topic === "chain.height" ? { chainHeightRevision: ++chainHeightRevision } : topic === "storage.state" ? { storageRevision: event.storageRevision } : topic === "msfile.state" ? { msfileRevision: event.msfileRevision } : topic === "sat.events" ? { satRevision: event.satRevision } : topic === "channel.events" ? { channelRevision: ++channelRevision } : topic === "worker.units" ? { workerUnitRevision: event.workerUnitRevision ?? coordinatorRuntimeUnitRevision() } : { assetDataRevision: ++assetDataRevision }),
-    sessionEpoch: coordinatorState.sessionEpoch,
+    runGeneration: coordinatorState.runGeneration,
     ...(topic === "background.snapshot"
       ? {
         scheduleSettings: coordinatorState.scheduleSettings,
@@ -3260,7 +3375,7 @@ const vaultWorkerRuntime = createVaultWorkerRuntime({
   activeCrypto: async (owner, scope) => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner, scope),
   cryptoRpc: {
     authorize: call => { requireCoordinatorSessionPeer(call); },
-    identity: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", publicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch }),
+    identity: () => ({ unlocked: coordinatorState.vaultStatus === "unlocked", publicKeyHex: coordinatorState.activePublicKeyHex, runGeneration: coordinatorState.runGeneration }),
     keySession: { hasKey: vaultWorkerKeys.hasActiveWalletCrypto, execute: vaultWorkerKeys.executeActiveWalletCrypto },
     withIoLease: (signal, execute) => withCoordinatorFinalIoLease("write", signal, execute, {
       auditOperation: "service.crypto.sign",
@@ -3322,9 +3437,7 @@ function coordinatorSessionExposureIdentity(): string {
   return [
     coordinatorAuthority.coordinatorAuthorityInstanceId,
     coordinatorAuthority.coordinatorHandoverGeneration,
-    coordinatorState.sessionEpoch,
     coordinatorState.runGeneration,
-    coordinatorState.walletGeneration,
   ].join("\u0000");
 }
 
@@ -3472,7 +3585,7 @@ async function openCoordinatorSession(
     if (state.sessionOpen && state.status === "open"
       && state.sessionBinding?.leaseId === request.leaseId) {
       return Promise.resolve({
-        sessionEpoch: coordinatorState.sessionEpoch,
+        runGeneration: coordinatorState.runGeneration,
         ack: { status: "ok" as const },
         operationResult: { ...buildSnapshot(), sessionBinding: state.sessionBinding },
       });
@@ -3502,7 +3615,7 @@ async function openCoordinatorSession(
       signal: call.signal,
       binding: {
         peerGeneration: generation,
-        sessionEpoch: coordinatorState.sessionEpoch,
+        runGeneration: coordinatorState.runGeneration,
         leaseId: request.leaseId,
       },
     };
@@ -3546,7 +3659,7 @@ async function openCoordinatorSession(
         notifyCoordinatorStorageIoHandoff(storageIoOwner);
         publishSessionState("storage-owner", true);
         return {
-          sessionEpoch: coordinatorState.sessionEpoch,
+          runGeneration: coordinatorState.runGeneration,
           ack: { status: "ok" },
           operationResult: { ...buildSnapshot(), sessionBinding: state.sessionBinding },
         };
@@ -3610,17 +3723,17 @@ async function handleCoordinatorRpc(
     } else if (request.kind === "session.close") {
       coordinatorSessionClosed(peerId, {
         peerGeneration: request.peerGeneration,
-        sessionEpoch: request.sessionEpoch,
+        runGeneration: request.runGeneration,
         leaseId: request.leaseId,
       });
       if (state.devLogSessionId !== undefined) {
         state.devLogSessionId = undefined;
         refreshDevLogAssociations();
       }
-      response = coordinatorRpcResponse(request, { sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "ok" } });
+      response = coordinatorRpcResponse(request, { runGeneration: coordinatorState.runGeneration, ack: { status: "ok" } });
     } else if (request.kind === "session.activity") {
       handleActivity();
-      response = coordinatorRpcResponse(request, { sessionEpoch: coordinatorState.sessionEpoch, ack: { status: "ok" } });
+      response = coordinatorRpcResponse(request, { runGeneration: coordinatorState.runGeneration, ack: { status: "ok" } });
     } else {
       const fullRequest = coordinatorRequestFromRpc(request as CoordinatorRpcCommandRequest, call);
       const businessRequest = (businessDiagnostic
@@ -3844,10 +3957,9 @@ export function coordinatorHostOptions() {
       return {
         ...(unit ? { productId: unit.productId, scopeKind: unit.scopeKind } : {}),
         ...(unit?.scopeKind === "owner-session" && coordinatorState.activePublicKeyHex
-          ? { ownerPublicKeyHex: coordinatorState.activePublicKeyHex, sessionEpoch: coordinatorState.sessionEpoch }
+          ? { ownerPublicKeyHex: coordinatorState.activePublicKeyHex, runGeneration: coordinatorState.runGeneration }
           : {}),
         // 本地介质没有桶世代：运行单元的身份由钱包世代与会话世代决定。
-        ...(coordinatorState.walletGeneration ? { walletGeneration: coordinatorState.walletGeneration } : {}),
       };
     },
   };
@@ -3958,6 +4070,7 @@ async function initializeCoordinator(skipStorageBootstrap = false, propagateFail
   }
 }
 
+
 async function initializeCoordinatorInternal(skipStorageBootstrap = false, propagateFailure = false, peerId?: string): Promise<void> {
   // 必须先取得 Keymaster 自己的跨 Worker authority，再触碰任何持久化对象。
   try {
@@ -4013,12 +4126,12 @@ async function initializeCoordinatorInternal(skipStorageBootstrap = false, propa
         vaultWalletWorker.storageColdStartState = coldStart;
         switch (coldStart?.state) {
           case "ready":
-            coordinatorState.walletGeneration = coldStart.walletGeneration ?? coordinatorState.walletGeneration;
+            coordinatorState.storagePublicKeyHex = coldStart.key?.publicKeyHex ?? coordinatorState.storagePublicKeyHex;
             coordinatorState.vaultStatus = "locked";
             coordinatorState.activePublicKeyHex = undefined;
             break;
           case "uninitialized":
-            coordinatorState.walletGeneration = "";
+            coordinatorState.storagePublicKeyHex = "";
             coordinatorState.vaultStatus = "uninitialized";
             break;
           case "corrupt":
@@ -4029,7 +4142,7 @@ async function initializeCoordinatorInternal(skipStorageBootstrap = false, propa
               coldStart.reason ?? "Local wallet data is unusable",
             );
           default:
-            coordinatorState.walletGeneration = "";
+            coordinatorState.storagePublicKeyHex = "";
             coordinatorState.vaultStatus = "uninitialized";
             break;
         }
@@ -4162,7 +4275,7 @@ export function coordinatorTestingPorts(): CoordinatorTestingPorts {
     get ensureSatRuntime() { return ensureSatRuntime; },
     get ensurePluginStorageBinding() { return ensurePluginStorageBinding; },
     get executeTask() { return executeTask; },
-    get generateEpoch() { return generateEpoch; },
+    get generateRunGeneration() { return generateRunGeneration; },
     get runtimeClosing() { return runtimeClosing; },
     set runtimeClosing(value: typeof runtimeClosing) { runtimeClosing = value; },
     get handleActivity() { return handleActivity; },
@@ -4305,7 +4418,7 @@ export interface CoordinatorTestingPorts {
   ensureSatRuntime: typeof ensureSatRuntime;
   ensurePluginStorageBinding: typeof ensurePluginStorageBinding;
   executeTask: typeof executeTask;
-  generateEpoch: typeof generateEpoch;
+  generateRunGeneration: typeof generateRunGeneration;
   runtimeClosing: Promise<void> | undefined;
   handleActivity: typeof handleActivity;
   handleAutolockSettingsUpdate: typeof handleAutolockSettingsUpdate;

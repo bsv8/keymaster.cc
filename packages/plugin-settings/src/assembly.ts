@@ -10,7 +10,7 @@ export async function openWalletSettings(client: SqliteDomainClient, network: ()
   let closed = false;
   const listeners = new Set<() => void>();
   const core = createSettingsServiceCore({
-    network, repository: openSettingsRepository(client),
+    network, repository: openSettingsRepository(client, network),
     assertActive() { if (closed) throw new Error("Settings storage closed"); },
     emitStream() { for (const notify of listeners) notify(); },
   });

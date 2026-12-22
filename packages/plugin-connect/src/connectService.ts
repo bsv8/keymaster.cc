@@ -709,7 +709,7 @@ export class ConnectServiceImpl implements ConnectService {
   private channelRuntimeUnsubscribe: (() => void) | undefined;
   private chainHeightUnsubscribe: (() => void) | undefined;
   private readonly channelQuotaBySessionId: Map<string, { publishes: number[]; bytes: Array<{ at: number; size: number }>; inFlight: number }> = new Map();
-  private channelSessionEpoch = 0;
+  private channelRunGeneration = 0;
   /** 协议绑定/在途关联只由独立 Receiver 持有；本类只保存业务执行记录。 */
   private readonly receiver: KeymasterConnectReceiver;
   /** 活动记录关联：Receiver 请求上下文 → 操作记录 ID（请求先落盘，结果按此回填）。 */
@@ -724,9 +724,14 @@ export class ConnectServiceImpl implements ConnectService {
   private readonly directRequests = new Set<ReceiverRequest>();
   private readonly streamFollows = new Map<string, { streamId: string; mode: "live" | "replay" }>();
 
-  private assertWalletGeneration(rec: RequestRecord): void {
+  private assertWalletRunCurrent(rec: RequestRecord): void {
     const lifecycle = this.deps.walletState.snapshot();
-    if (!rec.walletGeneration || lifecycle.walletGeneration !== rec.walletGeneration || lifecycle.runGeneration !== rec.runGeneration) {
+    // 运行隔离只看统一运行代次；钱包身份由接收记录的 networkIdentity 与当前
+    // 解锁身份核对。`walletGeneration` 仅是外部接收器仍要求的兼容字段
+    // （值为钱包身份字符串），不再作为持久代次参与判定。
+    if (!rec.runGeneration || lifecycle.status !== "unlocked" || lifecycle.runGeneration !== rec.runGeneration
+      || lifecycle.activePublicKeyHex?.toLowerCase() !== rec.protocol.networkIdentity.publicKeyHex.toLowerCase()
+      || lifecycle.activeKeyIdentity?.bsvNetwork !== rec.protocol.networkIdentity.bsvNetwork) {
       throw new ProtocolValidationError("connection_expired", "Wallet connection expired; reconnect explicitly");
     }
   }
@@ -769,7 +774,15 @@ export class ConnectServiceImpl implements ConnectService {
       peer: () => this.bootModeValue === "appView"
         ? { mode: "appView", origin: this.currentAppViewContext?.appOrigin ?? "", source: this.currentAppClientSource }
         : { mode: "popup", source: this.getOpener() },
-      lifecycle: () => { const snapshot = deps.walletState.snapshot(); return { walletGeneration: snapshot.walletGeneration, runGeneration: snapshot.runGeneration }; },
+      lifecycle: () => {
+        const snapshot = deps.walletState.snapshot();
+        return {
+          walletGeneration: snapshot.activeKeyIdentity && snapshot.activePublicKeyHex
+            ? `${snapshot.activeKeyIdentity.bsvNetwork}:${snapshot.activePublicKeyHex.toLowerCase()}`
+            : "",
+          runGeneration: snapshot.runGeneration,
+        };
+      },
       identity: async () => {
         const key = await deps.vault.getCurrentKey();
         if (!key) throw new Error("Wallet identity is not ready");
@@ -794,7 +807,7 @@ export class ConnectServiceImpl implements ConnectService {
     this.chainHeightUnsubscribe = deps.chainHeight?.subscribe(snapshot => {
       if (!snapshot.available || deps.runtimeSignal?.aborted || deps.vault.status() !== "unlocked") return;
       for (const [source, context] of this.channelSessionBySource) {
-        if (context.epoch === this.channelSessionEpoch) this.postChainHeight(source, context.origin, context.networkIdentity, snapshot);
+        if (context.epoch === this.channelRunGeneration) this.postChainHeight(source, context.origin, context.networkIdentity, snapshot);
       }
     });
   }
@@ -890,7 +903,7 @@ export class ConnectServiceImpl implements ConnectService {
     this.channelSessionBySource.clear();
     this.channelSubscriptionsBySessionId.clear();
     this.channelQuotaBySessionId.clear();
-    this.channelSessionEpoch++;
+    this.channelRunGeneration++;
     // 1. 先 clearInterval 所有 timer，避免旧会话的 setInterval 继续跑回调。
     this.timersByRecordId.forEach((t) => clearInterval(t.tickHandle));
     this.timersByRecordId.clear();
@@ -949,7 +962,7 @@ export class ConnectServiceImpl implements ConnectService {
     this.channelSessionBySource.clear();
     this.channelSubscriptionsBySessionId.clear();
     this.channelQuotaBySessionId.clear();
-    this.channelSessionEpoch++;
+    this.channelRunGeneration++;
     const sessionIds = new Set<string>();
     for (const rec of this.requestsByRecordId.values()) {
       if (rec.walletPublicKeyHex) sessionIds.add(rec.walletPublicKeyHex);
@@ -1243,7 +1256,7 @@ export class ConnectServiceImpl implements ConnectService {
     const rec = this.resolveRecordForConfirm(recordId);
     if (!rec || rec.phase !== "confirming") return;
     try {
-      this.assertWalletGeneration(rec);
+      this.assertWalletRunCurrent(rec);
       this.receiver.assertCurrent(rec.protocol);
     } catch (error) {
       this.clearConfirmTimeout(rec.recordId);
@@ -1635,7 +1648,7 @@ export class ConnectServiceImpl implements ConnectService {
     if (rec.method !== "connect.login") return;
     if (rec.phase !== "waiting_unlock_manual" && rec.phase !== "confirming") return;
     if (rec.connectAuthSubmittedAt) return;
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     const ownerPublicKeyHex = rec.connectLoginWallet?.publicKeyHex;
     if (!ownerPublicKeyHex || ownerPublicKeyHex.toLowerCase() !== rec.networkIdentity.publicKeyHex) return;
     // 解锁属于完整钱包入口；连接确认不再解密或重复验证密码。
@@ -1643,7 +1656,7 @@ export class ConnectServiceImpl implements ConnectService {
     rec.connectAuthSubmittedAt = Date.now();
     // 失效或已取消的申请不能重新进入执行队列。
     if (rec.cancelRequested || (rec.phase !== "waiting_unlock_manual" && rec.phase !== "confirming")) return;
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     // 关键（施工单 2026-06-28 002 硬切换）：login record 在用户点确认时
     // 立即把 ownerPublicKeyHex 落到 rec；executeConnectLogin 之后建的
     // session record 与该 ownerPublicKeyHex 一致。
@@ -1702,7 +1715,7 @@ export class ConnectServiceImpl implements ConnectService {
     try { url = new URL(input.appUrl); } catch { throw new LaunchAppViewError("invalid_app_config", "Invalid App URL"); }
     if (!["https:", "http:"].includes(url.protocol) || url.origin !== input.appOrigin || url.origin === (this.deps.walletOrigin ?? window.location.origin)) throw new LaunchAppViewError("invalid_app_config", "Invalid App origin");
     const lifecycle = this.deps.walletState.snapshot();
-    const launchKey = JSON.stringify([lifecycle.walletGeneration, lifecycle.runGeneration, lifecycle.sessionEpoch,
+    const launchKey = JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.activeKeyIdentity?.bsvNetwork, lifecycle.runGeneration,
       input.expectedAppPublicKeyHex ? `app:${input.expectedAppPublicKeyHex.toLowerCase()}` : `url:${url.href}`]);
     const reusedResult = (appUrl: string, external?: boolean): LaunchAppViewResult => ({ appViewOpened: true, reused: true, ...(external ? { reusedExternal: true as const } : {}), appUrl,
       networkIdentity: projectNetworkIdentity(wallet.identity), walletPublicKeyHex: wallet.identity.publicKeyHex });
@@ -2757,7 +2770,7 @@ export class ConnectServiceImpl implements ConnectService {
       // 单 Key 本地钱包：候选列表最多只有一个元素——当前唯一 Key。
       // connect.login 不再让用户在多把 Key 之间选择。
       const current = await this.publicOwnerKey(rec.networkIdentity);
-      this.assertWalletGeneration(rec);
+      this.assertWalletRunCurrent(rec);
       rec.connectAuthBackend = "software";
       rec.connectLoginWallet = current
         ? { publicKeyHex: current.publicKeyHex, label: current.label }
@@ -2900,7 +2913,7 @@ export class ConnectServiceImpl implements ConnectService {
       this.channelSessionBySource.clear();
       this.channelSubscriptionsBySessionId.clear();
       this.channelQuotaBySessionId.clear();
-      this.channelSessionEpoch++;
+      this.channelRunGeneration++;
     }
     this.lockStateValue = next;
     if (next === "locked") {
@@ -3356,7 +3369,7 @@ export class ConnectServiceImpl implements ConnectService {
   private async runRequest(rec: RequestRecord): Promise<void> {
     rec.abortController = new AbortController();
     try {
-      this.assertWalletGeneration(rec);
+      this.assertWalletRunCurrent(rec);
       this.receiver.assertCurrent(rec.protocol);
       const boot = rec.walletPublicKeyHex ? this.ownerRuntimesBySessionId.get(rec.walletPublicKeyHex)?.runtime : undefined;
       const activeIdentity = boot?.networkIdentity ?? this.requireCurrentOwnerKey(rec.networkIdentity.publicKeyHex);
@@ -3891,7 +3904,7 @@ export class ConnectServiceImpl implements ConnectService {
     };
     const verifyCurrent = () => {
       signal?.throwIfAborted();
-      this.assertWalletGeneration(rec);
+      this.assertWalletRunCurrent(rec);
       this.receiver.assertCurrent(rec.protocol);
     };
     const approvedSignal = () => {
@@ -3900,7 +3913,7 @@ export class ConnectServiceImpl implements ConnectService {
         return signal;
       }
       if (rec.failureReason === "user_canceled") throw protocolError("user_rejected", "Operation was cancelled");
-      this.assertWalletGeneration(rec);
+      this.assertWalletRunCurrent(rec);
       this.deps.runtimeSignal.throwIfAborted();
       return this.deps.runtimeSignal;
     };
@@ -4279,7 +4292,7 @@ export class ConnectServiceImpl implements ConnectService {
       }
       throw localFailure("internal_error", "connect session not found / revoked");
     }
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     this.receiver.assertCurrent(rec.protocol);
     // 施工单 2026-06-30 002 硬切换：session 真值上不再带 runtime 来源。
     if (!session.networkIdentity || session.networkIdentity.publicKeyHex.toLowerCase() !== session.ownerPublicKeyHex.toLowerCase() || !sameNetworkIdentity(session.networkIdentity, rec.networkIdentity)) throw localFailure("session_owner_mismatch", "Connect network identity mismatch");
@@ -4629,7 +4642,7 @@ export class ConnectServiceImpl implements ConnectService {
     // 归并，抛错时不创建会话、不设置当前授权，也不登记连接。
     await this.deps.applicationIdentified?.(rec.origin,permissionKeyFor(rec.origin,record.appPublicKeyHex),undefined,record.appDisplay,rec.verifiedPublication);
     const loginProof = await this.createLoginProof(record, params.loginChallenge, rec.transportRequestId);
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     this.receiver.assertCurrent(rec.protocol);
     await this.deps.storageRepository.putConnectSession(record);
     this.currentAuthorizationId = record.authorizationId;
@@ -4828,7 +4841,7 @@ export class ConnectServiceImpl implements ConnectService {
     await this.deps.applicationIdentified?.(rec.origin,verifiedAppHex,record.directoryUrl,rec.verifiedDisplay,rec.verifiedPublication);
     const now = Date.now();
     const loginProof = await this.createLoginProof(session, params.loginChallenge, rec.transportRequestId);
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     this.receiver.assertCurrent(rec.protocol);
     const next: ConnectSessionRecord = { ...session, lastUsedAt: now };
     await this.deps.storageRepository.putConnectSession(next);
@@ -4893,9 +4906,9 @@ export class ConnectServiceImpl implements ConnectService {
     ) {
       return;
     }
-    const epoch = this.channelSessionEpoch;
+    const epoch = this.channelRunGeneration;
     const session = await this.deps.storageRepository?.getConnectSession(rec.networkIdentity, rec.origin,this.currentAuthorizationId);
-    if (!session?.authorizationId || epoch !== this.channelSessionEpoch) return;
+    if (!session?.authorizationId || epoch !== this.channelRunGeneration) return;
     const previous = this.channelSessionBySource.get(rec.source);
     if (previous && previous.sessionId !== session.sessionId) {
       this.deps.connectChannelRuntime?.release(this.channelCallerFor(previous));
@@ -4908,7 +4921,7 @@ export class ConnectServiceImpl implements ConnectService {
       sessionId: session.sessionId,
       authorizationId: session.authorizationId,
       ownerPublicKeyHex: value.ownerPublicKeyHex,
-      epoch: this.channelSessionEpoch
+      epoch: this.channelRunGeneration
     });
   }
 
@@ -4933,7 +4946,7 @@ export class ConnectServiceImpl implements ConnectService {
     const context = this.channelSessionBySource.get(rec.source);
     if (
       !context ||
-      context.epoch !== this.channelSessionEpoch ||
+      context.epoch !== this.channelRunGeneration ||
       context.origin !== rec.origin ||
       context.ownerPublicKeyHex !== rec.walletPublicKeyHex ||
       context.ownerPublicKeyHex !== rec.ownerPublicKeyHex
@@ -5028,7 +5041,7 @@ export class ConnectServiceImpl implements ConnectService {
   private dispatchChannelMessageReceived(event: ChannelMessageReceivedEvent): void {
     const message = event;
     for (const [source, context] of this.channelSessionBySource) {
-      if (context.epoch !== this.channelSessionEpoch) continue;
+      if (context.epoch !== this.channelRunGeneration) continue;
       if (!this.channelSubscriptionsBySessionId.get(context.sessionId)?.includes(message.channel)) {
         continue;
       }
@@ -5072,7 +5085,7 @@ export class ConnectServiceImpl implements ConnectService {
       appPublicKeyHex: permissionKeyFor(rec.origin,session.appPublicKeyHex),
     };
     const assertBoundPayment = () => {
-      this.assertWalletGeneration(rec);
+      this.assertWalletRunCurrent(rec);
       this.receiver.assertCurrent(rec.protocol);
       this.assertSessionOwnerIsActive(session);
     };
@@ -5519,7 +5532,7 @@ export class ConnectServiceImpl implements ConnectService {
 
   private async executeChainHeight(rec: RequestRecord): Promise<MethodResult<"chain.get_height">> {
     const session = await this.requireConnectSession(rec, rec.walletPublicKeyHex);
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     this.receiver.assertCurrent(rec.protocol);
     this.assertSessionOwnerIsActive(session);
     const snapshot = this.deps.chainHeight?.get();
@@ -5536,7 +5549,7 @@ export class ConnectServiceImpl implements ConnectService {
     const woc = this.deps.getChain?.();
     if (!woc || !sameNetworkIdentity(woc.identity, session.networkIdentity)) throw protocolError("internal_error", "Chain service unavailable");
     const result = await run(woc, { priority: "interactive", signal: rec.protocol.signal }, session);
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     this.receiver.assertCurrent(rec.protocol);
     this.assertSessionOwnerIsActive(session);
     return result;
@@ -5605,7 +5618,7 @@ export class ConnectServiceImpl implements ConnectService {
 
   private async signApplicationDigests(rec: RequestRecord, session: ConnectSessionRecord, purpose: string, digests: ArrayBuffer[], format: "der" | "compact") {
     await this.requireConnectSession(rec, rec.walletPublicKeyHex);
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     this.receiver.assertCurrent(rec.protocol);
     this.assertSessionOwnerIsActive(session);
     const signer = await this.deps.vault.createActiveKeyCrypto();
@@ -6525,7 +6538,7 @@ export class ConnectServiceImpl implements ConnectService {
   /* ============== 发送 ============== */
 
   private async replyResultToRec(rec: RequestRecord, result: MethodResult): Promise<void> {
-    this.assertWalletGeneration(rec);
+    this.assertWalletRunCurrent(rec);
     // 只在宿主适配内部 DTO；协议封包、绑定签发、失效围栏与关联终态归 Receiver。
     let wireResult: unknown = result;
     if (["connect.login", "connect.launch"].includes(rec.method)) {
@@ -7664,15 +7677,21 @@ export async function reconcileLinkedPaymentActivity(
   if (!repo.listActivityLinkedPayments) return 0;
   const records = await repo.listActivityLinkedPayments();
   let synced = 0;
+  const failures: string[] = [];
   for (const record of records) {
     try {
-      await syncPaymentActivityStats(repo, record);
-      synced += 1;
+      if (await syncPaymentActivityStats(repo, record)) synced += 1;
     } catch (error) {
       console.error("[protocol.activity] payment stats reconcile failed", {
         paymentId: record.paymentId, error: error instanceof Error ? error.message : String(error),
       });
+      failures.push(record.paymentId);
     }
+  }
+  // 存在失败时汇总上抛：调用方据此保留未完成状态并在运行仍有效时重试
+  // （已成功记录在重试时因统计已一致而跳过，不重复写入）。
+  if (failures.length) {
+    throw new Error(`Payment activity reconcile failed for ${failures.length} record(s): ${failures.join(", ")}`);
   }
   return synced;
 }

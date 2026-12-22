@@ -1,6 +1,6 @@
-import type { CoordinatorResponse, CoordinatorVaultStatus, SessionEpoch, WalletColdStartSnapshot, WalletLifecycleService } from "@keymaster/contracts";
+import type { CoordinatorResponse, CoordinatorVaultStatus, RunGeneration, WalletColdStartSnapshot, WalletLifecycleService } from "@keymaster/contracts";
 export interface WorkerUnlockPorts {
-  session(): { vaultStatus: CoordinatorVaultStatus; sessionEpoch: SessionEpoch };
+  session(): { vaultStatus: CoordinatorVaultStatus; runGeneration: RunGeneration };
   coldStart(): Promise<WalletColdStartSnapshot | undefined>;
   lifecycle(): WalletLifecycleService;
   completeBinding(): Promise<void>;
@@ -12,17 +12,17 @@ export interface WorkerUnlockPorts {
 /** Vault owns password validation and unlock result mapping; the authority commits runtime bindings. */
 export async function executeWorkerUnlock(
   requestId: string,
-  request: { kind: "unlock"; password: string; expectedSessionEpoch: SessionEpoch }
+  request: { kind: "unlock"; password: string; expectedRunGeneration: RunGeneration }
 ,
   deps: WorkerUnlockPorts
 ): Promise<CoordinatorResponse> {
   if (deps.session().vaultStatus === "unlocked") {
     try {
       await deps.revealScreen(request.password);
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "accepted" } };
+      return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "accepted" } };
     } catch (error) {
       const code = (error as { code?: string })?.code;
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: {
+      return { requestId, runGeneration: deps.session().runGeneration, ack: {
         status: code === "storage_identity_required" ? "validation-error" : "error",
         message: code === "storage_identity_required" ? "Invalid password" : error instanceof Error ? error.message : String(error),
       } };
@@ -32,7 +32,7 @@ export async function executeWorkerUnlock(
   if (deps.session().vaultStatus === "booting" || deps.session().vaultStatus === "fatal") {
     return {
       requestId,
-      sessionEpoch: deps.session().sessionEpoch,
+      runGeneration: deps.session().runGeneration,
       ack: { status: "not-ready" },
     };
   }
@@ -40,7 +40,7 @@ export async function executeWorkerUnlock(
   if (deps.session().vaultStatus === "uninitialized") {
     return {
       requestId,
-      sessionEpoch: deps.session().sessionEpoch,
+      runGeneration: deps.session().runGeneration,
       ack: { status: "validation-error", message: "Vault not initialized" },
     };
   }
@@ -51,7 +51,7 @@ export async function executeWorkerUnlock(
     if (!coldStart || coldStart.state !== "ready") {
       return {
         requestId,
-        sessionEpoch: deps.session().sessionEpoch,
+        runGeneration: deps.session().runGeneration,
         ack: {
           status: coldStart?.state === "corrupt" || coldStart?.state === "unsupported"
             ? "error"
@@ -79,7 +79,7 @@ export async function executeWorkerUnlock(
       await deps.completeBinding();
       return {
         requestId,
-        sessionEpoch: deps.session().sessionEpoch,
+        runGeneration: deps.session().runGeneration,
         ack: { status: "accepted" },
       };
     } catch (error) {
@@ -93,13 +93,13 @@ export async function executeWorkerUnlock(
       if (code === "storage_identity_required") {
         return {
           requestId,
-          sessionEpoch: deps.session().sessionEpoch,
+          runGeneration: deps.session().runGeneration,
           ack: { status: "validation-error", message: "Invalid password" },
         };
       }
       return {
         requestId,
-        sessionEpoch: deps.session().sessionEpoch,
+        runGeneration: deps.session().runGeneration,
         ack: {
           status: "error",
           message: error instanceof Error ? error.message : String(error),

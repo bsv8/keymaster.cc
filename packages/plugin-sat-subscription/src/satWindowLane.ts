@@ -52,7 +52,7 @@ function copyBoundedWire(value: Uint8Array, field: string): Uint8Array {
 function sameFence(left: SatWindowConnectionFence, right: SatWindowConnectionFence): boolean {
   return left.supplierId === right.supplierId
     && left.connectionId === right.connectionId
-    && left.ownerSessionEpoch === right.ownerSessionEpoch
+    && left.ownerRunGeneration === right.ownerRunGeneration
     && left.supplierGeneration === right.supplierGeneration;
 }
 
@@ -123,9 +123,9 @@ export class SatWindowP2pLane implements WindowP2pExecutorLane {
   ): Promise<SatWindowConnectionFence & { authenticatedPublicKeyHex: string }> {
     const host = this.host;
     const lifecycleEpoch = this.lifecycleEpoch;
-    const ownerSessionEpoch = this.context?.ownerSessionEpoch;
-    if (!host || !ownerSessionEpoch) throw laneError("ERR_LANE_UNAVAILABLE", "Sat Window lane is not attached to a current owner Host");
-    if (operation.ownerSessionEpoch !== ownerSessionEpoch) throw laneError("ERR_STALE_OWNER_EPOCH", "Sat connection owner session epoch is stale");
+    const ownerRunGeneration = this.context?.ownerRunGeneration;
+    if (!host || !ownerRunGeneration) throw laneError("ERR_LANE_UNAVAILABLE", "Sat Window lane is not attached to a current owner Host");
+    if (operation.ownerRunGeneration !== ownerRunGeneration) throw laneError("ERR_STALE_OWNER_EPOCH", "Sat connection owner session epoch is stale");
     // connect 是有意替换同 supplier 的当前连接；close 操作本身则必须带旧实例 fence。
     this.replaceSupplier(operation.supplierId);
     const supplierConnectEpoch = (this.supplierConnectEpoch.get(operation.supplierId) ?? 0) + 1;
@@ -142,10 +142,10 @@ export class SatWindowP2pLane implements WindowP2pExecutorLane {
     const fence: SatWindowConnectionFence = {
       supplierId: operation.supplierId,
       connectionId: operation.connectionId,
-      ownerSessionEpoch: operation.ownerSessionEpoch,
+      ownerRunGeneration: operation.ownerRunGeneration,
       supplierGeneration: operation.supplierGeneration
     };
-    if (lifecycleEpoch !== this.lifecycleEpoch || this.host !== host || this.supplierConnectEpoch.get(operation.supplierId) !== supplierConnectEpoch || this.context?.ownerSessionEpoch !== ownerSessionEpoch) {
+    if (lifecycleEpoch !== this.lifecycleEpoch || this.host !== host || this.supplierConnectEpoch.get(operation.supplierId) !== supplierConnectEpoch || this.context?.ownerRunGeneration !== ownerRunGeneration) {
       connection.close();
       throw laneError("ERR_STALE_CONNECTION", "Sat Window lane connection became stale");
     }
@@ -166,7 +166,7 @@ export class SatWindowP2pLane implements WindowP2pExecutorLane {
           type: "ssp.state",
           supplierId: active.supplierId,
           connectionId: active.connectionId,
-          ownerSessionEpoch: active.ownerSessionEpoch,
+          ownerRunGeneration: active.ownerRunGeneration,
           supplierGeneration: active.supplierGeneration,
           state
         })).catch(() => undefined);
@@ -183,7 +183,7 @@ export class SatWindowP2pLane implements WindowP2pExecutorLane {
   private async handleIncoming(active: ActiveConnection, wire: Uint8Array): Promise<Uint8Array> {
     const context = this.context;
     const current = this.connections.get(active.supplierId);
-    if (!context || current !== active || context.ownerSessionEpoch !== active.ownerSessionEpoch) throw laneError("ERR_STALE_CONNECTION", "Sat inbound Publish belongs to a stale connection");
+    if (!context || current !== active || context.ownerRunGeneration !== active.ownerRunGeneration) throw laneError("ERR_STALE_CONNECTION", "Sat inbound Publish belongs to a stale connection");
     if (this.pendingIncoming.size >= SAT_SUBSCRIPTION_RESOURCE_LIMITS.maxPendingIncomingPerLane) throw laneError("ERR_PENDING_INCOMING_LIMIT", "Sat inbound Publish limit reached");
     const eventId = `sat-incoming-${crypto.randomUUID()}`;
     return new Promise<Uint8Array>((resolve, reject) => {
@@ -203,7 +203,7 @@ export class SatWindowP2pLane implements WindowP2pExecutorLane {
         type: "ssp.request",
         supplierId: active.supplierId,
         connectionId: active.connectionId,
-        ownerSessionEpoch: active.ownerSessionEpoch,
+        ownerRunGeneration: active.ownerRunGeneration,
         supplierGeneration: active.supplierGeneration,
         eventId,
         wire: wire.slice()
@@ -225,7 +225,7 @@ export class SatWindowP2pLane implements WindowP2pExecutorLane {
 
   private getConnection(operation: Extract<SatWindowLaneOperation, { type: "requestSsp" }>): SatLibp2pConnection {
     const active = this.connections.get(operation.supplierId);
-    if (!active || !sameFence(active, operation) || this.context?.ownerSessionEpoch !== operation.ownerSessionEpoch) throw laneError("ERR_STALE_CONNECTION", `Sat supplier connection is unavailable or stale: ${operation.supplierId}`);
+    if (!active || !sameFence(active, operation) || this.context?.ownerRunGeneration !== operation.ownerRunGeneration) throw laneError("ERR_STALE_CONNECTION", `Sat supplier connection is unavailable or stale: ${operation.supplierId}`);
     return active.connection;
   }
 

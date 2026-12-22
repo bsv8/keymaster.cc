@@ -11,13 +11,13 @@ import {
   type SqliteChannelResponse,
   type SqliteRpcOp,
 } from "./protocol.js";
-import { deleteSqliteGenerationPool as removePool } from "./pool.js";
+import { deleteSqlitePoolForPublicKey as removePool } from "./pool.js";
 
 // 镜像 ownDatabase 的按归属签发：Window/Worker 单元只经此取得本域受限客户端，
 // provider 由各 Realm 装配注入（Coordinator 为最终 I/O 租约包装版，Window 为直连版）。
 // 签发时以 consumer.pluginId 固定数据域：业务代码不能自由指定目标域，跨域
 // 读取只允许经本域已注册语句读已声明消费的 Public View（Worker authorizer
-// 按声明域执行）；每次操作复核 Scope 有效性。生命周期管理（建代次库/删代次库）
+// 按声明域执行）；每次操作复核 Scope 有效性。生命周期管理（建库/删库）
 // 不在业务客户端上，只由装配层原始客户端承担。
 type OpenOwnedSqlite = (pluginId: string) => SqliteDomainClient;
 let openOwnedSqlite: OpenOwnedSqlite | undefined;
@@ -59,11 +59,20 @@ export function bindSqliteDomainClient(
       scope?.assertActive();
       return raw.ensureReady();
     },
-    async ensureGeneration() {
-      throw new StorageRuntimeError("storage_unavailable", "Generation lifecycle is not available on a bound domain client");
+    async ensureForPublicKey() {
+      throw new StorageRuntimeError("storage_unavailable", "Storage lifecycle is not available on a bound domain client");
     },
-    async deleteGeneration() {
-      throw new StorageRuntimeError("storage_unavailable", "Generation lifecycle is not available on a bound domain client");
+    async deleteForPublicKey() {
+      throw new StorageRuntimeError("storage_unavailable", "Storage lifecycle is not available on a bound domain client");
+    },
+    async revokeForPublicKey() {
+      throw new StorageRuntimeError("storage_unavailable", "Storage lifecycle is not available on a bound domain client");
+    },
+    async beginAssemblyForPublicKey() {
+      throw new StorageRuntimeError("storage_unavailable", "Storage lifecycle is not available on a bound domain client");
+    },
+    async endAssemblyForPublicKey() {
+      throw new StorageRuntimeError("storage_unavailable", "Storage lifecycle is not available on a bound domain client");
     },
     close() { /* 连接由装配层原始客户端持有，绑定句柄不单独关闭 */ },
   };
@@ -87,8 +96,10 @@ export async function ownSqliteDatabase(
 }
 
 export interface SqliteClientOptions {
-  /** 当前钱包代次；未就绪（无钱包）时请求明确失败，不静默等待。 */
-  generation: () => string | undefined;
+  /** 当前存储公钥（规范公钥）；未就绪（无钱包/未解锁）时请求明确失败，不静默等待。 */
+  publicKeyHex: () => string | undefined;
+  /** 当前运行代次；每次请求在发出时捕获并随请求绑定，退出/重导同公钥后旧请求在 Leader/DB Worker 被拒。不得在重试或执行时改读最新值替换原捕获值。 */
+  runGeneration: () => string | undefined;
   /** 单次请求总超时（含等待 Leader 选举就绪）；默认 20 秒。 */
   timeoutMs?: number;
   /** 重发间隔（同 requestId，Leader 侧去重）；默认 300ms。 */
@@ -157,15 +168,24 @@ export function createSqliteDomainClient(options: SqliteClientOptions): SqliteDo
     });
   }
 
-  function requireGeneration(): string {
-    const generation = options.generation();
-    if (!generation) throw fail("Wallet generation is not ready");
-    return generation;
+  function requireStoragePublicKey(): string {
+    const publicKeyHex = options.publicKeyHex();
+    if (!publicKeyHex) throw fail("Wallet storage public key is not ready");
+    return publicKeyHex;
+  }
+
+  function requireRunGeneration(): string {
+    const runGeneration = options.runGeneration();
+    if (!runGeneration) throw fail("Wallet run generation is not ready");
+    return runGeneration;
   }
 
   async function exec(rpc: SqliteRpcOp, domain: string): Promise<SqliteStepResult[]> {
-    const generation = requireGeneration();
-    const response = await send({ kind: "exec", generation, domain, rpc }, timeoutMs);
+    // 公钥与运行代次都在发出时捕获并固定在请求上（含重发同一 requestId）：
+    // 运行轮换后旧请求仍携带旧代次，由 Leader 与 DB Worker 在最终执行前拒绝。
+    const publicKeyHex = requireStoragePublicKey();
+    const runGeneration = requireRunGeneration();
+    const response = await send({ kind: "exec", publicKeyHex, runGeneration, domain, rpc }, timeoutMs);
     if (!response.ok) {
       const code = response.code === "storage_conflict" ? "storage_conflict" : "storage_provider_error";
       throw fail(response.error ?? "SQLite execution failed", code);
@@ -186,17 +206,42 @@ export function createSqliteDomainClient(options: SqliteClientOptions): SqliteDo
       return exec({ op: "transact", steps }, domain);
     },
     async ensureReady() {
-      await this.ensureGeneration(requireGeneration());
+      await this.ensureForPublicKey(requireStoragePublicKey());
     },
-    async ensureGeneration(generation) {
-      const response = await send({ kind: "admin", generation, action: "ensure" }, timeoutMs);
+    async ensureForPublicKey(publicKeyHex) {
+      const runGeneration = requireRunGeneration();
+      const response = await send({ kind: "admin", publicKeyHex, runGeneration, action: "ensure" }, timeoutMs);
       if (!response.ok) throw fail(response.error ?? "SQLite ensure failed", response.code === "storage_conflict" ? "storage_conflict" : "storage_provider_error");
     },
-    async deleteGeneration(generation) {
+    async beginAssemblyForPublicKey(publicKeyHex, runGeneration) {
+      const response = await send(
+        { kind: "admin", publicKeyHex, runGeneration, action: "beginAssembly" },
+        Math.min(timeoutMs, 3_000),
+      );
+      if (!response.ok) throw fail(response.error ?? "SQLite assembly authorization failed", response.code === "storage_conflict" ? "storage_conflict" : "storage_provider_error");
+    },
+    async endAssemblyForPublicKey(publicKeyHex, runGeneration) {
+      const response = await send(
+        { kind: "admin", publicKeyHex, runGeneration, action: "endAssembly" },
+        Math.min(timeoutMs, 3_000),
+      );
+      if (!response.ok) throw fail(response.error ?? "SQLite assembly close failed", response.code === "storage_conflict" ? "storage_conflict" : "storage_provider_error");
+    },
+    async revokeForPublicKey(publicKeyHex, runGeneration) {
+      // 显式撤销该运行绑定：Leader 终止 DB Worker 并记录撤销对；无 Leader 时
+      // 短超时收口（无 Leader 即无 DB Worker 在役，旧请求将在新 Leader 处被拒）。
+      const response = await send(
+        { kind: "admin", publicKeyHex, runGeneration, action: "revoke" },
+        Math.min(timeoutMs, 3_000),
+      );
+      if (!response.ok) throw fail(response.error ?? "SQLite revoke failed", response.code === "storage_conflict" ? "storage_conflict" : "storage_provider_error");
+    },
+    async deleteForPublicKey(publicKeyHex) {
       // 先关 Leader 的连接（admin close 回执即句柄已释放），再删池目录并核对。
-      const response = await send({ kind: "admin", generation, action: "close" }, timeoutMs).catch(() => undefined);
+      const runGeneration = options.runGeneration();
+      const response = await send({ kind: "admin", publicKeyHex, ...(runGeneration ? { runGeneration } : {}), action: "close" }, timeoutMs).catch(() => undefined);
       void response;
-      await removePool(generation);
+      await removePool(publicKeyHex);
     },
     close() {
       if (closed) return;

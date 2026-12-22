@@ -54,20 +54,23 @@ export async function deleteBitfsPurchaseData(input: {
     }
     // 已关闭池由账本自身串行、条件写清理。未终态交易和其它池不受影响。
     for (const account of accounts) await ledger.forgetClosedPools({ ownerPublicKeyHex: owner, seedHashHex: seed, network: account.network, poolIds: [...removedIds], nowMs: Date.now() });
-    const beforeTxids = new Set(accounts.flatMap(a => a.transactions.map(t => t.txid)));
-    const referencedTxids = new Set<string>();
+    const beforeKeys = new Set(accounts.flatMap(a => a.transactions.map(t => `${a.network}:${t.txid}`)));
+    const referencedKeys = new Set<string>();
     const accountRows = await database.query("bitfs", "bitfs.listFundingAccounts");
     for (const row of accountRows) {
       const account = await ledger.getAccount({ ownerPublicKeyHex: String(row.owner_public_key_hex), seedHashHex: String(row.seed_hash), network: String(row.network) as "main" | "test", nowMs: Date.now() });
-      for (const pool of account.pools) { referencedTxids.add(pool.fundingTxid); if (pool.recoveryTxid) referencedTxids.add(pool.recoveryTxid); }
-      for (const tx of account.transactions) { referencedTxids.add(tx.txid); for (const outpoint of tx.inputOutpoints) referencedTxids.add(outpoint.split(":")[0]!); }
+      for (const pool of account.pools) { referencedKeys.add(`${account.network}:${pool.fundingTxid}`); if (pool.recoveryTxid) referencedKeys.add(`${account.network}:${pool.recoveryTxid}`); }
+      for (const tx of account.transactions) { referencedKeys.add(`${account.network}:${tx.txid}`); for (const outpoint of tx.inputOutpoints) referencedKeys.add(`${account.network}:${outpoint.split(":")[0]!}`); }
     }
-    for (const record of all.filter(s => !removedIds.has(s.sessionId))) if (record.pendingTxid) referencedTxids.add(record.pendingTxid);
+    for (const record of all.filter(s => !removedIds.has(s.sessionId))) if (record.pendingTxid && record.network) referencedKeys.add(`${record.network}:${record.pendingTxid}`);
     const txDeleteSteps: SqliteStep[] = [];
-    for (const txid of beforeTxids) if (!referencedTxids.has(txid)) {
+    for (const key of beforeKeys) if (!referencedKeys.has(key)) {
+      const at = key.indexOf(":");
+      const txNetwork = key.slice(0, at) as "main" | "test";
+      const txid = key.slice(at + 1);
       txDeleteSteps.push(
-        { statementId: "bitfs.deleteTxOutbox", params: [txid] },
-        { statementId: "bitfs.deleteTxRaw", params: [txid] },
+        { statementId: "bitfs.deleteTxOutbox", params: [txNetwork, txid] },
+        { statementId: "bitfs.deleteTxRaw", params: [txNetwork, txid] },
       );
     }
     if (txDeleteSteps.length) await database.transact("bitfs", txDeleteSteps);

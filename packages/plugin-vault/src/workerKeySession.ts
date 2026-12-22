@@ -10,7 +10,7 @@ import { signPrivateMessage, sealSigned, open, privateMessageMaxLifetimeMs, type
 import { bytesToHex, hexToBytes, signEcdsaDigest, verifySessionKeyPair } from "./sessionCryptoCore.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
-export interface WorkerKeyIdentity { unlocked: boolean; publicKeyHex?: string; sessionEpoch: string }
+export interface WorkerKeyIdentity { unlocked: boolean; publicKeyHex?: string; runGeneration: string }
 export interface PrivateMessageSigningInput {
   recipientPublicKeyHex: string;
   protocol: UnsignedPrivateMessage["protocol"];
@@ -54,11 +54,11 @@ export function assertConnectEnvelope(envelope: Uint8Array, kind: "identity" | "
 export function createWorkerKeySession(identity: () => WorkerKeyIdentity) {
   let privateKeyBytes: Uint8Array | undefined;
   let generation = 0;
-  const assert = (expected?: { publicKeyHex?: string; sessionEpoch?: string; generation?: number }) => {
+  const assert = (expected?: { publicKeyHex?: string; runGeneration?: string; generation?: number }) => {
     const current = identity();
     if (!privateKeyBytes || !current.unlocked || !current.publicKeyHex
       || expected?.publicKeyHex !== undefined && expected.publicKeyHex !== current.publicKeyHex
-      || expected?.sessionEpoch !== undefined && expected.sessionEpoch !== current.sessionEpoch
+      || expected?.runGeneration !== undefined && expected.runGeneration !== current.runGeneration
       || expected?.generation !== undefined && expected.generation !== generation) throw new Error("Vault is locked or active key changed");
     verifySessionKeyPair({ publicKeyHex: current.publicKeyHex, privateKeyBytes });
     return { ...current, generation };
@@ -71,7 +71,7 @@ export function createWorkerKeySession(identity: () => WorkerKeyIdentity) {
     },
     clear() { session.replace(undefined); },
     hasKey: () => privateKeyBytes !== undefined,
-    assert(publicKeyHex?: string, sessionEpoch?: string) { assert({ publicKeyHex, sessionEpoch }); },
+    assert(publicKeyHex?: string, runGeneration?: string) { assert({ publicKeyHex, runGeneration }); },
     async signDigest(digest: Uint8Array, format: EcdsaSignatureFormat, publicKeyHex?: string) {
       const captured = assert({ publicKeyHex });
       const signature = await signEcdsaDigest({ privateKeyBytes: privateKeyBytes!, digest, format });

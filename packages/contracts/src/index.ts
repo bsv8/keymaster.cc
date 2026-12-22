@@ -11,6 +11,7 @@ export * from "./plugin.js";
 export { capabilityDescriptor } from "webloom-framework";
 export * from "./vault.js";
 export * from "./networkIdentity.js";
+export * from "./runtimeNetwork.js";
 export * from "./keyImport.js";
 export * from "./p2pkhAddress.js";
 export * from "./navigation.js";

@@ -168,6 +168,8 @@ export interface BitfsSessionRecord {
   failureMessage?: string;
   /** 被新采购接替后仅允许旧资金恢复，不能继续请求内容。 */
   replacedBySessionId?: string;
+  /** 会话所属网络（创建时盖章；恢复只续用当前网络的会话）。 */
+  network?: "main" | "test";
 }
 
 export interface BitfsSessionJournal {
@@ -224,6 +226,7 @@ function recordFromRow(row: SessionRow, evidence: readonly string[]): BitfsSessi
     failureCode: opt("failure_code"),
     failureMessage: opt("failure_message"),
     replacedBySessionId: opt("replaced_by_session_id"),
+    network: opt("network") as BitfsSessionRecord["network"],
   });
 }
 
@@ -233,7 +236,13 @@ function cleanSessionRecord(record: BitfsSessionRecord): BitfsSessionRecord {
   return out as unknown as BitfsSessionRecord;
 }
 
-export function createBitfsSessionJournal(client: SqliteDomainClient): BitfsSessionJournal {
+export function createBitfsSessionJournal(client: SqliteDomainClient, network?: () => "main" | "test"): BitfsSessionJournal {
+  const stampNetwork = (preferred?: "main" | "test"): "main" | "test" => {
+    const stamped = preferred ?? network?.();
+    if (stamped !== "main" && stamped !== "test") throw new Error("BitFS 会话网络不可用，拒绝落库");
+    return stamped;
+  };
+  const listNetwork = (): "main" | "test" | null => network?.() ?? null;
   const rowParams = (record: BitfsSessionRecord): SqliteValue[] => [
     record.sessionId, record.role, record.phase, Date.parse(record.updatedAt),
     record.seedHashHex, record.ownerPublicKeyHex, record.counterpartyPublicKeyHex,
@@ -241,6 +250,7 @@ export function createBitfsSessionJournal(client: SqliteDomainClient): BitfsSess
     record.pendingAuthorizationId ?? null, record.deadlineUnixSeconds ?? null,
     record.refundLockTime ?? null, record.revision, record.createdAt ?? null,
     record.failureCode ?? null, record.failureMessage ?? null, record.replacedBySessionId ?? null,
+    stampNetwork(record.network),
   ];
   const evidenceSteps = (record: BitfsSessionRecord): SqliteStep[] => [
     { statementId: "bitfs.deleteSessionEvidenceNames", params: [record.sessionId] },
@@ -269,7 +279,7 @@ export function createBitfsSessionJournal(client: SqliteDomainClient): BitfsSess
 
   return {
     async create(input, nowMs) {
-      const record = { ...input, evidence: uniqueEvidence(input.evidence ?? []), revision: 1, createdAt: iso(nowMs), updatedAt: iso(nowMs) };
+      const record = { ...input, network: stampNetwork(input.network), evidence: uniqueEvidence(input.evidence ?? []), revision: 1, createdAt: iso(nowMs), updatedAt: iso(nowMs) };
       if (await readRecord(record.sessionId) !== undefined) throw dbConflict("BitFS 会话已存在");
       try {
         await client.transact(DOMAIN, [
@@ -344,7 +354,8 @@ export function createBitfsSessionJournal(client: SqliteDomainClient): BitfsSess
       return bytes instanceof Uint8Array ? bytes.slice() : undefined;
     },
     async list() {
-      const rows = await client.query(DOMAIN, "bitfs.listSessionsAll");
+      const net = listNetwork();
+      const rows = await client.query(DOMAIN, "bitfs.listSessionsAll", [net, net]);
       const records = await readRecords(rows);
       return records.sort((left, right) => left.sessionId.localeCompare(right.sessionId));
     },
@@ -362,12 +373,12 @@ export function createBitfsSessionJournal(client: SqliteDomainClient): BitfsSess
       let keyOf: (row: SessionSqlRow) => unknown[];
       if (input.seedHashHex !== undefined) {
         rows = await client.query(DOMAIN, "bitfs.listSessionsBySeed", [
-          input.seedHashHex, afterKey === undefined ? "" : String(afterKey[1] ?? ""), limit + 1,
+          listNetwork(), listNetwork(), input.seedHashHex, afterKey === undefined ? "" : String(afterKey[1] ?? ""), limit + 1,
         ]) as SessionSqlRow[];
         keyOf = (row) => [row.seed_hash, row.session_id];
       } else if (input.role !== undefined && input.phase !== undefined) {
         rows = await client.query(DOMAIN, "bitfs.listSessionsByRolePhase", [
-          input.role, input.phase,
+          listNetwork(), listNetwork(), input.role, input.phase,
           afterKey === undefined ? input.phase : String(afterKey[1] ?? input.phase),
           afterKey === undefined ? -1 : Number(afterKey[2] ?? -1),
           afterKey === undefined ? "" : String(afterKey[3] ?? ""),
@@ -376,7 +387,7 @@ export function createBitfsSessionJournal(client: SqliteDomainClient): BitfsSess
         keyOf = (row) => [row.role, row.phase, Number(row.updated_at_ms), row.session_id];
       } else if (input.role !== undefined) {
         rows = await client.query(DOMAIN, "bitfs.listSessionsByRole", [
-          input.role,
+          listNetwork(), listNetwork(), input.role,
           afterKey === undefined ? "" : String(afterKey[1] ?? ""),
           afterKey === undefined ? -1 : Number(afterKey[2] ?? -1),
           afterKey === undefined ? "" : String(afterKey[3] ?? ""),
@@ -385,14 +396,15 @@ export function createBitfsSessionJournal(client: SqliteDomainClient): BitfsSess
         keyOf = (row) => [row.role, row.phase, Number(row.updated_at_ms), row.session_id];
       } else if (input.phase !== undefined) {
         rows = await client.query(DOMAIN, "bitfs.listSessionsByPhase", [
-          input.phase,
+          listNetwork(), listNetwork(), input.phase,
           afterKey === undefined ? -1 : Number(afterKey[1] ?? -1),
           afterKey === undefined ? "" : String(afterKey[2] ?? ""),
           limit + 1,
         ]) as SessionSqlRow[];
         keyOf = (row) => [row.phase, Number(row.updated_at_ms), row.session_id];
       } else {
-        const all = await client.query(DOMAIN, "bitfs.listSessionsAll") as SessionSqlRow[];
+        const net = listNetwork();
+        const all = await client.query(DOMAIN, "bitfs.listSessionsAll", [net, net]) as SessionSqlRow[];
         const afterId = afterKey === undefined ? undefined : String(afterKey[0] ?? "");
         rows = (afterId === undefined ? all : all.filter((row) => row.session_id > afterId)).slice(0, limit + 1);
         keyOf = (row) => [row.session_id];
@@ -423,6 +435,7 @@ function parseRecoveredFields(record: BitfsSessionRecord): BitfsSessionRecord {
   if (record.deadlineUnixSeconds !== undefined && !/^[1-9][0-9]*$/u.test(record.deadlineUnixSeconds)) throw new Error("BitFS 会话截止时间错误");
   if (record.refundLockTime !== undefined && (!Number.isSafeInteger(record.refundLockTime) || record.refundLockTime < 0 || record.refundLockTime > 0xffffffff)) throw new Error("BitFS 会话退款锁错误");
   if (record.replacedBySessionId !== undefined && !SESSION_ID.test(record.replacedBySessionId)) throw new Error("BitFS 替换任务编号无效");
+  if (record.network !== undefined && record.network !== "main" && record.network !== "test") throw new Error("BitFS 会话网络错误");
   if (record.failureMessage !== undefined && (typeof record.failureMessage !== "string" || record.failureMessage.length > 2048)) throw new Error("BitFS 会话失败原因错误");
   if (record.failureCode !== undefined && !/^[a-z0-9._-]{1,64}$/u.test(record.failureCode)) throw new Error("BitFS 会话失败码错误");
   return {

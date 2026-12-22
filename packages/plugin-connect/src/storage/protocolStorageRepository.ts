@@ -1,6 +1,6 @@
 import { DomainSettingsError, validateDomainDirectory, type DomainDirectory, type DomainService } from "../domain.js";
 import type { AppDirectoryDocument, AppDirectoryRepository } from "../appDirectoryTypes.js";
-import { sameNetworkIdentity, type AppSourceEntry, type SqliteDomainClient, type SqliteStep, type SqliteValue, type SettingsService } from "@keymaster/contracts";
+import { sameNetworkIdentity, type AppSourceEntry, type NetworkIdentity, type SqliteDomainClient, type SqliteStep, type SqliteValue, type SettingsService } from "@keymaster/contracts";
 import type {
   ApplicationAuthorizationSettings, ApplicationActivityOperationRecord, ApplicationActivitySessionRecord, ApplicationActivitySessionSummary,
   ConnectSessionRecord, ProtocolCommandRecord, ProtocolFeePoolDeliveryRecord,
@@ -96,7 +96,21 @@ function assertReadKey(key: string): void {
  * 与 revision 条件写由守卫语句原子完成）。连接由装配统一调度签发受限客户端。
  * 应用打开方式仍走 Settings 服务（由调用方注入）；未注入时该组方法明确失败。
  */
-export function openConnectApplicationRepository(client: SqliteDomainClient, settings?: SettingsService): { repository: ConnectStorageRepository; appDirectory: AppDirectoryRepository } {
+export function openConnectApplicationRepository(
+  client: SqliteDomainClient,
+  settings?: SettingsService,
+  identity?: () => NetworkIdentity | undefined,
+): { repository: ConnectStorageRepository; appDirectory: AppDirectoryRepository } {
+  // 历史类记录（事件/命令/活动/交付）按当前运行网络盖章与过滤：写入优先取
+  // 记录自带网络（活动会话/操作、交付资产），缺席时取装配注入的当前身份；
+  // 无身份时列表返回空、写入拒绝，绝不落到任一网络名下。
+  const stampNetwork = (preferred?: "main" | "test"): "main" | "test" => {
+    if (preferred === "main" || preferred === "test") return preferred;
+    const current = identity?.();
+    if (!current) throw new Error("Connect storage identity is unavailable");
+    return current.bsvNetwork;
+  };
+  const listNetwork = (): "main" | "test" | undefined => identity?.()?.bsvNetwork;
   const loadFeePoolDelivery = async (id: string): Promise<ProtocolFeePoolDeliveryRecord | null> => {
     const rows = await client.query(DOMAIN, "protocol.getFeePoolDelivery", [id]);
     return rows[0] ? parseRecord<ProtocolFeePoolDeliveryRecord>(rows[0].record_json) : null;
@@ -123,7 +137,9 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
       await settings.clear(["connect.applicationOpenMode"]);
     },
     async listApplicationEvents() {
-      const rows = await client.query(DOMAIN, "protocol.listEvents");
+      const network = listNetwork();
+      if (!network) return [];
+      const rows = await client.query(DOMAIN, "protocol.listEvents", [network]);
       return rows.map((row) => parseRecord<ApplicationConnectionEvent>(row.record_json));
     },
     async putApplicationEvent(event) {
@@ -134,6 +150,7 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
         event.kind ?? null,
         event.method ?? null,
         JSON.stringify(event),
+        stampNetwork(),
       ]);
     },
     async listApplications() {
@@ -192,7 +209,9 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
       }
     },
     async listCommands() {
-      const rows = await client.query(DOMAIN, "protocol.listCommands");
+      const network = listNetwork();
+      if (!network) return [];
+      const rows = await client.query(DOMAIN, "protocol.listCommands", [network]);
       return rows.map((row) => parseRecord<ProtocolCommandRecord>(row.record_json));
     },
     async putCommand(record) {
@@ -202,6 +221,7 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
         record.createdAt,
         record.updatedAt,
         JSON.stringify(record),
+        stampNetwork(),
       ]);
     },
     async getCommand(id) {
@@ -209,7 +229,9 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
       return rows[0] ? parseRecord<ProtocolCommandRecord>(rows[0].record_json) : null;
     },
     async listCommandsByOrigin(origin) {
-      const rows = await client.query(DOMAIN, "protocol.listCommandsByOrigin", [origin]);
+      const network = listNetwork();
+      if (!network) return [];
+      const rows = await client.query(DOMAIN, "protocol.listCommandsByOrigin", [network, origin]);
       return rows.map((row) => parseRecord<ProtocolCommandRecord>(row.record_json));
     },
     async putActivitySession(record: ApplicationActivitySessionRecord) {
@@ -222,6 +244,7 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
         record.endedAt ?? null,
         record.status,
         JSON.stringify(record),
+        stampNetwork(record.network),
       ]);
     },
     async getActivitySession(id: string) {
@@ -232,15 +255,40 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
       const rows = await client.query(DOMAIN, "protocol.getActivitySessionByBinding", [bindingId]);
       return rows[0] ? parseRecord<ApplicationActivitySessionRecord>(rows[0].record_json) : null;
     },
-    async interruptOpenActivitySessions(at: number) {
-      const rows = await client.query(DOMAIN, "protocol.listOpenActivitySessions");
+    async listOpenActivitySessionIds() {
+      const network = listNetwork();
+      if (!network) return [];
+      const rows = await client.query(DOMAIN, "protocol.listOpenActivitySessions", [network]);
+      return rows.map((row) => String(parseRecord<ApplicationActivitySessionRecord>(row.record_json).id));
+    },
+    async interruptOpenActivitySessions(at: number, ids?: readonly string[]) {
+      const network = listNetwork();
+      if (!network) return 0;
+      // 固定遗留集合模式：仅处理集合内会话，且逐条复核仍开放、属当前网络；
+      // 无集合的旧调用回退扫描当前网络开放会话（同一复核口径）。
+      const records: { record: ApplicationActivitySessionRecord; columnNetwork?: string }[] = [];
+      if (ids) {
+        for (const id of ids) {
+          const rows = await client.query(DOMAIN, "protocol.getActivitySession", [id]);
+          if (rows[0]) records.push({
+            record: parseRecord<ApplicationActivitySessionRecord>(rows[0].record_json),
+            columnNetwork: typeof rows[0].network === "string" ? rows[0].network : undefined,
+          });
+        }
+      } else {
+        const rows = await client.query(DOMAIN, "protocol.listOpenActivitySessions", [network]);
+        records.push(...rows.map((row) => ({ record: parseRecord<ApplicationActivitySessionRecord>(row.record_json) })));
+      }
       let interrupted = 0;
-      for (const row of rows) {
-        const record = parseRecord<ApplicationActivitySessionRecord>(row.record_json);
+      for (const { record, columnNetwork } of records) {
+        // 网络核对以存储列为准（记录内嵌字段可能缺失）；旧扫描模式已由 SQL 过滤。
+        if (columnNetwork !== undefined && columnNetwork !== network) continue;
+        if (record.network !== undefined && record.network !== network) continue;
+        if (record.status !== "connected" && record.status !== "establishing") continue;
         const next: ApplicationActivitySessionRecord = { ...record, status: "interrupted", endedAt: at, endReason: "interrupted" };
         await client.execute(DOMAIN, "protocol.upsertActivitySession", [
           next.id, next.appPublicKeyHex ?? null, next.origin, next.bindingId ?? null,
-          next.startedAt, next.endedAt ?? null, next.status, JSON.stringify(next),
+          next.startedAt, next.endedAt ?? null, next.status, JSON.stringify(next), network,
         ]);
         interrupted += 1;
       }
@@ -281,12 +329,16 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
         requestMessage ? JSON.stringify(requestMessage) : null,
         resultMessage ? JSON.stringify(resultMessage) : null,
         eventMessage ? JSON.stringify(eventMessage) : null,
+        stampNetwork(record.networkIdentity?.bsvNetwork),
       ]);
     },
     async getActivityOperation(id: string) {
       const rows = await client.query(DOMAIN, "protocol.getActivityOperation", [id]);
       const row = rows[0] as Record<string, unknown> | undefined;
       if (!row) return null;
+      // 跨网络隔离：当前身份存在时，他网操作不得被读作当前网络的活动依据。
+      const currentNetwork = listNetwork();
+      if (currentNetwork && typeof row.network === "string" && row.network !== currentNetwork) return null;
       const record = parseRecord<ApplicationActivityOperationRecord>(row.summary_json);
       const parseMessage = (key: string): Record<string, unknown> | undefined => {
         const raw = row[key];
@@ -303,8 +355,10 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
       const pageSize = Math.max(1, Math.min(limit || 20, 50));
       const [cursorAtRaw, cursorId] = cursor ? cursor.split("\n", 2) : [undefined, undefined];
       const cursorAt = cursorAtRaw !== undefined && /^[0-9]+$/.test(cursorAtRaw) ? Number(cursorAtRaw) : null;
+      const network = listNetwork();
+      if (!network) return { items: [] };
       const rows = await client.query(DOMAIN, "protocol.listActivitySessionsByApp", [
-        appPublicKeyHex, cursorAt, cursorAt, cursorAt, cursorId ?? null, pageSize + 1,
+        network, appPublicKeyHex, cursorAt, cursorAt, cursorAt, cursorId ?? null, pageSize + 1,
       ]);
       const sessions = rows.map((row) => parseRecord<ApplicationActivitySessionRecord>(row.record_json));
       const items: ApplicationActivitySessionSummary[] = [];
@@ -324,8 +378,14 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
       return { items, ...(nextCursor ? { nextCursor } : {}) };
     },
     async listActivityLinkedPayments() {
-      const rows = await client.query(DOMAIN, "protocol.listActivityLinkedPayments");
-      return rows.map((row) => parseRecord<ProtocolConnectPaymentRecord>(row.record_json));
+      const current = identity?.();
+      if (!current) return [];
+      const rows = await client.query(DOMAIN, "protocol.listActivityLinkedPayments", [networkKeyOf(current)]);
+      return rows
+        .map((row) => parseRecord<ProtocolConnectPaymentRecord>(row.record_json))
+        // 双保险：查询已按 network_key 过滤，这里再核对记录自带网络身份。
+        .filter((record) => record.networkIdentity?.bsvNetwork === current.bsvNetwork
+          && record.networkIdentity.publicKeyHex.toLowerCase() === current.publicKeyHex.toLowerCase());
     },
     async listActivityOperations(sessionId: string, cursor: string | undefined, limit: number) {
       const pageSize = Math.max(1, Math.min(limit || 20, 100));
@@ -367,11 +427,13 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
       return rows.map((row) => parseRecord<ProtocolFeePoolRecord>(row.record_json));
     },
     async putFeePoolDelivery(record) {
-      await client.execute(DOMAIN, "protocol.upsertFeePoolDelivery", [record.id, record.origin, JSON.stringify(record)]);
+      await client.execute(DOMAIN, "protocol.upsertFeePoolDelivery", [record.id, record.origin, JSON.stringify(record), stampNetwork(record.assetId === "bsv-testnet" ? "test" : record.assetId === "bsv-mainnet" ? "main" : undefined)]);
     },
     getFeePoolDelivery: loadFeePoolDelivery,
     async listFeePoolDeliveriesByOrigin(origin) {
-      const rows = await client.query(DOMAIN, "protocol.listFeePoolDeliveriesByOrigin", [origin]);
+      const network = listNetwork();
+      if (!network) return [];
+      const rows = await client.query(DOMAIN, "protocol.listFeePoolDeliveriesByOrigin", [network, origin]);
       return rows.map((row) => parseRecord<ProtocolFeePoolDeliveryRecord>(row.record_json));
     },
     async settleFeePoolDelivery(id, settledTxid, settledAt) {
@@ -438,7 +500,9 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
       }
     },
     async listConnectPaymentsByOrigin(origin) {
-      const rows = await client.query(DOMAIN, "protocol.listPaymentsByOrigin", [origin]);
+      const current = identity?.();
+      if (!current) return [];
+      const rows = await client.query(DOMAIN, "protocol.listPaymentsByOrigin", [origin, networkKeyOf(current), networkKeyOf(current)]);
       return rows.map((row) => parseRecord<ProtocolConnectPaymentRecord>(row.record_json));
     },
     async claimConnectRead(key, status) {
@@ -719,8 +783,8 @@ export function openConnectApplicationRepository(client: SqliteDomainClient, set
   return { repository, appDirectory };
 }
 
-export function openConnectStorageRepository(client: SqliteDomainClient, settings?: SettingsService): ConnectStorageRepository {
-  return openConnectApplicationRepository(client, settings).repository;
+export function openConnectStorageRepository(client: SqliteDomainClient, settings?: SettingsService, identity?: () => NetworkIdentity | undefined): ConnectStorageRepository {
+  return openConnectApplicationRepository(client, settings, identity).repository;
 }
 
 /**

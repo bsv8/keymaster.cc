@@ -4,7 +4,7 @@ import type { SettingsService, CoordinatorClientRequest, CoordinatorResponse, Wo
 export interface WorkerSettingsDependencies {
   settings(): SettingsService;
   network(): "main" | "test";
-  session(): { sessionEpoch: string; activePublicKeyHex?: string };
+  session(): { runGeneration: string; activePublicKeyHex?: string };
   projection: { p2pkhProviderConfigs?: Record<string, Record<string, unknown>> };
   beforeWrite(): void;
   clearSnapshots(): void;
@@ -24,9 +24,9 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     }
     if (p2pkhSettingOwner === owner) return;
     const generation = revision;
-    const epoch = deps.session().sessionEpoch;
+    const epoch = deps.session().runGeneration;
     const rps = (await deps.settings().overrides(["woc.requestsPerSecond"]))["woc.requestsPerSecond"];
-    if (generation !== revision || deps.session().sessionEpoch !== epoch || deps.session().activePublicKeyHex?.toLowerCase() !== owner) throw new Error("P2PKH settings load became stale");
+    if (generation !== revision || deps.session().runGeneration !== epoch || deps.session().activePublicKeyHex?.toLowerCase() !== owner) throw new Error("P2PKH settings load became stale");
     deps.projection.p2pkhProviderConfigs = rps === undefined ? {} : { woc: { requestsPerSecond: rps } };
     p2pkhSettingOwner = owner;
   }
@@ -45,8 +45,8 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     // 旧路径写入已删除；新体系只接受 RPS 覆盖，endpoint 锁定不存。
     deps.beforeWrite();
     const generation = revision;
-    const epoch = deps.session().sessionEpoch;
-    const assertFresh = () => { if (generation !== revision || deps.session().sessionEpoch !== epoch) throw new Error("P2PKH settings write became stale"); };
+    const epoch = deps.session().runGeneration;
+    const assertFresh = () => { if (generation !== revision || deps.session().runGeneration !== epoch) throw new Error("P2PKH settings write became stale"); };
     const rps = patch.providerConfigs?.woc?.requestsPerSecond;
     if (typeof rps !== "number" || !Number.isSafeInteger(rps) || rps <= 0) throw new Error("Invalid WOC requestsPerSecond");
     await deps.settings().set("woc.requestsPerSecond", rps);
@@ -59,7 +59,7 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
   ): Promise<CoordinatorResponse> {
     // 只剩 WoC 一个 Provider；未知 provider id 直接拒绝。baseUrl 锁定，仅 RPS 为用户设置。
     if (request.providerId !== "woc") {
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "validation-error", message: `Unknown P2PKH provider: ${request.providerId}` } };
+      return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "validation-error", message: `Unknown P2PKH provider: ${request.providerId}` } };
     }
     const persisted = deps.projection.p2pkhProviderConfigs?.woc;
     const network = deps.network();
@@ -67,13 +67,13 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     const woc = deps.woc();
     const lockedBaseUrl = woc?.getConfig().baseUrl;
     if (persisted?.requestsPerSecond !== undefined) {
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "ok" }, operationResult: { ...(lockedBaseUrl ? { endpoint: lockedBaseUrl } : {}), requestsPerSecond: persisted.requestsPerSecond } };
+      return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "ok" }, operationResult: { ...(lockedBaseUrl ? { endpoint: lockedBaseUrl } : {}), requestsPerSecond: persisted.requestsPerSecond } };
     }
     if (woc) {
       const config = woc.getConfig();
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "ok" }, operationResult: { endpoint: config.baseUrl, requestsPerSecond: config.requestsPerSecond } };
+      return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "ok" }, operationResult: { endpoint: config.baseUrl, requestsPerSecond: config.requestsPerSecond } };
     }
-    return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "ok" }, operationResult: { requestsPerSecond: unifiedRps } };
+    return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "ok" }, operationResult: { requestsPerSecond: unifiedRps } };
   }
 
   async function handleP2pkhProviderConfigUpdate(
@@ -81,15 +81,15 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     request: Extract<CoordinatorClientRequest, { kind: "p2pkh.provider-config.update" }>
   ): Promise<CoordinatorResponse> {
     if (request.providerId !== "woc") {
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "validation-error", message: `Unknown P2PKH provider: ${request.providerId}` } };
+      return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "validation-error", message: `Unknown P2PKH provider: ${request.providerId}` } };
     }
     // endpoint 锁定只读，忽略客户端传入的 endpoint，仅接受 requestsPerSecond 明确设置（含等于缺省）。
     const rawRps = (request.config as Record<string, unknown>).requestsPerSecond;
     if (rawRps === undefined) {
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "validation-error", message: "requestsPerSecond is required" } };
+      return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "validation-error", message: "requestsPerSecond is required" } };
     }
     if (!Number.isSafeInteger(rawRps) || (rawRps as number) <= 0) {
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "validation-error", message: "requestsPerSecond must be a positive integer" } };
+      return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "validation-error", message: "requestsPerSecond must be a positive integer" } };
     }
     const rps = rawRps as number;
     const woc = deps.woc();
@@ -106,7 +106,7 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     }
     deps.projection.p2pkhProviderConfigs = { woc: { requestsPerSecond: rps } };
     await deps.reschedule();
-    return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "accepted" } };
+    return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "accepted" } };
   }
 
   async function handleP2pkhProviderConfigReset(
@@ -114,7 +114,7 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     request: Extract<CoordinatorClientRequest, { kind: "p2pkh.provider-config.reset" }>
   ): Promise<CoordinatorResponse> {
     if (request.providerId !== "woc") {
-      return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "validation-error", message: `Unknown P2PKH provider: ${request.providerId}` } };
+      return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "validation-error", message: `Unknown P2PKH provider: ${request.providerId}` } };
     }
     const woc = deps.woc();
     const network = deps.network();
@@ -131,7 +131,7 @@ export function createWorkerP2pkhSettings(deps: WorkerSettingsDependencies) {
     }
     deps.projection.p2pkhProviderConfigs = {};
     await deps.reschedule();
-    return { requestId, sessionEpoch: deps.session().sessionEpoch, ack: { status: "accepted" } };
+    return { requestId, runGeneration: deps.session().runGeneration, ack: { status: "accepted" } };
   }
 
   const route = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "p2pkh.provider-config.get" | "p2pkh.provider-config.update" | "p2pkh.provider-config.reset" }>>({

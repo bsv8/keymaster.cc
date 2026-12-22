@@ -64,7 +64,7 @@ export function createSatWorkerLifecycle(ports: SatWorkerLifecyclePorts) {
     };
     const pending = (async () => {
       const owned = await createSatWorkerServices({
-        database, ownerPublicKeyHex: owner, ownerGeneration, ownerSessionEpoch: identity.epoch,
+        database, ownerPublicKeyHex: owner, ownerGeneration, ownerRunGeneration: identity.epoch,
         signal: controller.signal, network: ports.network(), devSupplierJson: ports.devSupplierJson?.(), transport: ports.transport(), assertFresh,
         onConnectionChanged: () => { if (current?.ownerGeneration === ownerGeneration && !controller.signal.aborted) ports.onConnectionChanged?.(); },
       });

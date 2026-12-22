@@ -16,10 +16,10 @@ export function MsFilePurchasesPage({ sessionId }: { sessionId?: string }) {
   const reader = useMsFileResources();
   const vault = useResourceViewSelector<VaultStatus, VaultStatus>(reader, "bitfs.ui.vault-status", [], value => value.data ?? "locked");
   const lifecycle = useResourceViewSelector<VaultLifecycleSnapshot, VaultLifecycleSnapshot>(reader, "bitfs.lifecycle", [],
-    value => value.data ?? { status: "booting", sessionEpoch: "boot", runGeneration: "boot", vaultLifecycleRevision: 0 }, sameWalletSession);
+    value => value.data ?? { status: "booting", runGeneration: "boot", vaultLifecycleRevision: 0 }, sameWalletSession);
   const { t } = usePluginI18n();
   if (!service || vault !== "unlocked" || !lifecycle.activePublicKeyHex) return <p>{t("msfile.purchases.locked", { defaultValue: "请解锁当前 Key 后查看购买记录。" })}</p>;
-  return <PurchaseRecords key={JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration, sessionId])} service={service} sessionId={sessionId} />;
+  return <PurchaseRecords key={JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.runGeneration, lifecycle.runGeneration, sessionId])} service={service} sessionId={sessionId} />;
 }
 
 function PurchaseRecords({ service, sessionId }: { service: BitfsManagementService; sessionId?: string }) {

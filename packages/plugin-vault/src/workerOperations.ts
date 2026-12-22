@@ -1,6 +1,6 @@
 import { defineWorkerRequestRoute } from "@keymaster/contracts";
 import { executeWorkerUnlock } from "./coordinator.js";
-import type { SessionEpoch, CoordinatorResponse, CoordinatorCryptoOperation, CoordinatorVaultOperation } from "@keymaster/contracts";
+import type { RunGeneration, CoordinatorResponse, CoordinatorCryptoOperation, CoordinatorVaultOperation } from "@keymaster/contracts";
 import type { KeyIdentity } from "@keymaster/contracts";
 import { executeWalletControl, executeVaultOperation as executeOwnedVaultOperation } from "./coordinator.js";
 import type { CoordinatorVaultStatus, CoordinatorClientRequest, VaultWorkerWalletControl } from "@keymaster/contracts";
@@ -9,13 +9,13 @@ import type { createVaultWalletWorker } from "./workerWallet.js";
 export interface VaultWorkerOperationsPorts {
   keys: ReturnType<typeof createVaultWorkerKeys>;
   wallet: ReturnType<typeof createVaultWalletWorker>;
-  session(): Readonly<{ vaultStatus: CoordinatorVaultStatus; sessionEpoch: string; runGeneration: string; walletGeneration: string; activePublicKeyHex?: string }>;
+  session(): Readonly<{ vaultStatus: CoordinatorVaultStatus; runGeneration: string; storagePublicKeyHex: string; activePublicKeyHex?: string }>;
   commit(patch: Partial<ReturnType<VaultWorkerOperationsPorts["session"]>>): void;
   revealScreen(password: string): Promise<void>;
   beforeActivate(): Promise<void>;
   peerRevoked(peerId: string): boolean;
   publishWallet(): void;
-  publishSession(cause: "unlock" | "lock" | "change-password" | "reset-wallet"): void;
+  publishSession(cause: "unlock" | "lock" | "change-password" | "reset-wallet" | "exit-wallet"): void;
   clearActivationCredential(): void;
   storage: {
     persistence: VaultWorkerWalletControl["persistence"];
@@ -47,7 +47,7 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
 
   async function handleUnlock(
     requestId: string,
-    request: { kind: "unlock"; password: string; expectedSessionEpoch: SessionEpoch }
+    request: { kind: "unlock"; password: string; expectedRunGeneration: RunGeneration }
   ): Promise<CoordinatorResponse> {
     try {
       return await ports.io.run(
@@ -61,7 +61,7 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
     }
   }
 
-  async function handleUnlockUnsafe(requestId: string, request: { kind: "unlock"; password: string; expectedSessionEpoch: SessionEpoch }): Promise<CoordinatorResponse> {
+  async function handleUnlockUnsafe(requestId: string, request: { kind: "unlock"; password: string; expectedRunGeneration: RunGeneration }): Promise<CoordinatorResponse> {
     if (ports.session().vaultStatus !== "unlocked") await ports.beforeActivate();
     return executeWorkerUnlock(requestId, request, {
       session: () => ports.session(),
@@ -89,7 +89,7 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
           durableLease: ioKind === "write",
         },
       );
-      return { requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "ok" }, operationResult: result };
+      return { requestId, runGeneration: ports.session().runGeneration, ack: { status: "ok" }, operationResult: result };
     } catch (err) {
       ports.storage.failure(err);
       return ports.storage.errorResponse(requestId, err);
@@ -117,12 +117,11 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
     identity: import("@keymaster/contracts").KeyIdentity;
     privateKeyBytes: Uint8Array;
     publicKeyHex: string;
-    walletGeneration: string;
-    sessionEpoch: string;
+    runGeneration: string;
   }): void {
     ports.storage.cancelRequests();
-    ports.commit({ walletGeneration: input.walletGeneration });
-    ports.commit({ sessionEpoch: input.sessionEpoch });
+    ports.commit({ runGeneration: input.runGeneration });
+    ports.commit({ storagePublicKeyHex: input.publicKeyHex });
     ports.commit({ vaultStatus: "unlocked" });
     ports.commit({ activePublicKeyHex: input.publicKeyHex });
     ports.keys.replaceActivePrivateKey(input.privateKeyBytes);
@@ -132,7 +131,7 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
   }
 
   async function executeVaultOperation(operation: CoordinatorVaultOperation): Promise<unknown> {
-    const epoch = ports.session().sessionEpoch;
+    const epoch = ports.session().runGeneration;
     const owner = ports.session().activePublicKeyHex;
     return executeOwnedVaultOperation(operation, {
       lifecycle: ports.wallet.requireWalletLifecycle,
@@ -146,7 +145,7 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
         if (summary) ports.keys.setCoordinatorActiveKeySummary({ ...summary, label });
       },
       assertSecretSession: () => {
-        if (ports.session().vaultStatus !== "unlocked" || ports.session().sessionEpoch !== epoch || ports.session().activePublicKeyHex !== owner) throw new Error("Vault secret session is unavailable");
+        if (ports.session().vaultStatus !== "unlocked" || ports.session().runGeneration !== epoch || ports.session().activePublicKeyHex !== owner) throw new Error("Vault secret session is unavailable");
       },
       deriveLocalSecretKey: (scope) => ports.keys.vaultKeySession.deriveLocalSecretKey(scope),
     });
@@ -154,20 +153,20 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
 
   async function handleCrypto(
     requestId: string,
-    request: { kind: "crypto"; operation: CoordinatorCryptoOperation; expectedSessionEpoch: SessionEpoch }
+    request: { kind: "crypto"; operation: CoordinatorCryptoOperation; expectedRunGeneration: RunGeneration }
   ): Promise<CoordinatorResponse> {
     if (ports.session().vaultStatus !== "unlocked") {
       return {
         requestId,
-        sessionEpoch: ports.session().sessionEpoch,
+        runGeneration: ports.session().runGeneration,
         ack: { status: "blocked", reason: { key: "background.blocked.unlock", fallback: "Vault is locked" } },
       };
     }
 
-    if (request.expectedSessionEpoch !== ports.session().sessionEpoch) {
+    if (request.expectedRunGeneration !== ports.session().runGeneration) {
       return {
         requestId,
-        sessionEpoch: ports.session().sessionEpoch,
+        runGeneration: ports.session().runGeneration,
         ack: { status: "stale-epoch" },
       };
     }
@@ -175,7 +174,7 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
     if (!ports.keys.hasActiveWalletCrypto()) {
       return {
         requestId,
-        sessionEpoch: ports.session().sessionEpoch,
+        runGeneration: ports.session().runGeneration,
         ack: { status: "blocked", reason: { key: "background.blocked.noActiveKey", fallback: "No active key" } },
       };
     }
@@ -191,24 +190,24 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
         },
       );
 
-      if (request.expectedSessionEpoch !== ports.session().sessionEpoch || ports.session().vaultStatus !== "unlocked" || !ports.keys.hasActiveWalletCrypto()) {
+      if (request.expectedRunGeneration !== ports.session().runGeneration || ports.session().vaultStatus !== "unlocked" || !ports.keys.hasActiveWalletCrypto()) {
         return {
           requestId,
-          sessionEpoch: ports.session().sessionEpoch,
+          runGeneration: ports.session().runGeneration,
           ack: { status: "stale-epoch" },
         };
       }
 
       return {
         requestId,
-        sessionEpoch: ports.session().sessionEpoch,
+        runGeneration: ports.session().runGeneration,
         ack: { status: "ok" },
         cryptoResult: result,
       };
     } catch (err) {
       return {
         requestId,
-        sessionEpoch: ports.session().sessionEpoch,
+        runGeneration: ports.session().runGeneration,
         ack: { status: "error", message: err instanceof Error ? err.message : String(err) },
       };
     }
@@ -225,13 +224,26 @@ export function createVaultWorkerOperations(ports: VaultWorkerOperationsPorts) {
         reset() {
           ports.storage.discardBinding();
           ports.commit({ vaultStatus: "uninitialized" });
-          ports.commit({ walletGeneration: "" });
+          ports.commit({ storagePublicKeyHex: "" });
           ports.commit({ activePublicKeyHex: undefined });
           ports.wallet.storageColdStartState = { state: "uninitialized" };
           ports.keys.setCoordinatorActiveKeySummary(undefined);
           ports.keys.dropActivePrivateKey();
           ports.storage.changed();
           ports.publishSession("reset-wallet");
+        },
+        exit() {
+          // 退出已由宿主终止当前运行并换代；这里只同步未初始化投影。业务
+          // 存储与绑定句柄不删除（重新导入同身份后按新运行续用）。
+          ports.storage.discardBinding();
+          ports.commit({ vaultStatus: "uninitialized" });
+          ports.commit({ storagePublicKeyHex: "" });
+          ports.commit({ activePublicKeyHex: undefined });
+          ports.wallet.storageColdStartState = { state: "uninitialized" };
+          ports.keys.setCoordinatorActiveKeySummary(undefined);
+          ports.keys.dropActivePrivateKey();
+          ports.storage.changed();
+          ports.publishSession("exit-wallet");
         },
       });
     },

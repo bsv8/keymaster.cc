@@ -98,7 +98,8 @@ function outboxToRecord(row: TxOutboxRow): BitfsTransactionRecord {
   };
 }
 
-export function createBitfsTransactionJournal(client: SqliteDomainClient): BitfsTransactionJournal {
+export function createBitfsTransactionJournal(client: SqliteDomainClient, network: () => "main" | "test"): BitfsTransactionJournal {
+  // 交易原文/发件箱按 (network, txid) 归属：恢复只对账当前网络的交易。
   const rowOf = (row: SqliteRow): TxOutboxRow => ({
     txid: String(row.txid),
     state: String(row.state) as BitfsTransactionState,
@@ -108,19 +109,19 @@ export function createBitfsTransactionJournal(client: SqliteDomainClient): Bitfs
     updatedAtMs: Number(row.updated_at_ms),
   });
   const readRecord = async (txid: string): Promise<BitfsTransactionRecord | undefined> => {
-    const rows = await client.query(DOMAIN, "bitfs.getTxOutbox", [txid]);
+    const rows = await client.query(DOMAIN, "bitfs.getTxOutbox", [network(), txid]);
     return rows[0] === undefined ? undefined : outboxToRecord(rowOf(rows[0]));
   };
   const outboxParams = (row: TxOutboxRow): SqliteValue[] => [
-    row.txid, row.state, row.submissionPath ?? null, row.attempts, row.lastError ?? null, row.updatedAtMs,
+    network(), row.txid, row.state, row.submissionPath ?? null, row.attempts, row.lastError ?? null, row.updatedAtMs,
   ];
   return {
     async putTransaction(txid, rawTx, nowMs, submissionPath) {
       assertId(txid);
       if (!(rawTx instanceof Uint8Array) || rawTx.byteLength === 0) throw new TypeError("BitFS 交易原文不能为空");
       const [priorRows, existingRows] = await client.transact(DOMAIN, [
-        { statementId: "bitfs.getTxRaw", params: [txid] },
-        { statementId: "bitfs.getTxOutbox", params: [txid] },
+        { statementId: "bitfs.getTxRaw", params: [network(), txid] },
+        { statementId: "bitfs.getTxOutbox", params: [network(), txid] },
       ]) as unknown as [{ rows: SqliteRow[] }, { rows: SqliteRow[] }];
       const prior = priorRows.rows[0]?.bytes instanceof Uint8Array ? (priorRows.rows[0].bytes as Uint8Array) : undefined;
       if (prior && !equal(prior, rawTx)) throw new Error("BitFS txid 已绑定不同交易字节");
@@ -128,7 +129,7 @@ export function createBitfsTransactionJournal(client: SqliteDomainClient): Bitfs
       const existing = existingRow === undefined ? undefined : outboxToRecord(existingRow);
       if (existing?.submissionPath && submissionPath && existing.submissionPath !== submissionPath) throw new Error("BitFS submission path conflicts with retained business context");
       const steps: SqliteStep[] = [];
-      if (!prior) steps.push({ statementId: "bitfs.upsertTxRawCas", params: [txid, rawTx.slice(), 1, 0], expectChanges: 1 });
+      if (!prior) steps.push({ statementId: "bitfs.upsertTxRawCas", params: [network(), txid, rawTx.slice(), 1, 0], expectChanges: 1 });
       if (!existing) {
         steps.push({
           statementId: "bitfs.upsertTxOutbox",
@@ -140,7 +141,7 @@ export function createBitfsTransactionJournal(client: SqliteDomainClient): Bitfs
       if (steps.length) await client.transact(DOMAIN, steps);
     },
     async getTransaction(txid) {
-      const rows = await client.query(DOMAIN, "bitfs.getTxRaw", [txid]);
+      const rows = await client.query(DOMAIN, "bitfs.getTxRaw", [network(), txid]);
       const bytes = rows[0]?.bytes;
       return bytes instanceof Uint8Array ? bytes.slice() : undefined;
     },
@@ -160,7 +161,7 @@ export function createBitfsTransactionJournal(client: SqliteDomainClient): Bitfs
       }));
     },
     async listTransactions() {
-      const rows = await client.query(DOMAIN, "bitfs.listTxOutboxAll");
+      const rows = await client.query(DOMAIN, "bitfs.listTxOutboxAll", [network()]);
       return rows.map((row) => outboxToRecord(rowOf(row)));
     },
   };

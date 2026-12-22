@@ -100,7 +100,7 @@ export function createSatWorkerChannelRuntime(
   let offSubscriptionStatusTopic: (() => void) | undefined;
   let offSubscriptionStatusSession: (() => void) | undefined;
   let subscribedOwner: string | undefined;
-  let subscribedSessionEpoch: string | undefined;
+  let subscribedRunGeneration: string | undefined;
   const ownerForRequest = (): string => {
     const owner = currentOwner(coordinator);
     if (subscribedOwner !== owner) {
@@ -108,7 +108,7 @@ export function createSatWorkerChannelRuntime(
       subscriptionStatuses.clear();
       subscribedOwner = owner;
     }
-    subscribedSessionEpoch = coordinator.getSessionEpoch();
+    subscribedRunGeneration = coordinator.getRunGeneration();
     if (subscriptionStatusListeners.size > 0) {
       try { ensureSubscriptionStatusTopic(); } catch { /* 订阅前尚未解锁；下一次请求再建立总线。 */ }
     }
@@ -124,20 +124,20 @@ export function createSatWorkerChannelRuntime(
   const ensureSubscriptionStatusTopic = (): void => {
     if (offSubscriptionStatusTopic) return;
     subscribedOwner = currentOwner(coordinator);
-    subscribedSessionEpoch = coordinator.getSessionEpoch();
+    subscribedRunGeneration = coordinator.getRunGeneration();
     offSubscriptionStatusTopic = coordinator.subscribeTopic("channel.events", (raw: CoordinatorChannelStateEvent) => {
-      if (raw.sessionEpoch !== subscribedSessionEpoch) return;
+      if (raw.runGeneration !== subscribedRunGeneration) return;
       if (raw.subscriptionStatus) publishLocalSubscriptionStatus(raw.subscriptionStatus);
       for (const snapshot of raw.subscriptionStatuses ?? []) publishLocalSubscriptionStatus(snapshot);
     });
     offSubscriptionStatusSession = coordinator.subscribeTopic("session.state", (raw: SessionStateEvent) => {
       const owner = raw.activePublicKeyHex ?? undefined;
-      const epoch = raw.sessionEpoch;
-      if (owner !== subscribedOwner || epoch !== subscribedSessionEpoch) {
+      const epoch = raw.runGeneration;
+      if (owner !== subscribedOwner || epoch !== subscribedRunGeneration) {
         subscribedChannels.clear();
         subscriptionStatuses.clear();
         subscribedOwner = owner;
-        subscribedSessionEpoch = epoch;
+        subscribedRunGeneration = epoch;
       }
     });
   };
@@ -152,7 +152,7 @@ export function createSatWorkerChannelRuntime(
       const offChannel = coordinator.subscribeTopic("channel.events", (raw: CoordinatorChannelStateEvent) => {
         // channel.events 是全局广播；只有当前 runtime 登记的 session epoch
         // 才能进入插件，不能依赖 session.state 事件的先后顺序兜底。
-        if (raw.sessionEpoch !== subscribedSessionEpoch) return;
+        if (raw.runGeneration !== subscribedRunGeneration) return;
         const channel = raw.publicMessage?.channel ?? raw.privateMessage?.channel;
         if (!channel || !subscribedChannels.has(channel)) return;
         const value = select(raw);
@@ -162,11 +162,11 @@ export function createSatWorkerChannelRuntime(
       });
       const offSession = coordinator.subscribeTopic("session.state", (raw: SessionStateEvent) => {
         const owner = raw.activePublicKeyHex ?? undefined;
-        const epoch = raw.sessionEpoch;
-        if (owner !== subscribedOwner || epoch !== subscribedSessionEpoch) {
+        const epoch = raw.runGeneration;
+        if (owner !== subscribedOwner || epoch !== subscribedRunGeneration) {
           subscribedChannels.clear();
           subscribedOwner = owner;
-          subscribedSessionEpoch = epoch;
+          subscribedRunGeneration = epoch;
         }
       });
       return () => { offChannel(); offSession(); };
@@ -226,7 +226,7 @@ export function createSatWorkerChannelRuntime(
     },
     subscriptionSet: async (channels, signal): Promise<ChannelSubscriptionSetResult> => {
       const owner = ownerForRequest();
-      const requestSessionEpoch = coordinator.getSessionEpoch();
+      const requestRunGeneration = coordinator.getRunGeneration();
       const previousChannels = [...subscribedChannels];
       // 只有 Coordinator 返回的 result.channels 才是“已接受的逻辑订阅
       // 集合”。请求尚未完成前不能先放宽本地过滤，否则 Coordinator 拒绝
@@ -237,16 +237,16 @@ export function createSatWorkerChannelRuntime(
         caller,
         channels: [...channels]
       }, "Channel subscription set", signal);
-      const currentSessionEpoch = coordinator.getSessionEpoch();
+      const currentRunGeneration = coordinator.getRunGeneration();
       const currentOwner = coordinator.getBootstrapSnapshot().activePublicKeyHex;
-      if (currentSessionEpoch !== requestSessionEpoch || currentOwner !== owner) {
+      if (currentRunGeneration !== requestRunGeneration || currentOwner !== owner) {
         // 异步 RPC 返回时 owner 可能已经锁屏/切换。旧 owner 的成功结果
         // 不能写入新 owner 的过滤集合，否则全局 channel.events 会形成
         // 跨 owner 的私信泄漏窗口。
         subscribedChannels.clear();
         subscriptionStatuses.clear();
         subscribedOwner = currentOwner;
-        subscribedSessionEpoch = currentSessionEpoch;
+        subscribedRunGeneration = currentRunGeneration;
         throw new Error("Channel subscription result became stale");
       }
       subscribedChannels.clear();
@@ -275,16 +275,16 @@ export function createSatWorkerChannelRuntime(
           publishLocalSubscriptionStatus({ channel, phase: "subscribing", errorCode: null, errorMessage: null, updatedAtMs: Date.now() });
         }
       }
-      subscribedSessionEpoch = currentSessionEpoch;
+      subscribedRunGeneration = currentRunGeneration;
       return result;
     },
     subscriptionStatus: (channel: string): ChannelSubscriptionStatus => {
       const snapshot = coordinator.getBootstrapSnapshot();
-      if (snapshot.activePublicKeyHex !== subscribedOwner || snapshot.sessionEpoch !== subscribedSessionEpoch) {
+      if (snapshot.activePublicKeyHex !== subscribedOwner || snapshot.runGeneration !== subscribedRunGeneration) {
         subscriptionStatuses.clear();
         subscribedChannels.clear();
         subscribedOwner = snapshot.activePublicKeyHex;
-        subscribedSessionEpoch = snapshot.sessionEpoch;
+        subscribedRunGeneration = snapshot.runGeneration;
       }
       // The Coordinator's channel.events baseline is the only synchronous
       // source for a current physical status. Attach before reading the local

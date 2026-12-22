@@ -64,7 +64,7 @@ export interface SatSupplierConnection {
   /** 本次真实连接实例编号；不能只用 supplierId 裁决迟到操作。 */
   readonly connectionId: string;
   /** 创建连接时绑定的 owner/Vault 会话代际。 */
-  readonly ownerSessionEpoch: string;
+  readonly ownerRunGeneration: string;
   /** 创建连接时绑定的 Supplier 配置代际。 */
   readonly supplierGeneration: number;
   /** authenticated Connection 观察到的远端公钥，必须等于配置 pin。 */
@@ -92,7 +92,7 @@ export interface SatSubscriptionTransport {
     supplier: SatSupplierConfigV1;
     ownerPublicKeyHex: string;
     /** 当前 owner/Vault 会话代际。 */
-    ownerSessionEpoch: string;
+    ownerRunGeneration: string;
     supplierGeneration: number;
     /**
      * 在网络连接开始前注册入站 handler；用于覆盖 connect 返回前的首条 Publish。
@@ -122,7 +122,7 @@ export interface SatSubscriptionProviderConfig {
   /** 当前 owner 会话世代；锁定、切换 key 后必须变化。 */
   ownerGeneration?: number;
   /** 当前 Coordinator session epoch；连接实例必须绑定它。 */
-  ownerSessionEpoch?: string;
+  ownerRunGeneration?: string;
   /** 当前时间，测试可注入。 */
   now?: () => number;
   /** 脱敏日志。 */
@@ -360,7 +360,7 @@ export class SatSubscriptionHandle {
     let connection: SatSupplierConnection | undefined;
     let connectionForHandler: SatSupplierConnection | undefined;
     let unsubscribe: (() => void) | undefined;
-    const ownerSessionEpoch = this.cfg.ownerSessionEpoch ?? this.ownerPublicKeyHex;
+    const ownerRunGeneration = this.cfg.ownerRunGeneration ?? this.ownerPublicKeyHex;
     const requestHandler = (wire: Uint8Array): Promise<Uint8Array> => {
       const current = this.connections.get(supplier.supplierId);
       // transport.connect 返回前，Worker 已经把这个 handler 放入 connectionId
@@ -369,13 +369,13 @@ export class SatSubscriptionHandle {
         if (!this.isCurrentSupplierGeneration(supplier.supplierId, generation)) return this.staleIncomingResponse(wire);
         return this.handleIncomingWire(supplier.supplierId, wire, generation);
       }
-      if (current == null || current !== connectionForHandler || current.ownerSessionEpoch !== ownerSessionEpoch || current.supplierGeneration !== generation) {
+      if (current == null || current !== connectionForHandler || current.ownerRunGeneration !== ownerRunGeneration || current.supplierGeneration !== generation) {
         return this.staleIncomingResponse(wire);
       }
       return this.handleIncomingWire(supplier.supplierId, wire, generation);
     };
     try {
-      const activeConnection = await this.cfg.transport.connect({ supplier, ownerPublicKeyHex: this.ownerPublicKeyHex, ownerSessionEpoch, supplierGeneration: generation, onSspRequest: requestHandler, signal: this.cfg.signal });
+      const activeConnection = await this.cfg.transport.connect({ supplier, ownerPublicKeyHex: this.ownerPublicKeyHex, ownerRunGeneration, supplierGeneration: generation, onSspRequest: requestHandler, signal: this.cfg.signal });
       connectionForHandler = activeConnection;
       connection = activeConnection;
       const currentSupplier = this.stateStore.getSupplier(supplier.supplierId);

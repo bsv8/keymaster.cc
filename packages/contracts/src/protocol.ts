@@ -2058,8 +2058,10 @@ export interface ConnectStorageRepository {
   putActivitySession?(record: import("./applicationActivity.js").ApplicationActivitySessionRecord): Promise<void>;
   getActivitySession?(id: string): Promise<import("./applicationActivity.js").ApplicationActivitySessionRecord | null>;
   getActivitySessionByBinding?(bindingId: string): Promise<import("./applicationActivity.js").ApplicationActivitySessionRecord | null>;
-  /** 钱包异常退出恢复：未结束会话标记中断，返回标记数量。 */
-  interruptOpenActivitySessions?(at: number): Promise<number>;
+  /** 钱包异常退出恢复：未结束会话标记中断，返回标记数量。ids 给定时仅中断该固定遗留集合（重试不得重扫全部开放会话）。 */
+  interruptOpenActivitySessions?(at: number, ids?: readonly string[]): Promise<number>;
+  /** 只读捕获当前网络仍开放的活动会话 ID（启动恢复固定集合）。 */
+  listOpenActivitySessionIds?(): Promise<string[]>;
   /** 操作子表写入/回填（同 ID 覆盖）。 */
   putActivityOperation?(record: import("./applicationActivity.js").ApplicationActivityOperationRecord): Promise<void>;
   getActivityOperation?(id: string): Promise<import("./applicationActivity.js").ApplicationActivityOperationRecord | null>;

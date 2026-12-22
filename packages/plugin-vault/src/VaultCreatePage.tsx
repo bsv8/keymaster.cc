@@ -1,5 +1,4 @@
-import { NetworkIdentitySelect } from "./NetworkIdentitySelect.js";
-import type { BsvNetwork } from "@keymaster/contracts";
+import { runtimeNetworkFromBuildEnv } from "@keymaster/contracts";
 import { useInternalVault } from "./VaultInternalContext.js";
 // packages/plugin-vault/src/VaultCreatePage.tsx
 // 首启"新建钱包"页：与 主应用 LockedShell 的"新建钱包"卡片语义保持一致。
@@ -19,7 +18,7 @@ import { VAULT_SERVICE_CAPABILITY } from "@keymaster/contracts";
 
 export function VaultCreatePage() {
   const vault = useInternalVault();
-  const [bsvNetwork, setBsvNetwork] = useState<BsvNetwork>("main");
+  const runNetwork = runtimeNetworkFromBuildEnv((import.meta as { env?: { DEV?: boolean; MODE?: string; VITE_KEYMASTER_TESTNET?: string } }).env);
   const { t } = usePluginI18n();
   // 触发 languageChanged 重渲染。
   const [password, setPassword] = useState("");
@@ -44,7 +43,7 @@ export function VaultCreatePage() {
         // 操作 id 只用于幂等与诊断，不是身份。
         transactionId: `create-${crypto.randomUUID()}`,
         firstKey: { kind: "generate",
-          bsvNetwork, label: "", capabilities: ["p2pkh"], password },
+          label: "", capabilities: ["p2pkh"], password },
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : t("vault.create.err.failed", { defaultValue: "创建失败" }));
@@ -64,7 +63,7 @@ export function VaultCreatePage() {
         })}
       />
       <form onSubmit={submit} className="vault-form">
-        <NetworkIdentitySelect value={bsvNetwork} onChange={setBsvNetwork} />
+        <p>{t("vault.create.network", { defaultValue: "当前运行网络：" })}{runNetwork === "test" ? t("vault.create.testnet", { defaultValue: "测试网" }) : t("vault.create.mainnet", { defaultValue: "主网" })}</p>
         <TextInput
           label={t("vault.create.passwordNew", { defaultValue: "新密码" })}
           type="password"

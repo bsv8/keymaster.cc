@@ -35,9 +35,7 @@ export {
   isSqliteDiagRequest,
   type SqliteDiagRequest,
   isSqliteChannelRequest,
-  sqliteLegacyPoolDirectory,
   sqlitePoolDirectory,
-  sqliteV1PoolDirectory,
   type SqliteChannelRequest,
   type SqliteChannelRequestDraft,
   type SqliteChannelResponse,
@@ -45,13 +43,13 @@ export {
   type SqliteWorkerResponse,
 } from "./sqlite/protocol.js";
 export {
-  deleteSqliteGenerationPool,
-  sqliteGenerationPoolExists,
+  deleteSqlitePoolForPublicKey,
+  sqlitePoolForPublicKeyExists,
 } from "./sqlite/pool.js";
 export { validateSqliteDomains } from "./sqlite/validate.js";
 export {
   deleteMsFileKvDatabase,
-  deleteMsFileSeedsGeneration,
+  deleteMsFileSeedsForPublicKey,
   ensureMsFileKvDatabase,
   msFileKvDatabaseName,
   msFileSeedsDirectoryName,
@@ -67,7 +65,6 @@ export {
   BOOTSTRAP_META_CLEANUP,
   BOOTSTRAP_META_INSTANCE,
   BOOTSTRAP_META_STORE,
-  BOOTSTRAP_NETWORK_PATH,
   openBootstrapDatabase,
   type BootstrapDatabase,
   type BootstrapFileCondition,

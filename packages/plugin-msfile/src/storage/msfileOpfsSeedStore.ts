@@ -1,8 +1,9 @@
 // OPFS Seed 文件仓：MasterSeed 原始二进制按内容哈希寻址存放。
 //
-// 路径：<msfile-seeds-<generation>>/<前两位十六进制>/<完整哈希>.seed
+// 路径：<msfile-seeds-v2-<公钥>>/<前两位十六进制>/<完整哈希>.seed
 // 顺序与重复块位置完整保留；按序号读第 i 个 32 字节块哈希无需整读。
-// 写入以流式分片追加，禁止整文件驻留内存。句柄仅在本代次目录内操作。
+// 写入以流式分片追加，禁止整文件驻留内存。句柄仅在本公钥目录内操作。
+import { validateStoragePublicKeyHex } from "@keymaster/contracts";
 import { msFileSeedsDirectoryName } from "@keymaster/runtime/storage";
 
 const HASH_HEX = /^[0-9a-f]{64}$/u;
@@ -13,14 +14,14 @@ function assertSeedHashHex(seedHashHex: string): string {
 }
 
 export class MsFileOpfsSeedStore {
-  constructor(private readonly generation: string) {}
+  constructor(private readonly publicKeyHex: string) {}
 
   private async seedDirectory(seedHashHex: string, create: boolean): Promise<FileSystemDirectoryHandle> {
     const storage = (globalThis as { navigator?: Navigator }).navigator?.storage;
     if (!storage?.getDirectory) throw new Error("OPFS is unavailable in this context");
     const root = await storage.getDirectory();
-    const generationDir = await root.getDirectoryHandle(msFileSeedsDirectoryName(this.generation), { create });
-    return generationDir.getDirectoryHandle(seedHashHex.slice(0, 2), { create });
+    const seedsDir = await root.getDirectoryHandle(msFileSeedsDirectoryName(this.publicKeyHex), { create });
+    return seedsDir.getDirectoryHandle(seedHashHex.slice(0, 2), { create });
   }
 
   private async seedFileHandle(seedHashHex: string, create: boolean): Promise<FileSystemFileHandle> {
@@ -83,11 +84,11 @@ export class MsFileOpfsSeedStore {
     return new Uint8Array(await file.arrayBuffer());
   }
 
-  private async generationDirectory(create: boolean): Promise<FileSystemDirectoryHandle> {
+  private async seedsDirectory(create: boolean): Promise<FileSystemDirectoryHandle> {
     const storage = (globalThis as { navigator?: Navigator }).navigator?.storage;
     if (!storage?.getDirectory) throw new Error("OPFS is unavailable in this context");
     const root = await storage.getDirectory();
-    return root.getDirectoryHandle(msFileSeedsDirectoryName(this.generation), { create });
+    return root.getDirectoryHandle(msFileSeedsDirectoryName(this.publicKeyHex), { create });
   }
 
   /**
@@ -96,7 +97,7 @@ export class MsFileOpfsSeedStore {
    */
   async writeSeedTemp(chunks: AsyncIterable<Uint8Array>): Promise<string> {
     const token = `incoming-${crypto.randomUUID()}.seed`;
-    const dir = await this.generationDirectory(true);
+    const dir = await this.seedsDirectory(true);
     const handle = await dir.getFileHandle(token, { create: true });
     const writable = await handle.createWritable();
     try {
@@ -115,7 +116,7 @@ export class MsFileOpfsSeedStore {
   /** 把临时 Seed 定名为最终哈希路径（同卷 move 优先，失败回退拷贝后删临时）。 */
   async finalizeTempSeed(token: string, seedHashHex: string): Promise<void> {
     assertSeedHashHex(seedHashHex);
-    const dir = await this.generationDirectory(false);
+    const dir = await this.seedsDirectory(false);
     const tempHandle = await dir.getFileHandle(token);
     const targetDir = await this.seedDirectory(seedHashHex, true);
     const movable = tempHandle as FileSystemFileHandle & {
@@ -135,7 +136,7 @@ export class MsFileOpfsSeedStore {
 
   async abortTempSeed(token: string): Promise<void> {
     try {
-      const dir = await this.generationDirectory(false);
+      const dir = await this.seedsDirectory(false);
       await dir.removeEntry(token);
     } catch { /* 不存在视为已清理 */ }
   }
@@ -160,7 +161,7 @@ export class MsFileOpfsSeedStore {
     const storage = (globalThis as { navigator?: Navigator }).navigator?.storage;
     if (!storage?.getDirectory) throw new Error("OPFS is unavailable in this context");
     const root = await storage.getDirectory();
-    const stagingRoot = await root.getDirectoryHandle(`msfile-staging-${this.generation}`, { create });
+    const stagingRoot = await root.getDirectoryHandle(`msfile-staging-v2-${validateStoragePublicKeyHex(this.publicKeyHex)}`, { create });
     return stagingRoot.getDirectoryHandle(importId, { create });
   }
 
@@ -206,7 +207,7 @@ export class MsFileOpfsSeedStore {
     if (!storage?.getDirectory) return;
     try {
       const root = await storage.getDirectory();
-      const stagingRoot = await root.getDirectoryHandle(`msfile-staging-${this.generation}`, { create: false });
+      const stagingRoot = await root.getDirectoryHandle(`msfile-staging-v2-${validateStoragePublicKeyHex(this.publicKeyHex)}`, { create: false });
       await stagingRoot.removeEntry(importId, { recursive: true });
     } catch { /* 不存在视为已清理 */ }
   }

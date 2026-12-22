@@ -3,22 +3,23 @@ import { SQLITE_DIAG_CHANNEL, SQLITE_DIAG_VIEW_MAX_OFFSET, msFileKvDatabaseName,
 
 export { SQLITE_DIAG_VIEW_MAX_OFFSET };
 
-function belongsTo(name: string, generation: string) {
+function belongsTo(name: string, publicKeyHex: string) {
   if (name === BOOTSTRAP_DATABASE_NAME) return true;
-  if (name === msFileKvDatabaseName(generation)) return true;
-  const id = name.match(/^keymaster\.cc\.plugin\.[^.]+\.([a-z0-9][a-z0-9._-]{0,62})$/i)?.[1];
-  return !!id && name === pluginDatabaseName(generation, id);
+  if (name === msFileKvDatabaseName(publicKeyHex)) return true;
+  const segments = name.match(/^keymaster\.cc\.plugin\.v2\.([0-9a-f]{66})\.(.+)$/iu);
+  return !!segments && segments[1]!.toLowerCase() === publicKeyHex.toLowerCase()
+    && name === pluginDatabaseName(publicKeyHex, segments[2]!);
 }
 
-export async function databases(generation: string) {
+export async function databases(publicKeyHex: string) {
   if (!indexedDB.databases) throw Error("IndexedDB.databases() unavailable");
   return (await indexedDB.databases()).flatMap(({name}) =>
-    name && belongsTo(name, generation) ? [name] : []).sort();
+    name && belongsTo(name, publicKeyHex) ? [name] : []).sort();
 }
 
 // Never create a missing database, including a deletion racing enumeration.
-async function inspect<T>(generation: string, name: string, read: (db: IDBDatabase) => Promise<T>) {
-  if (!belongsTo(name, generation)) throw Error("Wallet changed");
+async function inspect<T>(publicKeyHex: string, name: string, read: (db: IDBDatabase) => Promise<T>) {
+  if (!belongsTo(name, publicKeyHex)) throw Error("Wallet changed");
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(name);
     let blocked = false;
@@ -38,8 +39,8 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-export function schema(generation: string, name: string) {
-  return inspect(generation, name, async db => ({
+export function schema(publicKeyHex: string, name: string) {
+  return inspect(publicKeyHex, name, async db => ({
     version: db.version,
     tables: Array.from(db.objectStoreNames, table => {
       const store = db.transaction(table, "readonly").objectStore(table);
@@ -52,8 +53,8 @@ export function schema(generation: string, name: string) {
 }
 
 export type Row = { key: IDBValidKey; primary: IDBValidKey };
-export function page(generation: string, name: string, table: string, index: string, query: string, after?: Row) {
-  return inspect(generation, name, async db => {
+export function page(publicKeyHex: string, name: string, table: string, index: string, query: string, after?: Row) {
+  return inspect(publicKeyHex, name, async db => {
     let key: IDBValidKey | undefined;
     if (query.trim()) {
       try { key = JSON.parse(query); } catch { key = query; }
@@ -85,8 +86,8 @@ export function page(generation: string, name: string, table: string, index: str
   });
 }
 
-export function detail(generation: string, name: string, table: string, primary: IDBValidKey) {
-  return inspect(generation, name, async db =>
+export function detail(publicKeyHex: string, name: string, table: string, primary: IDBValidKey) {
+  return inspect(publicKeyHex, name, async db =>
     result(db.transaction(table, "readonly").objectStore(table).get(primary) as IDBRequest<unknown>));
 }
 
@@ -108,7 +109,7 @@ export function format(value: unknown, full = false): string {
 
 export interface SqliteDiagObject { type: string; name: string; tbl_name: string }
 
-function diagRequest<T>(generation: string, request: Omit<SqliteDiagRequest, "kind" | "requestId" | "generation">): Promise<T> {
+function diagRequest<T>(publicKeyHex: string, runGeneration: string, request: Omit<SqliteDiagRequest, "kind" | "requestId" | "publicKeyHex" | "runGeneration">): Promise<T> {
   return new Promise((resolve, reject) => {
     const channel = new BroadcastChannel(SQLITE_DIAG_CHANNEL);
     const requestId = `diag-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -121,12 +122,12 @@ function diagRequest<T>(generation: string, request: Omit<SqliteDiagRequest, "ki
       if (msg.ok) resolve(msg.results as T);
       else reject(new Error(msg.error ?? "SQLite 诊断失败"));
     };
-    channel.postMessage({ kind: "diag", requestId, generation, ...request });
+    channel.postMessage({ kind: "diag", requestId, publicKeyHex, runGeneration, ...request });
   });
 }
 
-export async function sqliteObjects(generation: string): Promise<SqliteDiagObject[]> {
-  const results = await diagRequest<Array<{ rows: SqliteDiagObject[] }>>(generation, { action: "objects" });
+export async function sqliteObjects(publicKeyHex: string, runGeneration: string): Promise<SqliteDiagObject[]> {
+  const results = await diagRequest<Array<{ rows: SqliteDiagObject[] }>>(publicKeyHex, runGeneration, { action: "objects" });
   return results[0]?.rows ?? [];
 }
 
@@ -322,8 +323,8 @@ export function sqliteObjectGroupKey(object: Pick<SqliteDiagObject, "type" | "na
   return "other";
 }
 
-export async function sqliteInfo(generation: string, table: string): Promise<SqliteTableInfo> {
-  const results = await diagRequest<Array<{ rows: Array<Record<string, unknown>> }>>(generation, { action: "info", table });
+export async function sqliteInfo(publicKeyHex: string, runGeneration: string, table: string): Promise<SqliteTableInfo> {
+  const results = await diagRequest<Array<{ rows: Array<Record<string, unknown>> }>>(publicKeyHex, runGeneration, { action: "info", table });
   return {
     columns: normalizeSqliteColumns(results[0]?.rows ?? []),
     foreignKeys: normalizeSqliteForeignKeys(results[1]?.rows ?? []),
@@ -338,11 +339,12 @@ export interface SqlitePage {
 }
 
 export async function sqlitePage(
-  generation: string,
+  publicKeyHex: string,
+  runGeneration: string,
   table: string,
   input: { afterRowid?: number; offset?: number; isView: boolean },
 ): Promise<SqlitePage> {
-  const results = await diagRequest<Array<{ rows: Array<Record<string, unknown>> }>>(generation, {
+  const results = await diagRequest<Array<{ rows: Array<Record<string, unknown>> }>>(publicKeyHex, runGeneration, {
     action: "page",
     table,
     limit: 51,
@@ -358,16 +360,16 @@ export async function sqlitePage(
   };
 }
 
-// ---- OPFS Seed 只读浏览（msfile-seeds-<generation>） ----
+// ---- OPFS Seed 只读浏览（msfile-seeds-<publicKeyHex>） ----
 
-async function seedsGenerationDir(generation: string, create: false): Promise<FileSystemDirectoryHandle> {
+async function seedsGenerationDir(publicKeyHex: string, create: false): Promise<FileSystemDirectoryHandle> {
   const root = await navigator.storage.getDirectory();
-  return root.getDirectoryHandle(msFileSeedsDirectoryName(generation), { create });
+  return root.getDirectoryHandle(msFileSeedsDirectoryName(publicKeyHex), { create });
 }
 
-export async function seedPrefixes(generation: string): Promise<string[]> {
+export async function seedPrefixes(publicKeyHex: string): Promise<string[]> {
   try {
-    const dir = await seedsGenerationDir(generation, false);
+    const dir = await seedsGenerationDir(publicKeyHex, false);
     const names: string[] = [];
     const iterable = dir as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> };
     for await (const entry of iterable.values()) {
@@ -381,8 +383,8 @@ export async function seedPrefixes(generation: string): Promise<string[]> {
 
 export interface SeedEntryInfo { hashHex: string; size: number }
 
-export async function seedsInPrefix(generation: string, prefix: string): Promise<SeedEntryInfo[]> {
-  const root = await seedsGenerationDir(generation, false);
+export async function seedsInPrefix(publicKeyHex: string, prefix: string): Promise<SeedEntryInfo[]> {
+  const root = await seedsGenerationDir(publicKeyHex, false);
   const dir = await root.getDirectoryHandle(prefix, { create: false });
   const out: SeedEntryInfo[] = [];
   const iterable = dir as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> };
@@ -394,10 +396,10 @@ export async function seedsInPrefix(generation: string, prefix: string): Promise
   return out.sort((a, b) => a.hashHex.localeCompare(b.hashHex));
 }
 
-export async function readSeedBlockHash(generation: string, hashHex: string, blockIndex: number): Promise<string> {
+export async function readSeedBlockHash(publicKeyHex: string, hashHex: string, blockIndex: number): Promise<string> {
   if (!/^[0-9a-f]{64}$/u.test(hashHex)) throw new Error("Seed Hash 无效");
   if (!Number.isSafeInteger(blockIndex) || blockIndex < 0) throw new Error("Block 序号无效");
-  const root = await seedsGenerationDir(generation, false);
+  const root = await seedsGenerationDir(publicKeyHex, false);
   const dir = await root.getDirectoryHandle(hashHex.slice(0, 2), { create: false });
   const handle = await dir.getFileHandle(`${hashHex}.seed`, { create: false });
   const file = await handle.getFile();

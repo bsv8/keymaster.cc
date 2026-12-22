@@ -30,7 +30,7 @@ function builtinMarkets(network: BsvNetwork): MarketConfig[] {
   return getMarketDefaults(network).defaultMarkets.map(m => ({ id: m.id, name: m.name, directoryUrl: m.directoryUrl, builtIn: m.builtIn }));
 }
 
-function pendingParams(item: MarketPendingItem): SqliteValue[] {
+function pendingParams(item: MarketPendingItem, network: BsvNetwork): SqliteValue[] {
   return [
     item.pendingId,
     item.revision,
@@ -44,6 +44,7 @@ function pendingParams(item: MarketPendingItem): SqliteValue[] {
     item.syncError ?? null,
     item.createdAt,
     item.updatedAt,
+    network,
   ];
 }
 
@@ -126,24 +127,24 @@ function syncRecordFromRow(row: Record<string, unknown> | undefined, rejectedRow
 }
 
 /** 同步行全量步骤：主行 upsert + 拒绝明细整表替换（同一事务）。 */
-function syncSteps(marketId: string, record: MarketSyncRecord): SqliteStep[] {
+function syncSteps(marketId: string, record: MarketSyncRecord, network: BsvNetwork): SqliteStep[] {
   const steps: SqliteStep[] = [
-    { statementId: "apps.upsertSync", params: [marketId, record.lastSuccessAt ?? null, record.lastError ?? null] },
-    { statementId: "apps.deleteSyncRejected", params: [marketId] },
+    { statementId: "apps.upsertSync", params: [network, marketId, record.lastSuccessAt ?? null, record.lastError ?? null] },
+    { statementId: "apps.deleteSyncRejected", params: [network, marketId] },
   ];
   (record.lastRejected ?? []).forEach((entry, ord) => {
     steps.push({
       statementId: "apps.insertSyncRejected",
-      params: [marketId, ord, entry.sourceId, entry.appPublicKeyHex, entry.status, entry.reason ?? null],
+      params: [network, marketId, ord, entry.sourceId, entry.appPublicKeyHex, entry.status, entry.reason ?? null],
     });
   });
   return steps;
 }
 
 /** 待验证项全量步骤：主行 + 已验证发布头/URL/文件子行（同一事务整替）。 */
-function pendingSteps(item: MarketPendingItem): SqliteStep[] {
+function pendingSteps(item: MarketPendingItem, network: BsvNetwork): SqliteStep[] {
   const steps: SqliteStep[] = [
-    { statementId: "apps.upsertPending", params: pendingParams(item) },
+    { statementId: "apps.upsertPending", params: pendingParams(item, network) },
     { statementId: "apps.deletePendingPublication", params: [item.pendingId] },
   ];
   const publication = item.verifiedPublication;
@@ -206,7 +207,7 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
   }
 
   async function readInflightHeader(): Promise<{ marketId: string; pendingId?: string; revision?: number } | undefined> {
-    const rows = await client.query(DOMAIN, "apps.readInflight");
+    const rows = await client.query(DOMAIN, "apps.readInflight", [network()]);
     const row = rows[0];
     if (!row) return undefined;
     return {
@@ -235,21 +236,22 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
   }
 
   async function read(): Promise<{ document: MarketStateDocument; revision: number } | null> {
+    const net = network();
     const [metaResult, marketRows, appliedRows, pendingRows, pendingPubRows, pendingUrlRows, pendingFileRows, syncRows, rejectedRows, inflightResult, changeRows, inflightPubRows, inflightUrlRows, inflightFileRows] = await client.transact(DOMAIN, [
       { statementId: "apps.readMeta" },
-      { statementId: "apps.listMarkets" },
-      { statementId: "apps.listApplied" },
-      { statementId: "apps.listPending" },
+      { statementId: "apps.listMarkets", params: [net] },
+      { statementId: "apps.listApplied", params: [net] },
+      { statementId: "apps.listPending", params: [net] },
       { statementId: "apps.listPendingPublications" },
       { statementId: "apps.listPendingPublicationUrls" },
       { statementId: "apps.listPendingPublicationFiles" },
-      { statementId: "apps.listSync" },
-      { statementId: "apps.listSyncRejected" },
-      { statementId: "apps.readInflight" },
-      { statementId: "apps.listInflightChanges" },
-      { statementId: "apps.listInflightPublications" },
-      { statementId: "apps.listInflightPublicationUrls" },
-      { statementId: "apps.listInflightPublicationFiles" },
+      { statementId: "apps.listSync", params: [net] },
+      { statementId: "apps.listSyncRejected", params: [net] },
+      { statementId: "apps.readInflight", params: [net] },
+      { statementId: "apps.listInflightChanges", params: [net] },
+      { statementId: "apps.listInflightPublications", params: [net] },
+      { statementId: "apps.listInflightPublicationUrls", params: [net] },
+      { statementId: "apps.listInflightPublicationFiles", params: [net] },
     ]);
     const metaValue = metaResult?.rows[0] ? Number(metaResult.rows[0].value) : undefined;
     if (metaValue === undefined || !Number.isSafeInteger(metaValue) || metaValue < 1) return null;
@@ -345,7 +347,7 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
   }
 
   function putPending(item: MarketPendingItem, ifRevision?: number): Promise<number> {
-    return writeOp(ifRevision, async () => pendingSteps(item));
+    return writeOp(ifRevision, async () => pendingSteps(item, network()));
   }
 
   function deletePending(pendingId: string, ifRevision?: number): Promise<number> {
@@ -353,30 +355,31 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
   }
 
   function putSync(marketId: string, record: MarketSyncRecord, ifRevision?: number): Promise<number> {
-    return writeOp(ifRevision, async () => syncSteps(marketId, record));
+    return writeOp(ifRevision, async () => syncSteps(marketId, record, network()));
   }
 
   function addMarket(market: MarketConfig, ifRevision?: number): Promise<number> {
     return writeOp(ifRevision, async () => {
-      const countRows = await client.query(DOMAIN, "apps.countMarkets");
+      const countRows = await client.query(DOMAIN, "apps.countMarkets", [network()]);
       const ord = Number(countRows[0]?.n ?? 0);
       return [
-        { statementId: "apps.upsertMarket", params: [market.id, market.name, market.directoryUrl, 0, Date.now(), ord] },
-        ...syncSteps(market.id, { lastSuccessAt: null, lastError: null, lastRejected: [] }),
+        { statementId: "apps.upsertMarket", params: [network(), market.id, market.name, market.directoryUrl, 0, Date.now(), ord] },
+        ...syncSteps(market.id, { lastSuccessAt: null, lastError: null, lastRejected: [] }, network()),
       ];
     });
   }
 
   function deleteMarket(marketId: string, ifRevision?: number): Promise<number> {
     return writeOp(ifRevision, async () => {
+      const net = network();
       const steps: SqliteStep[] = [
-        { statementId: "apps.deleteMarket", params: [marketId] },
-        { statementId: "apps.deleteSync", params: [marketId] },
-        { statementId: "apps.deleteAppliedByMarket", params: [marketId] },
+        { statementId: "apps.deleteMarket", params: [net, marketId] },
+        { statementId: "apps.deleteSync", params: [net, marketId] },
+        { statementId: "apps.deleteAppliedByMarket", params: [net, marketId] },
       ];
       const header = await readInflightHeader();
       if (header?.marketId === marketId) {
-        steps.push({ statementId: "apps.deleteInflight" }, { statementId: "apps.clearInflightChanges" });
+        steps.push({ statementId: "apps.deleteInflight", params: [net] }, { statementId: "apps.clearInflightChanges", params: [net] });
       }
       return steps;
     });
@@ -384,20 +387,22 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
 
   function setJournal(journal: MarketJournal | null, ifRevision?: number): Promise<number> {
     return writeOp(ifRevision, async () => {
+      const net = network();
       const steps: SqliteStep[] = [
-        { statementId: "apps.deleteInflight" },
-        { statementId: "apps.clearInflightChanges" },
+        { statementId: "apps.deleteInflight", params: [net] },
+        { statementId: "apps.clearInflightChanges", params: [net] },
       ];
       if (journal) {
         steps.push({
           statementId: "apps.upsertInflight",
-          params: [journal.marketId, journal.pendingId ?? null, journal.revision ?? null],
+          params: [net, journal.marketId, journal.pendingId ?? null, journal.revision ?? null],
         });
         journal.changes.forEach((change, index) => {
           const seq = index + 1;
           steps.push({
             statementId: "apps.insertInflightChange",
             params: [
+              net,
               seq,
               change.kind,
               change.sourceId,
@@ -409,13 +414,13 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
             const publication = change.publication;
             steps.push({
               statementId: "apps.upsertInflightPublication",
-              params: [seq, publication.name ?? null, publication.description ?? null, publication.icon ?? null],
+              params: [net, seq, publication.name ?? null, publication.description ?? null, publication.icon ?? null],
             });
             (publication.urls ?? []).forEach((url, ord) => {
-              steps.push({ statementId: "apps.insertInflightPublicationUrl", params: urlInsertParams(seq, ord, url) });
+              steps.push({ statementId: "apps.insertInflightPublicationUrl", params: [net, ...urlInsertParams(seq, ord, url)] });
             });
             (publication.files ?? []).forEach((file, ord) => {
-              steps.push({ statementId: "apps.insertInflightPublicationFile", params: fileInsertParams(seq, ord, file) });
+              steps.push({ statementId: "apps.insertInflightPublicationFile", params: [net, ...fileInsertParams(seq, ord, file)] });
             });
           }
         });
@@ -446,27 +451,27 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
             const publication = change.publication as AppSourceEntry;
             steps.push({
               statementId: "apps.upsertApplied",
-              params: [input.marketId, change.appPublicKeyHex, publication.appVersion, marketContentKey(publication)],
+              params: [network(), input.marketId, change.appPublicKeyHex, publication.appVersion, marketContentKey(publication)],
             });
           } else {
-            steps.push({ statementId: "apps.deleteApplied", params: [input.marketId, change.appPublicKeyHex] });
+            steps.push({ statementId: "apps.deleteApplied", params: [network(), input.marketId, change.appPublicKeyHex] });
           }
         } else {
           rejected.push({ sourceId: result.sourceId, appPublicKeyHex: result.appPublicKeyHex, status: result.status, ...(result.reason ? { reason: result.reason } : {}) });
         }
       }
-      const existingRows = await client.query(DOMAIN, "apps.getSync", [input.marketId]);
-      const existingRejected = await client.query(DOMAIN, "apps.listSyncRejectedByMarket", [input.marketId]);
+      const existingRows = await client.query(DOMAIN, "apps.getSync", [network(), input.marketId]);
+      const existingRejected = await client.query(DOMAIN, "apps.listSyncRejectedByMarket", [network(), input.marketId]);
       const existingSync = syncRecordFromRow(existingRows[0], existingRejected);
       const nextSync: MarketSyncRecord = {
         lastSuccessAt: input.successAt !== undefined ? input.successAt : existingSync.lastSuccessAt,
         lastError: input.error !== undefined ? input.error : existingSync.lastError,
         lastRejected: rejected,
       };
-      steps.push(...syncSteps(input.marketId, nextSync));
+      steps.push(...syncSteps(input.marketId, nextSync, network()));
       const header = await readInflightHeader();
       if (header?.marketId === input.marketId) {
-        steps.push({ statementId: "apps.deleteInflight" }, { statementId: "apps.clearInflightChanges" });
+        steps.push({ statementId: "apps.deleteInflight", params: [network()] }, { statementId: "apps.clearInflightChanges", params: [network()] });
       }
       return steps;
     });
@@ -491,7 +496,7 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
         item.syncStatus = "synced";
         delete item.syncError;
         const pubkey = item.verifiedPublication!.appPublicKeyHex;
-        const peers = await client.query(DOMAIN, "apps.listPendingByVerifiedPubkey", [pubkey]);
+        const peers = await client.query(DOMAIN, "apps.listPendingByVerifiedPubkey", [network(), pubkey]);
         for (const peer of peers) {
           if (String(peer.pending_id) !== input.pendingId && String(peer.validation) === "verified") {
             steps.push({ statementId: "apps.deletePending", params: [String(peer.pending_id)] });
@@ -504,8 +509,8 @@ export function openMarketRepository(client: SqliteDomainClient, network: () => 
         item.syncStatus = "sync-failed";
         item.syncError = input.result.reason ?? "同步失败";
       }
-      steps.push(...pendingSteps(item));
-      steps.push({ statementId: "apps.deleteInflight" }, { statementId: "apps.clearInflightChanges" });
+      steps.push(...pendingSteps(item, network()));
+      steps.push({ statementId: "apps.deleteInflight", params: [network()] }, { statementId: "apps.clearInflightChanges", params: [network()] });
       steps.unshift(casStep(current));
       await transactOrConflict(steps);
       return current + 1;

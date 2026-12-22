@@ -4,7 +4,7 @@
 
 import type {
   CoordinatorMsFileStateEvent,
-  SessionEpoch,
+  RunGeneration,
 } from "@keymaster/contracts";
 import type { MsFileRepository } from "./storage/msfileRepository.js";
 import { createMsFileService, MsFileServiceImpl, type MsFileServiceImplDeps, type MsFileServiceEventState } from "./msfileService.js";
@@ -133,13 +133,13 @@ export { validateSeedContent, validateBlockContent } from "./contentValidation.j
 export function buildMsFileStateEvent(
   state: MsFileServiceEventState,
   msfileRevision: number,
-  sessionEpoch: SessionEpoch
+  runGeneration: RunGeneration
 ): CoordinatorMsFileStateEvent {
   return {
     topic: "msfile.state",
     type: "msfile.state.changed",
     msfileRevision,
-    sessionEpoch,
+    runGeneration,
     status: state.status,
     mediaBlockReadConcurrency: state.mediaBlockReadConcurrency,
     globalSeedReadConcurrency: state.globalSeedReadConcurrency,
@@ -152,7 +152,7 @@ export function buildMsFileStateEvent(
 
 /** 打开 K-V 并创建服务。 */
 export async function startMsFileRuntime(options: {
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   notify: (event: CoordinatorMsFileStateEvent) => void;
   revisionProvider: () => number;
   repository: MsFileRepository;
@@ -161,7 +161,7 @@ export async function startMsFileRuntime(options: {
     network: options.repository.getNetwork(),
     repository: options.repository,
     notifyStateChange: (state) => {
-      options.notify(buildMsFileStateEvent(state, options.revisionProvider(), options.sessionEpoch));
+      options.notify(buildMsFileStateEvent(state, options.revisionProvider(), options.runGeneration));
     }
   };
   return createMsFileService(deps);

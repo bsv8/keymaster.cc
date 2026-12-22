@@ -609,7 +609,7 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
   trackCoordinatorSubscribe("asset.data-changed", (event) => {
     const session = getVaultLifecycleSnapshot();
     const active = session.activeKeyIdentity;
-    if (event?.providerId !== "p2pkh" || event.sessionEpoch !== session.sessionEpoch || !active || !event.networkIdentity || !sameNetworkIdentity(active, event.networkIdentity)) return;
+    if (event?.providerId !== "p2pkh" || event.runGeneration !== session.runGeneration || !active || !event.networkIdentity || !sameNetworkIdentity(active, event.networkIdentity)) return;
     void refreshBalanceSnapshot();
     for (const listener of dataChangedListeners) {
       try { listener(); } catch { /* observers do not affect money state */ }

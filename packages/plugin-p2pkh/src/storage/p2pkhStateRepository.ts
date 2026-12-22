@@ -262,12 +262,18 @@ export function createP2pkhStateRepository(handle: P2pkhStateRepositoryBundle) {
     },
     releaseLocalInputClaims: async (ids: string[]) => repository.releaseLocalInputClaims(ids),
 
-    clearAll: async () => {
-      resources.clear();
-      syncStates.clear();
+    clearAll: async (network: "main" | "test") => {
+      // 只清理当前网络作用域（内存投影按资源网络过滤后同步清除）；另一网络
+      // 数据保留，切回继续可用。整钱包重置由装配删除整库，不走本入口。
+      for (const [resourceId, resource] of [...resources]) {
+        if (resource.network === network) resources.delete(resourceId);
+      }
+      for (const [resourceId, state] of [...syncStates]) {
+        if (resourceId === makeResourceId(network)) syncStates.delete(resourceId);
+      }
       resourcesLoaded = Promise.resolve();
       syncLoaded = Promise.resolve();
-      await repository.clearAll();
+      await repository.clearAll(network);
     },
   };
 }

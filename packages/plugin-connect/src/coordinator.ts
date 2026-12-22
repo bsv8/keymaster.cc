@@ -14,9 +14,10 @@ export function openConnectStorageRepository(): Promise<ConnectStorageRepository
 /** Worker bootstrap 注入 Connect（持久身份 protocol）自有数据库连接；标量应用打开方式仍走 Settings（可选注入）。 */
 export function configureConnectStorageRepository(
   client: SqliteDomainClient,
-  settings?: SettingsService
+  settings?: SettingsService,
+  identity?: () => import("@keymaster/contracts").NetworkIdentity | undefined
 ) {
-  const owned = openConnectApplicationRepository(client, settings);
+  const owned = openConnectApplicationRepository(client, settings, identity);
   dbPromise = Promise.resolve(owned.repository);
   return owned;
 }

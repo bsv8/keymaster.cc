@@ -14,7 +14,7 @@ import type { ChannelInboundDependencies } from "./channelInbound.js";
 import type { ChannelOperationDependencies } from "./channelOperationExecutor.js";
 
 export interface ChannelWorkerPorts {
-  session(): { vaultStatus: string; sessionEpoch: string; activePublicKeyHex?: string };
+  session(): { vaultStatus: string; runGeneration: string; activePublicKeyHex?: string };
   runtime: { current(): SatWorkerRuntimeState | undefined; ensure(): Promise<SatWorkerRuntimeState> };
   io: { run<T>(operation: "read" | "write", signal: AbortSignal | undefined, execute: (signal: AbortSignal) => Promise<T>, options: { auditOperation: "sat.operation" | "channel.subscribe" | "channel.unsubscribe" | "channel.hash-publish" | "channel.public-publish" | "channel.private-publish" | "channel.incoming-decrypt" | "channel.history-open"; allowLocalLock?: boolean; allowLocalOwnerTransition?: boolean }): Promise<T> };
   admission: { disconnected(peerId: string): boolean; response(requestId: string): CoordinatorResponse };
@@ -34,7 +34,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
   let channelSubscriptionMuxStatusOff: (() => void) | undefined;
 
   const channelSubscriptionStatusSubscribers = new Set<{
-    sessionEpoch: string;
+    runGeneration: string;
     handler: (status: ChannelSubscriptionStatus) => void;
   }>();
 
@@ -49,7 +49,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
   const channelPrivateSubscribers = new Set<(event: ChannelPrivateMessageEvent) => void>();
 
   const channelProtocolRelations = createChannelProtocolRelations({
-    sessionEpoch: () => ports.session().sessionEpoch,
+    runGeneration: () => ports.session().runGeneration,
     ownerPublicKeyHex: () => ports.session().activePublicKeyHex,
     pruneRelated: ports.related.prune,
   });
@@ -79,7 +79,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     // runtime；全部在内存 write lease 内完成，避免本次运行发生在签名/付款/
     // 远端提交与本地结果落库之间。
     if (ports.session().vaultStatus !== "unlocked" || !ports.session().activePublicKeyHex) {
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "locked" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "locked" } };
     }
     return ports.io.run(
       "write",
@@ -93,7 +93,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     request: Extract<CoordinatorClientRequest, { kind: "sat.operation" }>,
   ): Promise<CoordinatorResponse> {
     if (ports.session().vaultStatus !== "unlocked" || !ports.session().activePublicKeyHex) {
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "locked" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "locked" } };
     }
     const runtime = await ports.runtime.ensure();
     const value = await executeSatOperation(request.operation, runtime, async () => {
@@ -106,17 +106,17 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
         console.warn("[channel] owner inbox rebind unavailable", error instanceof Error ? error.message : String(error));
       }
     });
-    return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "ok" }, operationResult: value };
+    return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "ok" }, operationResult: value };
   }
 
-  const channelCallerPolicy = createChannelCallerPolicy({ sessionEpoch: () => ports.session().sessionEpoch, ownerPublicKeyHex: () => ports.session().activePublicKeyHex });
+  const channelCallerPolicy = createChannelCallerPolicy({ runGeneration: () => ports.session().runGeneration, ownerPublicKeyHex: () => ports.session().activePublicKeyHex });
 
   const channelCallerId = channelCallerPolicy.callerId;
 
   const isAllowedOwnerInboxSubscription = channelCallerPolicy.allowsOwnerInboxSubscription;
 
   const channelPublications = createChannelPublications({
-    session: () => ({ sessionEpoch: ports.session().sessionEpoch, activePublicKeyHex: ports.session().activePublicKeyHex, vaultStatus: ports.session().vaultStatus }),
+    session: () => ({ runGeneration: ports.session().runGeneration, activePublicKeyHex: ports.session().activePublicKeyHex, vaultStatus: ports.session().vaultStatus }),
     signer: ports.crypto.signer,
     relations: channelProtocolRelations,
     unknownPublishFailure: isUnknownChannelPublishFailure,
@@ -181,7 +181,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
 
     const startGeneration = channelSubscriptionMuxGeneration;
     const start = createOwnerChannelMux({
-      ownerPublicKeyHex: runtime.ownerPublicKeyHex, sessionEpoch: ports.session().sessionEpoch, signal: runtime.signal,
+      ownerPublicKeyHex: runtime.ownerPublicKeyHex, runGeneration: ports.session().runGeneration, signal: runtime.signal,
       driver: {
         // 订阅是可撤销的网络副作用，但仍必须绑定当前 Coordinator
         // authority。这样初始 owner inbox、请求中的 set/release 以及退避
@@ -285,7 +285,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
   function emitChannelSubscriptionStatus(status: ChannelSubscriptionStatus, ownerPublicKeyHex: string): void {
     if (channelMuxOwnerPublicKeyHex !== ownerPublicKeyHex) return;
     for (const subscriber of [...channelSubscriptionStatusSubscribers]) {
-      if (subscriber.sessionEpoch !== ports.session().sessionEpoch) continue;
+      if (subscriber.runGeneration !== ports.session().runGeneration) continue;
       try { subscriber.handler({ ...status }); } catch { /* 状态观察者不能打断 Coordinator。 */ }
     }
     ports.events({
@@ -334,13 +334,13 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
   const publishPrivateEnvelopeUnsafe = channelPublications.private;
 
   const handleIncomingChannelPublish = createChannelInbound<SatWorkerRuntimeState>({
-    session: () => ({ sessionEpoch: ports.session().sessionEpoch, activePublicKeyHex: ports.session().activePublicKeyHex, vaultStatus: ports.session().vaultStatus }),
+    session: () => ({ runGeneration: ports.session().runGeneration, activePublicKeyHex: ports.session().activePublicKeyHex, vaultStatus: ports.session().vaultStatus }),
     runtime: () => ports.runtime.current(),
     relations: channelProtocolRelations,
     openPrivate: (event, owner, epoch) => ports.io.run(
       "read", undefined,
       (leaseSignal) => {
-        if (ports.session().vaultStatus !== "unlocked" || ports.session().sessionEpoch !== epoch || ports.session().activePublicKeyHex !== owner) throw new Error("Channel owner changed before private message decrypt");
+        if (ports.session().vaultStatus !== "unlocked" || ports.session().runGeneration !== epoch || ports.session().activePublicKeyHex !== owner) throw new Error("Channel owner changed before private message decrypt");
         return ports.crypto.open(event.channel, event.contentJson, leaseSignal);
       },
       { allowLocalLock: true, allowLocalOwnerTransition: true, auditOperation: "channel.incoming-decrypt" },
@@ -353,7 +353,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
   });
 
   const executeOwnedChannelOperation = createChannelOperationExecutor<SatWorkerRuntimeState>({
-    session: () => ({ sessionEpoch: ports.session().sessionEpoch, activePublicKeyHex: ports.session().activePublicKeyHex, vaultStatus: ports.session().vaultStatus }),
+    session: () => ({ runGeneration: ports.session().runGeneration, activePublicKeyHex: ports.session().activePublicKeyHex, vaultStatus: ports.session().vaultStatus }),
     publishHash: publishChannelHashRequest,
     publishPublic: publishChannelPublicMessage,
     publishPrivate: publishPrivateEnvelope,
@@ -377,11 +377,11 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
     if (requestSignal?.aborted || ports.admission.disconnected(actualClientId)) {
       return ports.admission.response(request.requestId);
     }
-    if (request.expectedSessionEpoch !== ports.session().sessionEpoch) {
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "stale-epoch" } };
+    if (request.expectedRunGeneration !== ports.session().runGeneration) {
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "stale-epoch" } };
     }
     if (ports.session().vaultStatus !== "unlocked" || !ports.session().activePublicKeyHex) {
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "locked" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "locked" } };
     }
     const operation = request.operation;
     const callerProductId = operation.caller.kind === "plugin"
@@ -396,12 +396,12 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
       return ports.products.blocked(request.requestId, callerProductId);
     }
     if (operation.ownerPublicKeyHex !== ports.session().activePublicKeyHex) {
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "stale-epoch" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "stale-epoch" } };
     }
     if (operation.caller.kind === "connect") {
       const session = await ports.connectSession(operation.caller, operation.caller.origin, operation.caller.authorizationId);
       if (!session || session.revokedAt !== null || session.origin !== operation.caller.origin || session.ownerPublicKeyHex !== operation.ownerPublicKeyHex) {
-        return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "error", message: "Channel Connect session is invalid", code: "storage_identity_required" } };
+        return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "error", message: "Channel Connect session is invalid", code: "storage_identity_required" } };
       }
     }
     const callerId = channelCallerId(operation.caller, actualClientId);
@@ -418,7 +418,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
       }
       return await executeOwnedChannelOperation(request, actualClientId, runtime, mux, callerId, requestSignal);
     } catch (error) {
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "error", message: error instanceof Error ? error.message : String(error) } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "error", message: error instanceof Error ? error.message : String(error) } };
     }
   }
   function release() {
@@ -444,7 +444,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
       if (request.kind === "sat.operation") return executeSatRequest(request);
       if (request.kind === "channel.cancel") {
         channelRequests.get(channelRequestKey(call.peerId, request.targetRequestId))?.controller.abort();
-        return { requestId: call.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "ok" } };
+        return { requestId: call.requestId, runGeneration: ports.session().runGeneration, ack: { status: "ok" } };
       }
       return executeChannelRequest(request, call.peerId, call.signal);
     },
@@ -464,7 +464,7 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
   });
   return {
     connect: createConnectChannelRuntime({
-      sessionEpoch: () => ports.session().sessionEpoch,
+      runGeneration: () => ports.session().runGeneration,
       subscribePublic(listener) {
         channelPublicSubscribers.add(listener);
         return () => { channelPublicSubscribers.delete(listener); };
@@ -473,10 +473,10 @@ export function createChannelWorkerRuntime(ports: ChannelWorkerPorts) {
         const clientId = "protocol.worker";
         const response = await executeChannelRequest({
           kind: "channel.operation", clientId, requestId: crypto.randomUUID(),
-          expectedSessionEpoch: ports.session().sessionEpoch, operation,
+          expectedRunGeneration: ports.session().runGeneration, operation,
         }, clientId);
         return response.ack.status === "ok"
-          ? { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch }
+          ? { status: "ok", value: response.operationResult, runGeneration: response.runGeneration }
           : response.ack;
       },
     }),

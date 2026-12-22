@@ -1,6 +1,6 @@
 import { syncVolumeCollector, type CollectorVolumeRecord } from "./volumeCollector.js";
 import { createMsFileVolumes } from "./storage/msFileVolumes.js";
-import { createMsFileBucketsForGeneration } from "./storage/msfileBuckets.js";
+import { createMsFileBucketsForPublicKey } from "./storage/msfileBuckets.js";
 import { openMsFileKv, type MsFileBlockKv } from "@keymaster/runtime/storage";
 import { emitMsFileVolumeChange } from "./bitfs/volumeChanges.js";
 import { createMsFileWorkerService } from "./msfileWorkerService.js";
@@ -12,8 +12,8 @@ export interface MsFileWorkerStores {
   sqliteClient: import("@keymaster/contracts").SqliteDomainClient;
   /** 售价端口（bitfs 域真值）；宿主装配在 ensure 时补齐。 */
   sellerPricing?: import("./bitfs/sellerPricing.js").BitfsSellerPricingPort;
-  /** 当前钱包代次（OPFS/KV 按代次隔离）。 */
-  generation: string;
+  /** 当前存储公钥（OPFS/KV 按公钥隔离；同公钥退出重导续用）。 */
+  publicKeyHex: string;
   /** Settings 统一读写入口。按需解析：setup 时作用域可能未就绪。 */
   settingsService: () => import("@keymaster/contracts").SettingsService;
 }
@@ -89,16 +89,17 @@ export function createMsFileWorkerLifecycle(ports: MsFileWorkerLifecyclePorts) {
       let candidate: MsFileServiceImpl | undefined;
       const lifetime = new AbortController();
       let kvPromise: Promise<MsFileBlockKv> | undefined;
-      const openKv = () => kvPromise ??= openMsFileKv(boundStores.generation);
-      const bucketsForPick = createMsFileBucketsForGeneration({
+      const openKv = () => kvPromise ??= openMsFileKv(boundStores.publicKeyHex);
+      const bucketsForPick = createMsFileBucketsForPublicKey({
         client: boundStores.sqliteClient,
-        generation: () => boundStores.generation,
+        publicKeyHex: () => boundStores.publicKeyHex,
         ownerPublicKeyHex: () => owner,
       });
       const files: ReturnType<typeof createMsFileVolumes> = createMsFileVolumes(lifetime.signal, crypto.randomUUID(), {
         client: boundStores.sqliteClient,
         kv: openKv,
-        generation: () => boundStores.generation,
+        publicKeyHex: () => boundStores.publicKeyHex,
+        network: () => ports.network(),
         pickWritableBucket: () => bucketsForPick.pickWritableBucket(),
         pickWritableBuckets: (input) => bucketsForPick.listWritableBuckets(input),
         onBlockMismatch: (bucketKey, relativePath) => {

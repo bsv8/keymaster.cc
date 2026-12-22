@@ -11,9 +11,9 @@ export function MsFileDemandsPage() {
   const { t } = usePluginI18n();
   const vault = useResourceViewSelector<VaultStatus, VaultStatus>(reader, "bitfs.ui.vault-status", [], value => value.data ?? "locked");
   const lifecycle = useResourceViewSelector<VaultLifecycleSnapshot, VaultLifecycleSnapshot>(reader, "bitfs.lifecycle", [],
-    value => value.data ?? { status: "booting", sessionEpoch: "boot", runGeneration: "boot", vaultLifecycleRevision: 0 }, sameWalletSession);
+    value => value.data ?? { status: "booting", runGeneration: "boot", vaultLifecycleRevision: 0 }, sameWalletSession);
   if (!service || vault !== "unlocked" || !lifecycle.activePublicKeyHex) return <p>{t("msfile.demands.locked")}</p>;
-  return <DemandRecords key={JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.sessionEpoch, lifecycle.runGeneration, lifecycle.walletGeneration])} service={service} />;
+  return <DemandRecords key={JSON.stringify([lifecycle.activePublicKeyHex, lifecycle.runGeneration, lifecycle.runGeneration])} service={service} />;
 }
 
 function DemandRecords({ service }: { service: BitfsManagementService }) {

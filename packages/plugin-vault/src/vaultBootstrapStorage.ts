@@ -1,13 +1,12 @@
 import type { VaultFileTransaction, WalletVaultFiles, WalletVaultKeyStore, WalletVaultLifecycleStore, WalletWriteCondition } from "@keymaster/contracts/storage-internal";
 import { WALLET_KEYHOLD_PATH } from "@keymaster/contracts";
 
-/** Only these two fixed root files are available before identity binding. */
+/** 启动前唯一可用的固定文件是标准 KeyHold `key.json`（实例绑定在启动库 meta 区）。 */
 export function createVaultBootstrapStorage(store: VaultFileTransaction, lifecycle: Omit<WalletVaultLifecycleStore, "initializeKey">): { keys: WalletVaultKeyStore; lifecycle: WalletVaultLifecycleStore } {
   async function write(files: WalletVaultFiles, condition: WalletWriteCondition) {
     const before = await store.readBootstrapFiles();
     const result = await store.commit(files,
       condition.ifNoneMatch ? { ifNoneMatch: true } : { ifRevision: condition.ifRevision ?? before.key?.revision ?? 0 },
-      condition.ifNoneMatch ? { ifNoneMatch: true } : { ifRevision: before.network?.revision ?? 0 },
     );
     return { path: WALLET_KEYHOLD_PATH, size: files.key.byteLength, revision: (before.key?.revision ?? 0) + 1, lastModified: result.committedAt, contentType: "application/json" };
   }

@@ -1,6 +1,6 @@
-import type { SessionEpoch } from "@keymaster/contracts";
+import type { RunGeneration } from "@keymaster/contracts";
 export interface ChannelProtocolRelationsDependencies {
-  sessionEpoch(): SessionEpoch;
+  runGeneration(): RunGeneration;
   ownerPublicKeyHex(): string | undefined;
   pruneRelated?(now: number): void;
 }

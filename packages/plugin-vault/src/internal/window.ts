@@ -8,7 +8,7 @@ import workerContract from "../public/worker.js";
 import { WalletScreenMask } from "../WalletScreenMask.js";
 import { createPublicVaultService } from "../publicVaultService.js";
 import { createVaultImporters } from "../VaultInternalContext.js";
-import { keyImportResources, hexResources, wifResources, jsonFileResources } from "../import/resources.js";
+import { keyImportResources, hexResources, jsonFileResources } from "../import/resources.js";
 import { P2PKH_WORKER_TRANSFER_CAPABILITY } from "@keymaster/contracts";
 
 import { evaluateShellGuard, areShellGuardStatesEqual } from "../walletGuard.js";
@@ -259,10 +259,14 @@ const vaultResources: I18nPluginResources = {
       "vault.crumb.settings": "Settings",
       "vault.crumb.currentKey": "General",
       "vault.command.lock": "Lock wallet",
+      "vault.settings.action.exitWallet": "Exit current wallet",
       "vault.unlock.title": "Unlock wallet",
       "vault.unlock.description": "Enter the wallet key password to unlock. Only one key is kept in this browser.",
       "vault.unlock.password": "Password",
       "vault.unlock.submit": "Unlock",
+      "vault.create.network": "Running network: ",
+      "vault.create.testnet": "Testnet",
+      "vault.create.mainnet": "Mainnet",
       "vault.create.title": "New wallet",
       "vault.create.description": "Set a password and Keymaster will generate the one wallet key for this browser. The password never leaves this device and cannot be recovered if lost.",
       "vault.create.passwordNew": "New password",
@@ -273,7 +277,7 @@ const vaultResources: I18nPluginResources = {
       "vault.create.err.failed": "Create failed",
       "vault.unlock.err.failed": "Unlock failed",
       "vault.currentKey.title": "General",
-      "vault.currentKey.description": "This browser keeps exactly one wallet key. Replacing it requires resetting the wallet, which deletes all local wallet data.",
+      "vault.currentKey.description": "This browser keeps exactly one wallet key. To replace it, exit the current wallet (business data is kept and reused when the same key is imported again) or reset the wallet (which deletes all local wallet data).",
       "vault.currentKey.locked.hint": "The wallet is locked. Unlock it to manage the key.",
       "vault.currentKey.identity.label": "Current key",
       "vault.currentKey.export.title": "Encrypted KeyHold export",
@@ -533,10 +537,14 @@ const vaultResources: I18nPluginResources = {
       "vault.crumb.settings": "设置",
       "vault.crumb.currentKey": "通用",
       "vault.command.lock": "锁定钱包",
+      "vault.settings.action.exitWallet": "退出当前钱包",
       "vault.unlock.title": "解锁钱包",
       "vault.unlock.description": "输入钱包 Key 密码解锁。本浏览器只保存这一把 Key。",
       "vault.unlock.password": "密码",
       "vault.unlock.submit": "解锁",
+      "vault.create.network": "当前运行网络：",
+      "vault.create.testnet": "测试网",
+      "vault.create.mainnet": "主网",
       "vault.create.title": "新建钱包",
       "vault.create.description": "设置一个本地密码，Keymaster 会为本浏览器生成唯一一把钱包 Key。该密码不会离开本机，丢失后无法找回。",
       "vault.create.passwordNew": "新密码",
@@ -547,7 +555,7 @@ const vaultResources: I18nPluginResources = {
       "vault.create.err.failed": "创建失败",
       "vault.unlock.err.failed": "解锁失败",
       "vault.currentKey.title": "通用",
-      "vault.currentKey.description": "本浏览器只保存一把钱包 Key。更换身份需要先重置钱包，那会删除全部本地钱包数据。",
+      "vault.currentKey.description": "本浏览器只保存一把钱包 Key。更换身份可退出当前钱包（保留业务数据，重新导入同一 Key 后续用）或重置钱包（删除全部本地钱包数据）。",
       "vault.currentKey.locked.hint": "钱包当前处于锁定状态，解锁后可管理 Key。",
       "vault.currentKey.identity.label": "当前 Key",
       "vault.currentKey.export.title": "加密 KeyHold 导出",
@@ -631,7 +639,7 @@ const vaultPluginDefinition = {
   // 之前或之后的冷启动路径上，晚于第一阶段就拿不到 vault.service。
 
   units: [runtimeUnit(windowContract), runtimeUnit(workerContract)],
-  i18n: { namespace: "vault", resources: Object.fromEntries((["en", "zh-CN"] as const).map(language => [language, Object.assign({}, vaultResources.resources[language], ...[keyImportResources, hexResources, wifResources, jsonFileResources].map(resource => resource.resources[language]))])) },
+  i18n: { namespace: "vault", resources: Object.fromEntries((["en", "zh-CN"] as const).map(language => [language, Object.assign({}, vaultResources.resources[language], ...[keyImportResources, hexResources, jsonFileResources].map(resource => resource.resources[language]))])) },
   setup(ctx) {
     // 两个 facade 都只从同一个已提交的 session 镜像派生：vault 管生命周期，
     // walletState 只投影当前唯一 Key 的公钥身份。
@@ -688,7 +696,6 @@ const vaultPluginDefinition = {
             : {}),
           status: snapshot.status,
           runGeneration: snapshot.runGeneration,
-          ...(snapshot.walletGeneration === undefined ? {} : { walletGeneration: snapshot.walletGeneration }),
           revision: snapshot.vaultLifecycleRevision,
         };
       },
@@ -697,7 +704,6 @@ const vaultPluginDefinition = {
         a.status === b.status
         && a.activePublicKeyHex === b.activePublicKeyHex
         && a.runGeneration === b.runGeneration
-        && a.walletGeneration === b.walletGeneration
         && a.revision === b.revision
       )),
       invalidation: "immediate"

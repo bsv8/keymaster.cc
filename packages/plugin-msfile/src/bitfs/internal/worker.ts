@@ -76,7 +76,7 @@ export default function createBitfsWorkerPlugin(ports: {
             const scope = signal ? AbortSignal.any([signal, context.scope.signal]) : context.scope.signal;
             const response = await ports.runControl(operation, scope, active => ports.runtime.executeBitfsControl({
               kind: "msfile.control", clientId: context.instanceId, requestId: crypto.randomUUID(),
-              expectedSessionEpoch: wallet.sessionEpoch, control,
+              expectedRunGeneration: wallet.runGeneration, control,
             }, active));
             if (response.ack.status !== "ok") {
               throw Object.assign(new Error("MSFile BitFS control failed: " + response.ack.status), { code: "msfile_unavailable" });

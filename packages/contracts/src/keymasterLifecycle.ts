@@ -17,12 +17,8 @@ export interface RuntimeIdentityTransition {
   vaultStatus: RuntimeVaultStatus;
   /** 当前 owner 公钥；锁定时必须为空或不可用于创建 owner 实例。 */
   ownerPublicKeyHex?: string | null;
-  /** 当前会话世代；unlock、lock、切 Key、Worker 接管都会变化。 */
-  sessionEpoch: string;
-  /** Worker 运行世代；重启时重建依赖身份的实例。 */
-  runGeneration?: string;
-  /** 当前钱包身份世代；重置或初始化后变化，此时重建 storage Scope 绑定实例。 */
-  walletGeneration?: string;
+  /** 统一运行代次；变化时重建依赖身份的实例，旧实例句柄失效。 */
+  runGeneration: string;
 }
 
 /** Keymaster 平台定义的权限 allowlist；WebLoom 只把权限当开放字符串。 */

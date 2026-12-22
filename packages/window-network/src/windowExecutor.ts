@@ -272,7 +272,7 @@ export class WindowP2pExecutor {
       this.host = host;
       const laneContext = {
         host,
-        ownerSessionEpoch: this.lease.sessionEpoch,
+        ownerRunGeneration: this.lease.runGeneration,
         emit: (event: unknown, transfer?: Transferable[]) => this.emitLaneEvent(event, transfer),
         releaseEvent: (eventId: string) => this.releaseInboundEvent(eventId),
         webRtcInterconnect
@@ -391,7 +391,7 @@ export class WindowP2pExecutor {
       return false;
     }
     if (this.lease && (
-      this.lease.sessionEpoch !== snapshot.sessionEpoch
+      this.lease.runGeneration !== snapshot.runGeneration
       || this.lease.activePublicKeyHex !== snapshot.activePublicKeyHex
     )) {
       await this.stop();

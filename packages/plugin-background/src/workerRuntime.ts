@@ -1,6 +1,6 @@
 import { defineWorkerRequestRoute, type CoordinatorClientRequest } from "@keymaster/contracts";
 import { type NetworkIdentity, type BackgroundTaskKeyScope, sameNetworkIdentity } from "@keymaster/contracts";
-import type { SessionEpoch, CoordinatorVaultStatus, CoordinatorResponse, CoordinatorBackgroundSyncSettings, CoordinatorTaskSnapshot, BackgroundSnapshotEvent, WocQueueSnapshot } from "@keymaster/contracts";
+import type { RunGeneration, CoordinatorVaultStatus, CoordinatorResponse, CoordinatorBackgroundSyncSettings, CoordinatorTaskSnapshot, BackgroundSnapshotEvent, WocQueueSnapshot } from "@keymaster/contracts";
 import { BACKGROUND_MANAGED_SYNC_TASK_IDS, backgroundSyncDefaultIntervalMs, isValidBackgroundSyncIntervalMs, BACKGROUND_TRIGGER_REASON } from "@keymaster/contracts";
 export interface TaskRuntime {
   id: string;
@@ -28,7 +28,7 @@ export interface TaskRuntime {
    */
   syncPolicy?: "managed" | "smart" | "fixed";
   run?: (context: { signal: AbortSignal; reason: string; reportProgress(progress: unknown): void; assertSessionFresh(): void }) => Promise<void>;
-  startedEpoch?: SessionEpoch;
+  startedEpoch?: RunGeneration;
   startedRunGeneration?: string;
   startedPublicKeyHex?: string;
   startedIdentity?: BackgroundTaskKeyScope;
@@ -44,7 +44,7 @@ export function normalizeBackgroundSyncSettings(settings: CoordinatorBackgroundS
 }
 export interface WorkerBackgroundPorts {
   createTaskRuntime(input: Omit<TaskRuntime, "state" | "instanceId">): TaskRuntime;
-  state(): { scheduleSettings: CoordinatorBackgroundSyncSettings; vaultStatus: CoordinatorVaultStatus; sessionEpoch: SessionEpoch; runGeneration: string; activePublicKeyHex?: string };
+  state(): { scheduleSettings: CoordinatorBackgroundSyncSettings; vaultStatus: CoordinatorVaultStatus; runGeneration: RunGeneration; activePublicKeyHex?: string };
   /** 当前钱包网络；缺省值查询必须显式传递，禁止默认。 */
   network(): import("@keymaster/contracts").BsvNetwork;
   blockedReason(runtime: TaskRuntime): string | undefined;
@@ -91,10 +91,10 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     return snapshots;
   }
   async function register(task: import("@keymaster/contracts").BackgroundTaskDefinition & { unitId: string; syncPolicy?: "managed" | "smart" | "fixed" }, assertActive: () => void): Promise<import("@keymaster/contracts").WorkerTaskRegistration> {
-    const epoch = deps.state().sessionEpoch;
+    const epoch = deps.state().runGeneration;
     await taskRuntimes.get(task.id)?.completion?.catch(() => undefined);
     assertActive();
-    if (epoch !== deps.state().sessionEpoch) throw new Error("Task installation became stale");
+    if (epoch !== deps.state().runGeneration) throw new Error("Task installation became stale");
     const policy = task.syncPolicy ?? "managed";
     const runtime = deps.createTaskRuntime({
       id: task.id, pluginId: task.pluginId, unitId: task.unitId, syncPolicy: policy,
@@ -226,7 +226,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
 
   function assertTaskFresh(taskId: string): void {
     const runtime = taskRuntimes.get(taskId);
-    if (!runtime || runtime.startedEpoch !== deps.state().sessionEpoch || runtime.startedRunGeneration !== deps.state().runGeneration || runtime.startedPublicKeyHex !== deps.state().activePublicKeyHex || !scopeIsFresh(runtime)) {
+    if (!runtime || runtime.startedEpoch !== deps.state().runGeneration || runtime.startedRunGeneration !== deps.state().runGeneration || runtime.startedPublicKeyHex !== deps.state().activePublicKeyHex || !scopeIsFresh(runtime)) {
       throw new Error("stale task session epoch");
     }
   }
@@ -235,13 +235,13 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
 
   async function handleBackgroundRunNow(
     requestId: string,
-    request: { kind: "background.run-now"; taskId: string; expectedSessionEpoch: SessionEpoch },
+    request: { kind: "background.run-now"; taskId: string; expectedRunGeneration: RunGeneration },
     reason = "manual"
   ): Promise<CoordinatorResponse> {
     if (deps.state().vaultStatus !== "unlocked") {
       return {
         requestId,
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         ack: { status: "blocked", reason: { key: "background.blocked.unlock", fallback: "Vault is locked" } },
       };
     }
@@ -250,7 +250,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     if (!runtime) {
       return {
         requestId,
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         ack: { status: "validation-error", message: `Task not found: ${request.taskId}` },
       };
     }
@@ -268,7 +268,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
       runtime.error = undefined;
       return {
         requestId,
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         ack: { status: "blocked", reason: { key: "background.blocked.task", fallback: availabilityBlockedReason } },
       };
     }
@@ -276,7 +276,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     if (runtime.state === "running") {
       return {
         requestId,
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         ack: { status: "already-running" },
       };
     }
@@ -284,23 +284,23 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     if (runtime.state === "blocked") {
       return {
         requestId,
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         ack: { status: "blocked", reason: { key: "background.blocked.task", fallback: runtime.blockedReason ?? "Task blocked" } },
       };
     }
 
     void executeTask(request.taskId, reason);
-    return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: { status: "accepted" } };
+    return { requestId, runGeneration: deps.state().runGeneration, ack: { status: "accepted" } };
   }
 
-  async function handleBackgroundTrigger(requestId: string, request: { kind: "background.trigger"; taskId: string; reason: string; expectedSessionEpoch: SessionEpoch }): Promise<CoordinatorResponse> {
-    return handleBackgroundRunNow(requestId, { kind: "background.run-now", taskId: request.taskId, expectedSessionEpoch: request.expectedSessionEpoch }, request.reason);
+  async function handleBackgroundTrigger(requestId: string, request: { kind: "background.trigger"; taskId: string; reason: string; expectedRunGeneration: RunGeneration }): Promise<CoordinatorResponse> {
+    return handleBackgroundRunNow(requestId, { kind: "background.run-now", taskId: request.taskId, expectedRunGeneration: request.expectedRunGeneration }, request.reason);
   }
 
-  async function handleBackgroundCancelByKey(requestId: string, request: { kind: "background.cancel-by-key"; networkIdentity: NetworkIdentity; expectedSessionEpoch: SessionEpoch }): Promise<CoordinatorResponse> {
+  async function handleBackgroundCancelByKey(requestId: string, request: { kind: "background.cancel-by-key"; networkIdentity: NetworkIdentity; expectedRunGeneration: RunGeneration }): Promise<CoordinatorResponse> {
     const cancelled = await cancelTaskRuntimesByKey(request.networkIdentity);
-    deps.publish({ type: "background.snapshot.changed", sessionEpoch: deps.state().sessionEpoch, snapshots: getTaskSnapshots() });
-    return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: cancelled ? { status: "accepted" } : { status: "ok" } };
+    deps.publish({ type: "background.snapshot.changed", runGeneration: deps.state().runGeneration, snapshots: getTaskSnapshots() });
+    return { requestId, runGeneration: deps.state().runGeneration, ack: cancelled ? { status: "accepted" } : { status: "ok" } };
   }
 
   async function cancelTaskRuntimesByKey(identity: NetworkIdentity): Promise<boolean> {
@@ -325,13 +325,13 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
 
   async function handleBackgroundCancel(
     requestId: string,
-    request: { kind: "background.cancel"; taskId: string; expectedSessionEpoch: SessionEpoch }
+    request: { kind: "background.cancel"; taskId: string; expectedRunGeneration: RunGeneration }
   ): Promise<CoordinatorResponse> {
     const runtime = taskRuntimes.get(request.taskId);
     if (!runtime) {
       return {
         requestId,
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         ack: { status: "validation-error", message: `Task not found: ${request.taskId}` },
       };
     }
@@ -345,43 +345,43 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
 
       deps.publish({
         type: "background.snapshot.changed",
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         snapshots: getTaskSnapshots(),
       });
 
       return {
         requestId,
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         ack: { status: "accepted" },
       };
     }
 
     return {
       requestId,
-      sessionEpoch: deps.state().sessionEpoch,
+      runGeneration: deps.state().runGeneration,
       ack: { status: "ok" },
     };
   }
 
   async function handleBackgroundSettingsUpdate(
     requestId: string,
-    request: { kind: "background.settings.update"; settings: CoordinatorBackgroundSyncSettings; expectedSessionEpoch: SessionEpoch }
+    request: { kind: "background.settings.update"; settings: CoordinatorBackgroundSyncSettings; expectedRunGeneration: RunGeneration }
   ): Promise<CoordinatorResponse> {
     if (
-      request.expectedSessionEpoch !== deps.state().sessionEpoch
-      && request.expectedSessionEpoch !== "boot"
-      && request.expectedSessionEpoch !== "locked"
+      request.expectedRunGeneration !== deps.state().runGeneration
+      && request.expectedRunGeneration !== "boot"
+      && request.expectedRunGeneration !== "locked"
     ) {
-      return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: { status: "stale-epoch" } };
+      return { requestId, runGeneration: deps.state().runGeneration, ack: { status: "stale-epoch" } };
     }
     const rawIntervals = request.settings?.taskIntervals;
     if (!rawIntervals || typeof rawIntervals !== "object" || Array.isArray(rawIntervals)) {
-      return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: { status: "validation-error", message: "Invalid sync settings" } };
+      return { requestId, runGeneration: deps.state().runGeneration, ack: { status: "validation-error", message: "Invalid sync settings" } };
     }
     for (const [taskId, interval] of Object.entries(rawIntervals)) {
       if (!(BACKGROUND_MANAGED_SYNC_TASK_IDS as readonly string[]).includes(taskId)
         || !isValidBackgroundSyncIntervalMs(interval)) {
-        return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: { status: "validation-error", message: `Invalid sync interval for ${taskId}` } };
+        return { requestId, runGeneration: deps.state().runGeneration, ack: { status: "validation-error", message: `Invalid sync interval for ${taskId}` } };
       }
     }
     const nextSettings = normalizeBackgroundSyncSettings(request.settings);
@@ -390,13 +390,13 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     applyIntervals(nextSettings.taskIntervals);
     deps.publish({
       type: "background.snapshot.changed",
-      sessionEpoch: deps.state().sessionEpoch,
+      runGeneration: deps.state().runGeneration,
       snapshots: getTaskSnapshots(),
     });
 
     return {
       requestId,
-      sessionEpoch: deps.state().sessionEpoch,
+      runGeneration: deps.state().runGeneration,
       ack: { status: "accepted" },
     };
   }
@@ -416,7 +416,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
       runtime.error = undefined;
       deps.publish({
         type: "background.snapshot.changed",
-        sessionEpoch: deps.state().sessionEpoch,
+        runGeneration: deps.state().runGeneration,
         snapshots: getTaskSnapshots(),
       });
       return;
@@ -440,7 +440,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
 
     const controller = new AbortController();
     runtime.controller = controller;
-    runtime.startedEpoch = deps.state().sessionEpoch;
+    runtime.startedEpoch = deps.state().runGeneration;
     runtime.startedRunGeneration = deps.state().runGeneration;
     runtime.startedPublicKeyHex = deps.state().activePublicKeyHex;
     runtime.startedIdentity = resolveKeyScope(runtime);
@@ -452,14 +452,14 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
 
     deps.publish({
       type: "background.snapshot.changed",
-      sessionEpoch: deps.state().sessionEpoch,
+      runGeneration: deps.state().runGeneration,
       snapshots: getTaskSnapshots(),
     });
 
     let execution!: Promise<void>;
     execution = (async () => {
       try {
-        if (runtime.startedEpoch !== deps.state().sessionEpoch || runtime.startedRunGeneration !== deps.state().runGeneration || runtime.startedPublicKeyHex !== deps.state().activePublicKeyHex || !scopeIsFresh(runtime)) throw new Error("stale task epoch");
+        if (runtime.startedEpoch !== deps.state().runGeneration || runtime.startedRunGeneration !== deps.state().runGeneration || runtime.startedPublicKeyHex !== deps.state().activePublicKeyHex || !scopeIsFresh(runtime)) throw new Error("stale task epoch");
         if (!runtime.run) throw new Error(`Task ${taskId} has no Coordinator handler`);
         const run = (signal: AbortSignal) => runtime.run!({
           signal,
@@ -468,7 +468,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
           assertSessionFresh: () => assertTaskFresh(taskId),
         });
         await deps.runAudited(taskId, controller.signal, run);
-        if (runtime.startedEpoch !== deps.state().sessionEpoch || runtime.startedRunGeneration !== deps.state().runGeneration || runtime.startedPublicKeyHex !== deps.state().activePublicKeyHex || !scopeIsFresh(runtime)) throw new Error("stale task result");
+        if (runtime.startedEpoch !== deps.state().runGeneration || runtime.startedRunGeneration !== deps.state().runGeneration || runtime.startedPublicKeyHex !== deps.state().activePublicKeyHex || !scopeIsFresh(runtime)) throw new Error("stale task result");
         runtime.state = "idle";
         runtime.lastCompletedAt = new Date().toISOString();
         runtime.error = undefined;
@@ -508,7 +508,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
           runtime.error = undefined;
           // 若当前 Vault 已锁定或 epoch 已变化，保留 blocked，不得把任务重写为 idle
         } else if (deps.state().vaultStatus !== "unlocked" ||
-          runtime.startedEpoch !== deps.state().sessionEpoch ||
+          runtime.startedEpoch !== deps.state().runGeneration ||
           runtime.startedRunGeneration !== deps.state().runGeneration ||
           runtime.startedPublicKeyHex !== deps.state().activePublicKeyHex || !scopeIsFresh(runtime)) {
           runtime.state = "blocked";
@@ -532,7 +532,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
           && runtime.state !== "blocked"
           && deps.state().vaultStatus === "unlocked"
           && deps.state().activePublicKeyHex
-          && runtime.startedEpoch === deps.state().sessionEpoch
+          && runtime.startedEpoch === deps.state().runGeneration
           && runtime.startedRunGeneration === deps.state().runGeneration
           && runtime.startedPublicKeyHex === deps.state().activePublicKeyHex && scopeIsFresh(runtime)) {
           armSmartSyncIfIdle();
@@ -540,7 +540,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
 
         deps.publish({
           type: "background.snapshot.changed",
-          sessionEpoch: deps.state().sessionEpoch,
+          runGeneration: deps.state().runGeneration,
           snapshots: getTaskSnapshots(),
         });
       }
@@ -582,7 +582,7 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     const intervals: Record<string, number> = taskId === undefined ? {} : { ...deps.state().scheduleSettings.taskIntervals };
     if (taskId !== undefined) {
       if (!(BACKGROUND_MANAGED_SYNC_TASK_IDS as readonly string[]).includes(taskId)) {
-        return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: { status: "validation-error", message: `Unknown sync task ${taskId}` } };
+        return { requestId, runGeneration: deps.state().runGeneration, ack: { status: "validation-error", message: `Unknown sync task ${taskId}` } };
       }
       delete intervals[taskId];
     }
@@ -590,8 +590,8 @@ export function createWorkerBackgroundRuntime(deps: WorkerBackgroundPorts) {
     await deps.persistSettings(settings, true);
     deps.commitSettings(settings);
     applyIntervals(intervals);
-    deps.publish({ type: "background.snapshot.changed", sessionEpoch: deps.state().sessionEpoch, snapshots: getTaskSnapshots() });
-    return { requestId, sessionEpoch: deps.state().sessionEpoch, ack: { status: "accepted" } };
+    deps.publish({ type: "background.snapshot.changed", runGeneration: deps.state().runGeneration, snapshots: getTaskSnapshots() });
+    return { requestId, runGeneration: deps.state().runGeneration, ack: { status: "accepted" } };
   }
 
   const route = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: "background.run-now" | "background.trigger" | "background.cancel" | "background.cancel-by-key" | "background.settings.update" | "background.settings.reset" }>>({

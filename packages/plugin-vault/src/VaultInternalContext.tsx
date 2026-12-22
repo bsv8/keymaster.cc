@@ -3,12 +3,12 @@ import type { InternalVaultService } from "./internalVaultService.js";
 import type { ImporterRegistry } from "./import/types.js";
 import { createImporterRegistry } from "./import/registries/importerRegistry.js";
 import { hexImporter } from "./import/hexImporter.js";
-import { wifImporter } from "./import/wifImporter.js";
 import { jsonFileImporter } from "./import/jsonFileImporter.js";
 const Internal = createContext<{ service: InternalVaultService; importers: ImporterRegistry } | undefined>(undefined);
 export function createVaultImporters(): ImporterRegistry {
  const registry = createImporterRegistry();
- for (const importer of [wifImporter, hexImporter, jsonFileImporter]) registry.register(importer);
+ // 仅注册 Hex 与 JSON（KeyHold/bsv8）导入器；WIF 导入已取消，文本 WIF 不被自动识别。
+ for (const importer of [hexImporter, jsonFileImporter]) registry.register(importer);
  return registry;
 }
 export function VaultInternalProvider({ service, importers, children }: { service: InternalVaultService; importers: ImporterRegistry; children: ReactNode }) {

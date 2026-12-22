@@ -1,13 +1,12 @@
 // 单 Key 钱包的本地格式契约。
 //
-// 这一层只描述启动库双文件与钱包生命周期类型，不涉及任何远程介质：
-// 正式持久介质只有本 Origin 的 IndexedDB；业务数据按插件分库（细则 §一）。
+// 这一层只描述启动库单文件（标准 KeyHold `key.json`）与钱包生命周期类型，
+// 不涉及任何远程介质：正式持久介质只有本 Origin 的 IndexedDB；业务数据按
+// 插件域进入按公钥定位的共享 SQLite。运行网络由装配边界统一解析，不写入
+// Key 文件，草稿与导入材料也不能选择网络。
 
 /** 唯一钱包 Key 的固定逻辑路径;这是结构约束,不是可配置项。 */
 export const WALLET_KEYHOLD_PATH = "key.json";
-
-/** 冷启动网络与钱包实例信息；与标准 KeyHold 同事务提交。 */
-export const WALLET_NETWORK_PATH = "network.json";
 
 /** 冷启动可观察到的钱包状态。 */
 export type WalletState =
@@ -26,13 +25,12 @@ export type WalletState =
 
 import type { KeyImportMaterial } from "../keyImport.js";
 
-/** 首次初始化可以选择的唯一 Key 来源。 */
-import type { BsvNetwork, NetworkIdentity } from "../networkIdentity.js";
+/** 首次初始化可以选择的唯一 Key 来源；网络不属于草稿，由本次运行统一决定。 */
+import type { NetworkIdentity } from "../networkIdentity.js";
 export type WalletFirstKeyDraft =
   | {
       /** 由受信任的 Coordinator 在提交边界内生成随机私钥。 */
       kind: "generate";
-      bsvNetwork: BsvNetwork;
       /** Key 的显示标签。 */
       label: string;
       /** 这把 Key 的公开能力，例如 p2pkh。 */
@@ -43,7 +41,6 @@ export type WalletFirstKeyDraft =
   | {
       /** 导入由页面 importer 解析并校验过的私钥材料。 */
       kind: "import";
-      bsvNetwork: BsvNetwork;
       /** Key 的显示标签。 */
       label: string;
       /** 只在本次提交调用期间存在的私钥材料。 */
@@ -62,7 +59,8 @@ export type WalletFirstKeyDraft =
  * 创建或导入钱包的单一原子提交计划。
  *
  * 页面不能在提交前分步写入：密码和私钥材料只存在于页面内存，Coordinator
- * 在一个 IndexedDB 事务里同时写入 `key.json` 和 `network.json`。只有事务完成后才报告成功。
+ * 在一个 IndexedDB 事务里条件写入标准 KeyHold `key.json` 与启动库实例
+ * 元数据（公钥与后端绑定）。只有事务完成后才报告成功。
  */
 export interface WalletInitializePlan {
   /** 本次初始化操作 ID；只用于幂等与诊断，不是身份。 */
@@ -118,12 +116,10 @@ export interface WalletUserFacingError {
 /** 初始化高层事务结果；失败也作为业务结果返回。 */
 export type WalletInitializeResult =
   | {
-      /** 提交已完成：Key、meta 与初始系统数据都在同一事务内落盘。 */
+      /** 提交已完成：Key、实例元数据与初始系统数据都在同一事务内落盘。 */
       ok: true;
-      /** 已提交的唯一 Key 公开摘要。 */
+      /** 已提交的唯一 Key 公开摘要；网络为本次运行网络。 */
       key: WalletKeySummary;
-      /** 本次初始化确立的钱包身份世代。 */
-      walletGeneration: string;
     }
   | {
       /** 提交失败；页面不得继续进入业务界面。 */
@@ -140,16 +136,12 @@ export type WalletInitializeResult =
  */
 export interface WalletColdStartSnapshot {
   state: WalletState;
-  /** state 为 ready 时的元数据。 */
-  /** Stable network/public-key binding; no persisted wallet generation. */
-  walletGeneration?: string;
-  /** ready 状态下的唯一 Key 公开信息；不解密。 */
+  /** ready 状态下的唯一 Key 公开信息；不解密。网络不从文件读取，由本次运行决定。 */
   key?: {
-    bsvNetwork: BsvNetwork;
     publicKeyHex: string;
     label: string;
-    /** 软件旧快照可缺省；硬件明确声明，密码不能用来认证该后端。 */
-    backend?: "software" | "hardware";
+    /** 启动库实例元数据声明的后端；与 Key 文件不符时判损坏。 */
+    backend: "software";
   };
   /** 仅用于界面提示的脱敏原因。 */
   reason?: string;
@@ -157,10 +149,8 @@ export interface WalletColdStartSnapshot {
 
 /** 解锁结果；明文私钥只在 Worker 内存中短暂存在。 */
 export interface WalletUnlockResult extends NetworkIdentity {
-  /** 解锁后确立的会话世代。 */
-  sessionEpoch: string;
-  /** 当前钱包身份世代。 */
-  walletGeneration: string;
+  /** 本次解锁建立的统一运行代次（由 Coordinator 在建立会话时签发）。 */
+  runGeneration: string;
   /** 唯一 Key 的压缩公钥。 */
   publicKeyHex: string;
 }
@@ -188,6 +178,12 @@ export interface WalletLifecycleService {
   verifyPassword(password: string): Promise<void>;
   /** 锁定：撤销会话、grant 与任务授权。 */
   lock(): Promise<void>;
+  /**
+   * 退出当前钱包：条件移除当前 Key 与启动绑定（调用方已先撤销运行权限并
+   * 排空写入）。业务数据按网络与公钥保留，不写清理意图、不删业务存储。
+   * Key 已被其它操作替换时以条件冲突拒绝，不得删除后来导入的 Key。
+   */
+  exitWallet(): Promise<void>;
   /** 修改 Key 密码；使用 revision 条件写防止陈旧覆盖。 */
   changePassword(input: { oldPassword: string; newPassword: string }): Promise<void>;
   /** 只修改显示名称。 */
@@ -199,16 +195,17 @@ export interface WalletLifecycleService {
    *
    * 失败时不得报告完成，旧授权也不得因失败自动恢复。
    */
-  resetWallet(input: { confirmationLabel: string; recovery?: "keep-wallet" | "all" }): Promise<{ walletGeneration: string; clearedAt: string }>;
+  resetWallet(input: { confirmationLabel: string; recovery?: "keep-wallet" | "all" }): Promise<{ clearedAt: string }>;
   /** 订阅跨 Tab 生命周期事件。 */
   subscribe(listener: (event: WalletLifecycleEvent) => void): () => void;
 }
 
 /** 跨 Tab 发布的生命周期事件。 */
 export type WalletLifecycleEvent =
-  | { type: "initialized"; walletGeneration: string }
-  | { type: "unlocked"; sessionEpoch: string; walletGeneration: string }
+  | { type: "initialized" }
+  | { type: "unlocked"; runGeneration: string }
   | { type: "locked" }
+  | { type: "exited" }
   | { type: "password-changed" }
   | { type: "renamed"; label: string }
-  | { type: "reset"; walletGeneration: string };
+  | { type: "reset" };

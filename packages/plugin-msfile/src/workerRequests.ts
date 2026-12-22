@@ -2,11 +2,11 @@ import { canonicalOrigin, sameNetworkIdentity } from "@keymaster/contracts";
 import { defineWorkerRequestRoute } from "@keymaster/contracts";
 import type {
   CoordinatorClientRequest, CoordinatorResponse, CoordinatorMsFileData, CoordinatorMsFileControl,
-  MsFileErrorCode, MsFileConnectAppContext, SessionEpoch, MsFileReadConcurrencySettings
+  MsFileErrorCode, MsFileConnectAppContext, RunGeneration, MsFileReadConcurrencySettings
 } from "@keymaster/contracts";
 import { createMsfileDataQueue, createMsfileDataExecutor, type MsFileServiceImpl } from "./coordinator.js";
 export interface MsFileWorkerRequestPorts {
-  session(): { vaultStatus: string; sessionEpoch: string; activePublicKeyHex?: string };
+  session(): { vaultStatus: string; runGeneration: string; activePublicKeyHex?: string };
   runtime: { current(): MsFileServiceImpl | undefined; ensure(): Promise<MsFileServiceImpl> };
   settings(): MsFileReadConcurrencySettings;
   appSession(identity: import("@keymaster/contracts").NetworkIdentity, origin: string, authorizationId: string): Promise<{ authorizationId?: string; networkIdentity: import("@keymaster/contracts").NetworkIdentity; sessionId: string; appPublicKeyHex?: string; origin: string; ownerPublicKeyHex: string } | null>;
@@ -24,7 +24,7 @@ export function createMsFileWorkerRequests(ports: MsFileWorkerRequestPorts) {
 
   const msfileRequestKey = (clientId: string, requestId: string): string => `${clientId}\u0000${requestId}`;
 
-  const msfileGrants = new Map<string, { context: MsFileConnectAppContext; clientId: string; sessionEpoch: SessionEpoch }>();
+  const msfileGrants = new Map<string, { context: MsFileConnectAppContext; clientId: string; runGeneration: RunGeneration }>();
 
   const msfileDataQueue = createMsfileDataQueue(ports.settings, message => msfileError("msfile_unavailable", message));
 
@@ -37,21 +37,21 @@ export function createMsFileWorkerRequests(ports: MsFileWorkerRequestPorts) {
   async function resolveMsfileGrant(
     grantId: string,
     actualClientId: string,
-    expectedSessionEpoch: SessionEpoch
+    expectedRunGeneration: RunGeneration
   ): Promise<{ context: MsFileConnectAppContext; walletPublicKeyHex: string }> {
     // 前置检查（session 查询前）。
     const grant = msfileGrants.get(grantId);
-    if (!grant || grant.clientId !== actualClientId || grant.sessionEpoch !== ports.session().sessionEpoch) {
+    if (!grant || grant.clientId !== actualClientId || grant.runGeneration !== ports.session().runGeneration) {
       throw msfileError("msfile_identity_required", "MSFile grant is invalid");
     }
     const authoritative = await ports.appSession(grant.context, grant.context.transportOrigin, grant.context.authorizationId);
     // 审查修复：await 返回后重新获取 grant 并复核全部前置条件——
     // 挂起期间发生的 lock / session abort / key switch 都必须使本次请求失效。
     const fresh = msfileGrants.get(grantId);
-    if (!fresh || fresh.clientId !== actualClientId || fresh.sessionEpoch !== ports.session().sessionEpoch) {
+    if (!fresh || fresh.clientId !== actualClientId || fresh.runGeneration !== ports.session().runGeneration) {
       throw msfileError("msfile_identity_required", "MSFile grant was revoked during session lookup");
     }
-    if (expectedSessionEpoch !== ports.session().sessionEpoch || ports.session().vaultStatus !== "unlocked") {
+    if (expectedRunGeneration !== ports.session().runGeneration || ports.session().vaultStatus !== "unlocked") {
       throw msfileError("msfile_identity_required", "MSFile session changed during lookup");
     }
     if (!authoritative || authoritative.authorizationId !== fresh.context.authorizationId || authoritative.appPublicKeyHex !== fresh.context.appPublicKeyHex || !sameNetworkIdentity(authoritative.networkIdentity, fresh.context) || authoritative.origin !== fresh.context.transportOrigin || canonicalOrigin(authoritative.origin) !== fresh.context.origin) {
@@ -90,7 +90,7 @@ export function createMsFileWorkerRequests(ports: MsFileWorkerRequestPorts) {
 
   const executeMsfileDataUnsafe = createMsfileDataExecutor({
     runtime: () => ports.runtime.ensure(),
-    sessionEpoch: () => ports.session().sessionEpoch,
+    runGeneration: () => ports.session().runGeneration,
     resolveGrant: resolveMsfileGrant,
     unavailable: message => msfileError("msfile_unavailable", message),
   });
@@ -151,15 +151,15 @@ export function createMsFileWorkerRequests(ports: MsFileWorkerRequestPorts) {
       } catch (error) {
         // 请求可能在等待内存 I/O lease 时经历 lock → unlock；此时旧 gate
         // 会先被撤销，不能把“旧 epoch 已失效”冒泡成未处理异常。
-        if (request.kind === "msfile.control" && request.expectedSessionEpoch !== ports.session().sessionEpoch) {
-          return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "stale-epoch" } };
+        if (request.kind === "msfile.control" && request.expectedRunGeneration !== ports.session().runGeneration) {
+          return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "stale-epoch" } };
         }
         const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
           ? (error as { code: string }).code
           : undefined;
         return {
           requestId: request.requestId,
-          sessionEpoch: ports.session().sessionEpoch,
+          runGeneration: ports.session().runGeneration,
           ack: {
             status: "error",
             message: error instanceof Error ? error.message : String(error),
@@ -183,10 +183,10 @@ export function createMsFileWorkerRequests(ports: MsFileWorkerRequestPorts) {
     if (
       request.kind !== "msfile.cancel" &&
       request.kind !== "msfile.session.abort" &&
-      "expectedSessionEpoch" in request &&
-      request.expectedSessionEpoch !== ports.session().sessionEpoch
+      "expectedRunGeneration" in request &&
+      request.expectedRunGeneration !== ports.session().runGeneration
     ) {
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "stale-epoch" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "stale-epoch" } };
     }
     if (request.kind === "msfile.session.abort") {
       for (const [requestId, pending] of msfileRequests) {
@@ -201,39 +201,39 @@ export function createMsFileWorkerRequests(ports: MsFileWorkerRequestPorts) {
         await ports.runtime.current()!.abortSession(request.walletPublicKeyHex);
         ports.changed();
       }
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "ok" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "ok" } };
     }
     if (!ports.available()) {
       return ports.blocked(request.requestId);
     }
     // grant/control/data 都要求 Vault unlocked + active key runtime 可用。
     if (ports.session().vaultStatus !== "unlocked") {
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "locked" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "locked" } };
     }
     if (request.kind === "msfile.grant") {
       const session = await ports.appSession(request.context, request.context.transportOrigin, request.context.authorizationId);
       // 审查修复：session 查询是异步的——返回后复核请求 epoch 与 Vault 状态，
       // 跨越 lock/unlock / key switch 的 grant 不得绑定到新会话。
-      if (request.expectedSessionEpoch !== ports.session().sessionEpoch || ports.session().vaultStatus !== "unlocked") {
-        return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "stale-epoch" } };
+      if (request.expectedRunGeneration !== ports.session().runGeneration || ports.session().vaultStatus !== "unlocked") {
+        return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "stale-epoch" } };
       }
       if (!session || !session.authorizationId || session.authorizationId !== request.context.authorizationId || !session.appPublicKeyHex || session.appPublicKeyHex !== request.context.appPublicKeyHex || !sameNetworkIdentity(session.networkIdentity, request.context) || session.origin !== request.context.transportOrigin || canonicalOrigin(session.origin) !== request.context.origin) {
-        return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "error", message: "MSFile session is invalid or revoked", code: "msfile_identity_required" } };
+        return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "error", message: "MSFile session is invalid or revoked", code: "msfile_identity_required" } };
       }
       // grant 绑定前验证 session owner 与实际付款/签名 runtime 的 owner 一致：
       // wire Read 以 active key 身份购买，owner 错位即身份错位。
       if (!ports.session().activePublicKeyHex || session.ownerPublicKeyHex !== ports.session().activePublicKeyHex) {
-        return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "error", message: "MSFile session owner does not match the active runtime owner", code: "msfile_identity_required" } };
+        return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "error", message: "MSFile session owner does not match the active runtime owner", code: "msfile_identity_required" } };
       }
       const grantId = `msfile-grant-${crypto.randomUUID()}`;
-      msfileGrants.set(grantId, { context: { ...session.networkIdentity, authorizationId: session.authorizationId, appPublicKeyHex: session.appPublicKeyHex, walletPublicKeyHex: session.ownerPublicKeyHex, transportOrigin: session.origin, ownerPublicKeyHex: session.ownerPublicKeyHex, origin: canonicalOrigin(session.origin) }, clientId: actualClientId, sessionEpoch: ports.session().sessionEpoch });
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "ok" }, operationResult: grantId };
+      msfileGrants.set(grantId, { context: { ...session.networkIdentity, authorizationId: session.authorizationId, appPublicKeyHex: session.appPublicKeyHex, walletPublicKeyHex: session.ownerPublicKeyHex, transportOrigin: session.origin, ownerPublicKeyHex: session.ownerPublicKeyHex, origin: canonicalOrigin(session.origin) }, clientId: actualClientId, runGeneration: ports.session().runGeneration });
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "ok" }, operationResult: grantId };
     }
     if (request.kind === "msfile.cancel") {
       const target = msfileRequests.get(msfileRequestKey(actualClientId, request.targetRequestId));
       if (target?.clientId === actualClientId) target.controller.abort();
       ports.identity.cancel(actualClientId, request.targetRequestId);
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "ok" } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "ok" } };
     }
     const controller = requestController ?? new AbortController();
     try {
@@ -243,11 +243,11 @@ export function createMsFileWorkerRequests(ports: MsFileWorkerRequestPorts) {
       // 物理操作可能在 lock → unlock 期间因为旧 controller 被 abort。
       // 这不是普通的 Provider 失败：请求携带的 epoch 已经失效，必须向调用方
       // 返回明确的 stale-epoch，不能把会话栅栏降级成通用 error。
-      if (request.kind === "msfile.control" && request.expectedSessionEpoch !== ports.session().sessionEpoch) {
-        return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "stale-epoch" } };
+      if (request.kind === "msfile.control" && request.expectedRunGeneration !== ports.session().runGeneration) {
+        return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "stale-epoch" } };
       }
       const code = (err as { code?: string })?.code;
-      return { requestId: request.requestId, sessionEpoch: ports.session().sessionEpoch, ack: { status: "error", message: err instanceof Error ? err.message : String(err), ...(typeof code === "string" ? { code: code as never } : {}) } };
+      return { requestId: request.requestId, runGeneration: ports.session().runGeneration, ack: { status: "error", message: err instanceof Error ? err.message : String(err), ...(typeof code === "string" ? { code: code as never } : {}) } };
     }
   }
   const route = defineWorkerRequestRoute<Extract<CoordinatorClientRequest, { kind: `msfile.${string}` }>>({

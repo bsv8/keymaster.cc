@@ -36,12 +36,14 @@ function validateTask(task: BitfsPurchaseTask): BitfsPurchaseTask {
   return task;
 }
 
-export function createBitfsPurchaseTasks(client: SqliteDomainClient, owner: string, seed: string) {
+export function createBitfsPurchaseTasks(client: SqliteDomainClient, owner: string, seed: string, network?: () => "main" | "test") {
+  // 采购任务按创建网络盖章；无提供方时列表跨网（用户主动清理路径），
+  // 写入必须能确定网络（提供方或既有行），否则拒绝。
   if (!/^[0-9a-f]{66}$/.test(owner) || !/^[0-9a-f]{64}$/.test(seed)) throw new Error("采购任务身份无效");
   const key = `${owner}:${seed}`;
   const loadRows = async (): Promise<PurchaseTaskRow[]> => {
     const [taskRows, sessionRows] = await Promise.all([
-      client.query(DOMAIN, "bitfs.listPurchaseTasksBySeed", [seed]),
+      client.query(DOMAIN, "bitfs.listPurchaseTasksBySeed", [network?.() ?? null, network?.() ?? null, seed]),
       client.query(DOMAIN, "bitfs.listPurchaseTaskSessions"),
     ]);
     const sessionsByTask = new Map<string, string[]>();
@@ -105,6 +107,7 @@ export function createBitfsPurchaseTasks(client: SqliteDomainClient, owner: stri
               params: [
                 task.taskId, seed, task.demandId, task.state, task.endReason ?? null, Date.parse(task.createdAt),
                 task.endedAt ?? null, (prior?.revision ?? 0) + 1, prior?.seq ?? ++maxSeq, task.legacyPlan ? 1 : null,
+                (() => { const net = network?.(); if (net !== "main" && net !== "test") throw new Error("采购任务网络不可用，拒绝落库"); return net; })(),
                 prior?.revision ?? 0,
               ],
               expectChanges: 1,

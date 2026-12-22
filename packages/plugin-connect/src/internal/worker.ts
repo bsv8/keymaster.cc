@@ -30,7 +30,10 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   const cryptoProvider = ctx.capability(VAULT_WORKER_CRYPTO_CAPABILITY);
   const database = await ownSqliteDatabase(ctx.consumer, ctx.scope);
    const settingsService = ctx.capability(SETTINGS_SERVICE_CAPABILITY);
-  const { repository, appDirectory } = configureConnectStorageRepository(database, settingsService);
+  const { repository, appDirectory } = configureConnectStorageRepository(database, settingsService, () => {
+    const identity = wallet.snapshot().activeKeyIdentity;
+    return identity ? { bsvNetwork: identity.bsvNetwork, publicKeyHex: identity.publicKeyHex } : undefined;
+  });
   const domains = openDomainDirectory(database);
   const sources = new Map<string, Source>(), peers = new Map<string, Sink>(), decisions = new Map<string, Promise<void>>();
   const appCrypto = new Map<string, Awaited<ReturnType<typeof cryptoProvider.createActiveKeyCrypto>>>();
@@ -42,7 +45,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
    disposeAppViewSession(sessionId, reason) { appCrypto.get(sessionId)?.dispose(reason); appCrypto.delete(sessionId); },
    async lock() {
      await ports.closeWallet("connect-logout");
-     return { status: "ok", sessionEpoch: wallet.snapshot().sessionEpoch };
+     return { status: "ok", runGeneration: wallet.snapshot().runGeneration };
    },
   };
   const getTransfer = async () => { const provider = ctx.optionalCapability(P2PKH_WORKER_TRANSFER_CAPABILITY); if (!provider) throw new Error("P2PKH Worker unavailable"); return provider.getService(); };

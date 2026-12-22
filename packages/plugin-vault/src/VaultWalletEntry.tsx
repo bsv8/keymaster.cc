@@ -1,5 +1,4 @@
-import { NetworkIdentitySelect } from "./NetworkIdentitySelect.js";
-import type { BsvNetwork } from "@keymaster/contracts";
+import { runtimeNetworkFromBuildEnv } from "@keymaster/contracts";
 import { KeyImportWizard } from "./import/KeyImportWizard.js";
 import { useInternalVault } from "./VaultInternalContext.js";
 // src/shell/LockedShell.tsx
@@ -10,7 +9,7 @@ import { useInternalVault } from "./VaultInternalContext.js";
 //     两者都走同一个原子入口 `vault.initialize(plan)`；没有存储类型选择、
 //     没有桶配置、没有"连接已有远程空间"。
 //   - `locked`：只解锁。已有 Key 时创建/导入入口必须不可用——要更换身份
-//     只能先重置钱包，因此本页不提供第二条路径。
+//     只能先退出当前钱包（保留业务数据）或重置钱包，因此本页不提供第二条路径。
 //
 // 关于错误处理：初始化要么整体落盘、要么什么都没写。因此这里没有
 // "Key 已保存但未激活"这类可恢复中间态；失败直接回到当前模式并给出
@@ -29,7 +28,7 @@ type Mode = "welcome" | "new-wallet-form" | "first-time-import" | "unlock-form" 
 
 export function VaultWalletEntry() {
   const vault = useInternalVault();
-  const [bsvNetwork, setBsvNetwork] = useState<BsvNetwork>("main");
+  const runNetwork = runtimeNetworkFromBuildEnv((import.meta as { env?: { DEV?: boolean; MODE?: string; VITE_KEYMASTER_TESTNET?: string } }).env);
 
   const { t } = usePluginI18n();
   // 触发 languageChanged 重渲染。
@@ -152,13 +151,12 @@ export function VaultWalletEntry() {
     }
     setBusy(true);
     try {
-      // 一次性原子提交：`key.json` + `.keymaster/meta` + 必要初始系统数据
+      // 一次性原子提交：标准 `key.json` + 启动库实例绑定 + 必要初始系统数据
       // 在同一个 IndexedDB 事务里完成。只有事务结束才报告成功。
       await vault.initialize({
         transactionId: `create-${Date.now()}`,
         firstKey: {
           kind: "generate",
-          bsvNetwork,
           label: t("shell.locked.defaultKeyLabel", { defaultValue: "我的钱包" }),
           capabilities: ["p2pkh"],
           password
@@ -230,7 +228,7 @@ export function VaultWalletEntry() {
               <h2>{t("shell.locked.card.importTitle", { defaultValue: "导入钱包 Key" })}</h2>
               <p>
                 {t("shell.locked.card.importBody", {
-                  defaultValue: "已经有 WIF / Hex / 加密 KeyHold 文件？解析并设置 Key 密码，一次性提交为钱包的唯一 Key。"
+                  defaultValue: "已经有 Hex 私钥 / 加密 KeyHold 文件？解析并设置 Key 密码，一次性提交为钱包的唯一 Key。"
                 })}
               </p>
               <span className="locked-shell__card-cta">
@@ -264,7 +262,7 @@ export function VaultWalletEntry() {
                 "设置一个 Key 密码。钱包 Key 会和初始化标记在同一个 IndexedDB 事务里写入；提交失败不会留下半成品。"
             })}
           />
-          <NetworkIdentitySelect value={bsvNetwork} onChange={setBsvNetwork} />
+          <p>{t("vault.create.network", { defaultValue: "当前运行网络：" })}{runNetwork === "test" ? t("vault.create.testnet", { defaultValue: "测试网" }) : t("vault.create.mainnet", { defaultValue: "主网" })}</p>
           <TextInput
             label={t("shell.locked.passwordNew", { defaultValue: "新密码" })}
             type="password"

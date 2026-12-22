@@ -50,11 +50,11 @@ function planMetaFromRow(row: PlanRow, blockHashesHex?: string[], blockedHashes?
   };
 }
 
-function planMetaParams(taskKey: string, revision: number, meta: BitfsBuyerDownloadPlanMeta): (string | number | null)[] {
+function planMetaParams(taskKey: string, revision: number, meta: BitfsBuyerDownloadPlanMeta, network: "main" | "test"): (string | number | null)[] {
   return [
     taskKey, revision, meta.ownerPublicKeyHex, meta.seedHashHex, meta.fileSizeBytes, meta.recommendedFilename,
     meta.seedOwnerSessionId ?? null, meta.seedCompleted ? 1 : 0, meta.fileComplete ? 1 : 0, meta.stopRequested ? 1 : 0,
-    meta.priority, meta.blockHashesHex === undefined ? 0 : 1, meta.blockedHashes === undefined ? 0 : 1,
+    meta.priority, meta.blockHashesHex === undefined ? 0 : 1, meta.blockedHashes === undefined ? 0 : 1, network,
   ];
 }
 
@@ -271,6 +271,8 @@ export function createBitfsBuyerDownloadPlan(input: {
   taskId?: string;
   /** bitfs 插件数据库连接。 */
   store: SqliteDomainClient;
+  /** 本计划所属网络（创建/更新时盖章，恢复只续用当前网络的计划）。 */
+  network: () => "main" | "test";
 }): BitfsBuyerDownloadPlan {
   const owner = assertKey(input.ownerPublicKeyHex);
   const seed = assertHash(input.seedHashHex);
@@ -375,13 +377,13 @@ export function createBitfsBuyerDownloadPlan(input: {
     if (existed) {
       steps.push({
         statementId: "bitfs.upsertDownloadPlanCas",
-        params: [...planMetaParams(taskKey, next.revision, meta), base.revision],
+        params: [...planMetaParams(taskKey, next.revision, meta, input.network()), base.revision],
         expectChanges: 1,
       });
     } else {
       steps.push({
         statementId: "bitfs.insertDownloadPlan",
-        params: planMetaParams(taskKey, next.revision, meta),
+        params: planMetaParams(taskKey, next.revision, meta, input.network()),
         expectChanges: 1,
       });
     }

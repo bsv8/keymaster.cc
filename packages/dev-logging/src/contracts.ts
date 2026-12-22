@@ -32,8 +32,7 @@ export interface WalletSessionDetails {
   readonly previous?: string;
   readonly current?: string;
   readonly reason?: string;
-  readonly walletGeneration?: string;
-  readonly sessionEpoch?: string;
+  readonly runGeneration?: string;
   readonly ownerPublicKeyHex?: string;
 }
 

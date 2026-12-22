@@ -223,7 +223,7 @@ export interface CoordinatorSatStateEvent {
   topic: "sat.events";
   type: "sat.events.changed";
   satRevision: number;
-  sessionEpoch: string;
+  runGeneration: string;
   event: CoordinatorSatEvent;
 }
 
@@ -234,7 +234,7 @@ export interface SatWindowConnectionFence {
   /** 每次真实 connect 生成的连接实例编号。 */
   connectionId: string;
   /** 当前 owner/Vault 会话代际。 */
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   /** 当前供应商配置代际。 */
   supplierGeneration: number;
 }
@@ -254,6 +254,6 @@ export interface SatWindowLaneSspRequestEvent {
   /** 入站事件对应的连接实例 fence。 */
   supplierId: string;
   connectionId: string;
-  ownerSessionEpoch: string;
+  ownerRunGeneration: string;
   supplierGeneration: number;
 }

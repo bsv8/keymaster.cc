@@ -95,9 +95,7 @@ export interface KeymasterRuntimeScopeAttributes extends Readonly<Record<string,
   /** 当前 owner 公钥；仅作为绑定元数据。 */
   readonly ownerPublicKeyHex?: string;
   /** owner/session 运行世代。 */
-  readonly sessionEpoch?: string;
-  /** 钱包身份世代；重置或初始化后变化。 */
-  readonly walletGeneration?: string;
+  readonly runGeneration?: string;
   /** 当前授权策略修订。 */
   readonly authorizationRevision?: number;
 }
@@ -150,9 +148,7 @@ function attributesFromRuntimeIdentity(
   return Object.freeze({
     vaultStatus: identity.vaultStatus,
     ...(identity.ownerPublicKeyHex ? { ownerPublicKeyHex: identity.ownerPublicKeyHex } : {}),
-    sessionEpoch: identity.sessionEpoch,
-    ...(identity.runGeneration ? { runGeneration: identity.runGeneration } : {}),
-    ...(identity.walletGeneration !== undefined ? { walletGeneration: identity.walletGeneration } : {}),
+    runGeneration: identity.runGeneration,
   });
 }
 
@@ -325,8 +321,8 @@ export function createKeymasterPluginHost(
     if (!root) return undefined;
     const attributes = attributesFromRuntimeIdentity(runtimeIdentity);
     const key = scopeKind === "storage"
-      ? `storage:${attributes.walletGeneration ?? "unknown"}:${attributes.runGeneration ?? "unknown"}`
-      : `${scopeKind}:${attributes.ownerPublicKeyHex ?? "none"}:${attributes.sessionEpoch ?? "none"}:${attributes.runGeneration ?? "unknown"}`;
+      ? `storage:${attributes.ownerPublicKeyHex ?? "none"}:${attributes.runGeneration ?? "unknown"}`
+      : `${scopeKind}:${attributes.ownerPublicKeyHex ?? "none"}:${attributes.runGeneration ?? "unknown"}`;
     const existing = runtimeParentScopes.get(scopeKind);
     if (existing?.scope.state === "active" && existing.key === key) return existing.scope;
     if (existing?.scope.state === "active") {
@@ -953,7 +949,7 @@ export function createKeymasterPluginHost(
   return legacyHost;
 
   async function transitionRuntimeIdentity(next: RuntimeIdentityTransition): Promise<void> {
-    if (!next.sessionEpoch) throw new Error("Runtime identity sessionEpoch is required");
+    if (!next.runGeneration) throw new Error("Runtime identity runGeneration is required");
     if (next.vaultStatus === "unlocked" && !next.ownerPublicKeyHex) {
       throw new Error("Unlocked runtime identity requires ownerPublicKeyHex");
     }
@@ -962,11 +958,11 @@ export function createKeymasterPluginHost(
       if (runtimeIdentityKey(runtimeIdentity) === runtimeIdentityKey(next)) { assertIdentityCleanup(); return; }
       const previousIdentity = runtimeIdentity;
       const runChanged = previousIdentity?.runGeneration !== next.runGeneration;
-      const storageChanged = runChanged || (previousIdentity?.walletGeneration ?? "unknown")
-        !== (next.walletGeneration ?? "unknown");
+      const storageChanged = runChanged
+        || (previousIdentity?.ownerPublicKeyHex ?? "") !== (next.ownerPublicKeyHex ?? "");
       const ownerChanged = runChanged || previousIdentity?.vaultStatus !== next.vaultStatus
         || (previousIdentity?.ownerPublicKeyHex ?? "") !== (next.ownerPublicKeyHex ?? "")
-        || previousIdentity?.sessionEpoch !== next.sessionEpoch;
+        || previousIdentity?.runGeneration !== next.runGeneration;
       const toSuspend: { pluginId: string; scopeKind: RuntimeUnitDescriptor["scopeKind"]; shouldRestart: boolean }[] = [];
       for (const [pluginId, manifest] of [...manifests].reverse()) {
         const unit = currentUnit(manifest, hostRuntime);
@@ -993,7 +989,7 @@ export function createKeymasterPluginHost(
       // Window 存储代理也提供未初始化钱包的状态与创建入口；重置后必须
       // 在空身份下重建，否则 storage.status 和 storage-guard 会永久缺失。
       // Worker 的数据运行时仍然需要已经绑定的钱包世代。
-      const storageReadyForIdentity = next.walletGeneration !== undefined
+      const storageReadyForIdentity = next.vaultStatus === "locked" || next.vaultStatus === "unlocked"
         || (hostRuntime === "window-main" && next.vaultStatus === "uninitialized");
       // 全部旧实例同步围栏后才开始等待，避免新会话消费者短暂读取
       // 尚未撤销的旧会话提供方，或在提供方异步重建期间提前启动。
@@ -1020,5 +1016,5 @@ export function createKeymasterPluginHost(
 
 function runtimeIdentityKey(identity: RuntimeIdentityTransition | undefined): string {
   if (!identity) return "none";
-  return `${identity.vaultStatus}|${identity.ownerPublicKeyHex ?? ""}|${identity.sessionEpoch}|${identity.walletGeneration ?? "unknown"}|${identity.runGeneration ?? "unknown"}`;
+  return `${identity.vaultStatus}|${identity.ownerPublicKeyHex ?? ""}|${identity.runGeneration}`;
 }

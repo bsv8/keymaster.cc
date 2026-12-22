@@ -1,6 +1,7 @@
 // SQLite 业务库跨上下文协议：客户端（任意标签页/Window/SharedWorker）
 // 经 BroadcastChannel 把已注册语句请求送到 Leader 标签页的专用 DB Worker。
 import type { SqliteDomainDefinition, SqliteParams, SqliteStep, SqliteStepResult } from "@keymaster/contracts";
+import { validateStoragePublicKeyHex } from "@keymaster/contracts";
 
 /**
  * VIEW 诊断分页偏移上限：前端页码可继续递增，但偏移超过上限后不得再返回数据，
@@ -19,24 +20,13 @@ export const SQLITE_DIAG_CHANNEL = "keymaster.sqlite.diag.v1";
 export const SQLITE_LEADER_LOCK = "keymaster.sqlite.leader.v1";
 
 /**
- * OPFS 中每钱包代次一个 sahpool 目录；删除代次即删除该目录（须先关连接）。
- * v3 命名空间（正式发布前硬切换）：旧开发版池目录 `sqlite-v2-<代次>` 与
- * `sqlite-<代次>` 原样保留、不读、不删（仅用户主动注销/重置删除本代次
- * 存储时一并清理）；业务初始化与诊断只访问本命名空间，禁止回退打开旧池，
- * 不开发旧库迁移/兼容/回填。正式发布后结构变更再走域版本升级。
+ * OPFS 中按规范公钥一个 sahpool 目录；同公钥两网共库、表内以网络列区分，
+ * 同公钥退出重导续用同一目录。本次硬切命名空间为 v4：旧池目录原样保留、
+ * 不读、不删、不回退打开，不开发旧库迁移/兼容/回填。目录名只由公钥定位，
+ * 不含运行代次、构建号、日期或导入 UUID；正式发布后结构变更走域版本升级。
  */
-export function sqlitePoolDirectory(generation: string): string {
-  return `sqlite-v3-${generation}`;
-}
-
-/** 硬切换前的上一命名空间（v2）；仅代次清理（注销/重置）时允许删除，禁止打开。 */
-export function sqliteLegacyPoolDirectory(generation: string): string {
-  return `sqlite-v2-${generation}`;
-}
-
-/** 最早开发版命名空间（v1）；仅代次清理（注销/重置）时允许删除，禁止打开。 */
-export function sqliteV1PoolDirectory(generation: string): string {
-  return `sqlite-${generation}`;
+export function sqlitePoolDirectory(publicKeyHex: string): string {
+  return `sqlite-v4-${validateStoragePublicKeyHex(publicKeyHex)}`;
 }
 
 export type SqliteRpcOp =
@@ -47,7 +37,9 @@ export type SqliteRpcOp =
 export interface SqliteExecRequest {
   kind: "exec";
   requestId: string;
-  generation: string;
+  publicKeyHex: string;
+  /** 客户端发起请求时捕获的运行代次（与公钥共同构成绑定；退出重导同公钥后旧请求必被拒）。 */
+  runGeneration: string;
   domain: string;
   rpc: SqliteRpcOp;
 }
@@ -55,8 +47,12 @@ export interface SqliteExecRequest {
 export interface SqliteAdminRequest {
   kind: "admin";
   requestId: string;
-  generation: string;
-  action: "ensure" | "close";
+  publicKeyHex: string;
+  /** ensure 时捕获的运行代次：DB Worker 按此绑定，代次变化时 Leader 重启 Worker 重绑。 */
+  runGeneration?: string;
+  /** revoke：退出/运行终止时显式撤销该（公钥，代次）绑定：终止 DB Worker 并记录撤销对，迟到旧请求拒绝；不删除池目录（数据保留）。
+   *  beginAssembly/endAssembly：Coordinator 显式打开/关闭装配窗口（仅窗口内在途对的业务请求可先行，窗口随激活/撤销/取代失效；ensure 本身不打开窗口）。 */
+  action: "ensure" | "close" | "revoke" | "beginAssembly" | "endAssembly";
 }
 
 export type SqliteChannelRequest = SqliteExecRequest | SqliteAdminRequest;
@@ -78,7 +74,8 @@ export interface SqliteChannelResponse {
 export interface SqliteDiagRequest {
   kind: "diag";
   requestId: string;
-  generation: string;
+  publicKeyHex: string;
+  runGeneration: string;
   action: "objects" | "info" | "page";
   table?: string;
   afterRowid?: number;
@@ -89,15 +86,16 @@ export interface SqliteDiagRequest {
 export function isSqliteDiagRequest(value: unknown): value is SqliteDiagRequest {
   if (!value || typeof value !== "object") return false;
   const m = value as Record<string, unknown>;
-  return m.kind === "diag" && typeof m.requestId === "string" && typeof m.generation === "string"
+  return m.kind === "diag" && typeof m.requestId === "string" && typeof m.publicKeyHex === "string"
+    && typeof m.runGeneration === "string" && m.runGeneration.length > 0
     && (m.action === "objects" || m.action === "info" || m.action === "page");
 }
 
 /** Leader 窗口 ↔ 专用 DB Worker 的消息（Worker 接受 init/exec/diagnose/close）。 */
 export type SqliteWorkerRequest =
-  | { kind: "init"; requestId: string; generation: string; domains: readonly SqliteDomainDefinition[] }
-  | { kind: "exec"; requestId: string; generation: string; domain: string; rpc: SqliteRpcOp }
-  | { kind: "diagnose"; requestId: string; generation: string; action: "objects" | "info" | "page"; table?: string; afterRowid?: number; offset?: number; limit?: number }
+  | { kind: "init"; requestId: string; publicKeyHex: string; runGeneration: string; domains: readonly SqliteDomainDefinition[] }
+  | { kind: "exec"; requestId: string; publicKeyHex: string; runGeneration: string; domain: string; rpc: SqliteRpcOp }
+  | { kind: "diagnose"; requestId: string; publicKeyHex: string; runGeneration: string; action: "objects" | "info" | "page"; table?: string; afterRowid?: number; offset?: number; limit?: number }
   | { kind: "close"; requestId: string };
 
 export interface SqliteWorkerResponse {
@@ -113,14 +111,19 @@ export function isSqliteChannelRequest(value: unknown): value is SqliteChannelRe
   if (!value || typeof value !== "object") return false;
   const m = value as Record<string, unknown>;
   return (
-    (m.kind === "exec" || m.kind === "admin") &&
+    (m.kind === "exec" &&
     typeof m.requestId === "string" &&
-    typeof m.generation === "string" &&
-    typeof m.domain === "string"
+    typeof m.publicKeyHex === "string" &&
+    typeof m.runGeneration === "string" && m.runGeneration.length > 0 &&
+    typeof m.domain === "string") ||
+    (m.kind === "admin" &&
+    typeof m.requestId === "string" &&
+    typeof m.publicKeyHex === "string" &&
+    (m.runGeneration === undefined || (typeof m.runGeneration === "string" && m.runGeneration.length > 0)))
   ) || (
     m.kind === "admin" &&
     typeof m.requestId === "string" &&
-    typeof m.generation === "string" &&
+    typeof m.publicKeyHex === "string" &&
     typeof m.action === "string"
   );
 }

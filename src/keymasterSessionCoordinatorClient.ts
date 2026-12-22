@@ -8,7 +8,7 @@ import { type NetworkIdentity, type BackgroundTaskKeyScope, sameNetworkIdentity 
 //   - port 断开仅拒绝本 tab pending request，不发全局 lock
 
 import type {
-  SessionEpoch,
+  RunGeneration,
   CoordinatorVaultStatus,
   CoordinatorClientRequest,
   CoordinatorTopicEvent,
@@ -86,7 +86,7 @@ export interface RecoverableCoordinatorDiagnostic {
   kind: string;
   status: string;
   message: string;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   connected: boolean;
 }
 
@@ -106,7 +106,7 @@ export type { CoordinatorConnectionState };
 function sameCoordinatorSessionBinding(left: CoordinatorSessionBinding | null | undefined, right: CoordinatorSessionBinding | null | undefined): boolean {
   return left !== null && left !== undefined && right !== null && right !== undefined
     && left.peerGeneration === right.peerGeneration
-    && left.sessionEpoch === right.sessionEpoch
+    && left.runGeneration === right.runGeneration
     && left.leaseId === right.leaseId;
 }
 
@@ -190,7 +190,6 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
 
   private bootstrapSnapshotCache: CoordinatorBootstrapSnapshot = {
     authorityInstanceId: "authority:boot",
-    sessionEpoch: "boot",
     runGeneration: "boot",
     vaultStatus: "booting",
     taskSnapshots: [],
@@ -212,11 +211,18 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
   private satRevisionCache = -1;
   private channelRevisionCache = -1;
   /**
-   * Worker 单元事件可能先于同一 session.state 到达；先按 sessionEpoch
+   * Worker 单元事件可能先于同一 session.state 到达；先按 runGeneration
    * 暂存，避免为了丢弃旧世代而误丢当前世代的合法快照。集合有界，
    * 不把断线期间的事件变成长期缓存。
    */
-  private pendingWorkerUnitEvents = new Map<SessionEpoch, CoordinatorWorkerUnitStateEvent>();
+  private pendingWorkerUnitEvents = new Map<RunGeneration, CoordinatorWorkerUnitStateEvent>();
+  /**
+   * 已退役的运行代次：session.state 推进到新代次后，旧普通响应携带的旧代次
+   * 不得回退缓存；普通响应从不推进缓存代次（见 applyCoordinatorResponse），
+   * 代次只由权威启动快照与 session.state 推进。重连时清空，由新 Worker 的
+   * 权威快照接管。
+   */
+  private retiredRunGenerations = new Set<string>();
   private chainHeightSnapshotCache: ChainHeightSnapshot | undefined = undefined;
 
   private isConnected = false;
@@ -481,31 +487,38 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
   // 4. Message Handling
   // ============================================================
 
-  /** 将 typed RPC 的领域结果合并进产品快照；不再由 transport listener 调用。 */
+  /**
+   * 普通 RPC 响应只校验归属，绝不修改本地运行代次：代次只能由权威启动
+   * 快照（session.open operationResult）与 session.state 事件推进。若响应
+   * 先行推进代次，后到的状态事件将测不出 sessionChanged，跳过旧 Worker
+   * 单元快照清理。故无快照时：已退役代次响应直接丢弃，其余只确认不污染
+   * 缓存（代次变化待状态事件收敛）；有快照时才合并快照并退役旧代次。
+   */
   private applyCoordinatorResponse(response: CoordinatorRpcResponse, snapshot?: CoordinatorBootstrapSnapshot): void {
-    this.bootstrapSnapshotCache.sessionEpoch = response.sessionEpoch;
-    if (snapshot) {
-      if (typeof snapshot.authorityInstanceId === "string" && snapshot.authorityInstanceId.length > 0) {
-      }
-      this.bootstrapSnapshotCache = {
-        ...this.bootstrapSnapshotCache,
-        ...snapshot,
-        taskSnapshots: [...snapshot.taskSnapshots],
-        ...(snapshot.coordinatorWorkerUnits
-          ? { coordinatorWorkerUnits: snapshot.coordinatorWorkerUnits.map((unit) => ({ ...unit, serviceIds: [...unit.serviceIds], taskIds: [...unit.taskIds] })) }
-          : {}),
-      };
+    if (this.retiredRunGenerations.has(response.runGeneration)) return;
+    if (!snapshot) return;
+    if (this.bootstrapSnapshotCache.runGeneration !== response.runGeneration) {
+      this.retiredRunGenerations.add(this.bootstrapSnapshotCache.runGeneration);
     }
+    this.bootstrapSnapshotCache.runGeneration = response.runGeneration;
+    this.bootstrapSnapshotCache = {
+      ...this.bootstrapSnapshotCache,
+      ...snapshot,
+      taskSnapshots: [...snapshot.taskSnapshots],
+      ...(snapshot.coordinatorWorkerUnits
+        ? { coordinatorWorkerUnits: snapshot.coordinatorWorkerUnits.map((unit) => ({ ...unit, serviceIds: [...unit.serviceIds], taskIds: [...unit.taskIds] })) }
+        : {}),
+    };
   }
 
   private deferWorkerUnitEvent(event: CoordinatorWorkerUnitStateEvent): void {
-    const previous = this.pendingWorkerUnitEvents.get(event.sessionEpoch);
+    const previous = this.pendingWorkerUnitEvents.get(event.runGeneration);
     if (!previous || event.workerUnitRevision > previous.workerUnitRevision) {
-      this.pendingWorkerUnitEvents.set(event.sessionEpoch, event);
+      this.pendingWorkerUnitEvents.set(event.runGeneration, event);
     }
     // 只保留极少数候选世代，防止失联或恶意乱序事件在页面内累积。
     while (this.pendingWorkerUnitEvents.size > 4) {
-      const oldest = this.pendingWorkerUnitEvents.keys().next().value as SessionEpoch | undefined;
+      const oldest = this.pendingWorkerUnitEvents.keys().next().value as RunGeneration | undefined;
       if (oldest === undefined) break;
       this.pendingWorkerUnitEvents.delete(oldest);
     }
@@ -525,6 +538,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
     this.topicSubscription?.cancel(message);
     this.topicSubscription = null;
     this.disposePageConnectionLease();
+    this.retiredRunGenerations.clear();
     this.resetDisconnectedState();
     this.clearDisconnectedAuthorityRecovery();
     if (!this.shutdownRequested) this.scheduleReconnect();
@@ -597,7 +611,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
     const request: CoordinatorSessionCloseRequest = {
       kind: "session.close",
       peerGeneration: binding.peerGeneration,
-      sessionEpoch: binding.sessionEpoch,
+      runGeneration: binding.runGeneration,
       leaseId: binding.leaseId,
     };
     try {
@@ -680,7 +694,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       password,
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     } as const;
     return this.requestCommand(request);
   }
@@ -690,7 +704,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       kind: "lock",
       clientId: this.clientId,
       requestId: this.generateRequestId(),
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
@@ -698,7 +712,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
 
 
   async vaultOperation<O extends CoordinatorVaultOperation>(operation: O): Promise<CoordinatorValueResult<CoordinatorVaultOperationResultFor<O>>> {
-    const request = { kind: "vault.operation" as const, clientId: this.clientId, requestId: this.generateRequestId(), operation, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "vault.operation" as const, clientId: this.clientId, requestId: this.generateRequestId(), operation, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const awaitingWallet = operation.type === "sealLocalSecret" || operation.type === "openLocalSecret";
       const response = await this.sendRequest(request, awaitingWallet ? 300_000 : undefined);
@@ -706,7 +720,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       return {
         status: "ok",
         value: requiredCoordinatorOperationResult<CoordinatorVaultOperationResultFor<O>>(response, request.kind),
-        sessionEpoch: response.sessionEpoch,
+        runGeneration: response.runGeneration,
       };
     } catch (cause) {
       return this.normalizeTransportFailure(request.kind, cause);
@@ -722,7 +736,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       operation,
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     } as const;
     try {
       const response = await this.sendRequest(request, operation.type === "signDigest" || operation.type === "signConnectEnvelope" ? 300_000 : undefined);
@@ -739,13 +753,13 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       taskId,
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
 
   async backgroundTrigger(taskId: string, reason: string): Promise<CoordinatorCommandResult> {
-    return this.requestCommand({ kind: "background.trigger", clientId: this.clientId, requestId: this.generateRequestId(), taskId, reason, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
+    return this.requestCommand({ kind: "background.trigger", clientId: this.clientId, requestId: this.generateRequestId(), taskId, reason, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration });
   }
 
   async backgroundCancel(taskId: string): Promise<CoordinatorCommandResult> {
@@ -754,40 +768,40 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       taskId,
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
 
   async backgroundCancelByKey(identity: NetworkIdentity): Promise<CoordinatorCommandResult> {
-    return this.requestCommand({ kind: "background.cancel-by-key", clientId: this.clientId, requestId: this.generateRequestId(), networkIdentity: identity, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
+    return this.requestCommand({ kind: "background.cancel-by-key", clientId: this.clientId, requestId: this.generateRequestId(), networkIdentity: identity, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration });
   }
 
   async walletControl(control: WalletCoordinatorControl): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const request = { kind: "wallet.control" as const, clientId: this.clientId, requestId: this.generateRequestId(), control, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "wallet.control" as const, clientId: this.clientId, requestId: this.generateRequestId(), control, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     // 首次 initialize 与 unlock 包含 PBKDF2 派生和一次启动库事务提交，
     // 时长由 Worker 的失败结果与事务原子性保证，不被通用 RPC 超时中断。
     const longRunning = control.type === "initialize" || control.type === "reset-wallet";
     try {
       const response = await this.sendRequest(request, longRunning ? 120_000 : undefined);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: response.operationResult, runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async msfileControl(control: import("@keymaster/contracts").CoordinatorMsFileControl, signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const request = { kind: "msfile.control" as const, clientId: this.clientId, requestId: this.generateRequestId(), control, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "msfile.control" as const, clientId: this.clientId, requestId: this.generateRequestId(), control, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const opening = control.type === "bitfs.buyer.wallet" && control.operation.type === "prepare-opening";
       const response = await this.sendRequest(request, opening ? 300_000 : this.requestTimeoutMs, signal);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: response.operationResult, runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   /** SatSubscription 所有页面调用都经过 Coordinator，避免每个 Tab 各自开 K-V/连接。 */
   async satOperation(operation: CoordinatorSatOperation, signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const request = { kind: "sat.operation" as const, clientId: this.clientId, requestId: this.generateRequestId(), operation, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "sat.operation" as const, clientId: this.clientId, requestId: this.generateRequestId(), operation, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     let onAbort: (() => void) | undefined;
     try {
       if (signal?.aborted) return { status: "transport-error", message: "SatSubscription request cancelled", retryable: false };
@@ -800,14 +814,14 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       const response = await this.sendRequest(request);
       if (signal?.aborted) return { status: "transport-error", message: "SatSubscription request cancelled", retryable: false };
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: response.operationResult, runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
     finally { if (onAbort) signal?.removeEventListener("abort", onAbort); }
   }
 
   /** 所有 Channel publish/订阅请求的唯一 Coordinator RPC。 */
   async channelOperation(operation: CoordinatorChannelOperation, signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const request = { kind: "channel.operation" as const, clientId: this.clientId, requestId: this.generateRequestId(), operation, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "channel.operation" as const, clientId: this.clientId, requestId: this.generateRequestId(), operation, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     let onAbort: (() => void) | undefined;
     try {
       if (signal?.aborted) return { status: "transport-error", message: "Channel request cancelled", retryable: false };
@@ -820,7 +834,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       const response = await this.sendRequest(request);
       if (signal?.aborted) return { status: "transport-error", message: "Channel request cancelled", retryable: false };
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: response.operationResult, runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
     finally { if (onAbort) signal?.removeEventListener("abort", onAbort); }
   }
@@ -844,16 +858,16 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
   async msfileGrant(context: import("@keymaster/contracts").MsFileConnectAppContext): Promise<import("@keymaster/contracts").CoordinatorValueResult<string>> {
     // 审查修复：grant 与其他请求一样携带发起时的 epoch，供 worker 在
     // authoritative session 查询后复核（跨 lock/unlock/key switch 的请求被拒）。
-    const request = { kind: "msfile.grant" as const, clientId: this.clientId, requestId: this.generateRequestId(), context, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "msfile.grant" as const, clientId: this.clientId, requestId: this.generateRequestId(), context, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async msfileData(data: import("@keymaster/contracts").CoordinatorMsFileData, transfer: ArrayBuffer[] = [], signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const request = { kind: "msfile.data" as const, clientId: this.clientId, requestId: this.generateRequestId(), data, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "msfile.data" as const, clientId: this.clientId, requestId: this.generateRequestId(), data, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     let onAbort: (() => void) | undefined;
     try {
       if (signal?.aborted) return { status: "transport-error", message: "MSFile request cancelled", retryable: false };
@@ -862,7 +876,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       const response = await this.sendRequest(request);
       if (signal?.aborted) return { status: "transport-error", message: "MSFile request cancelled", retryable: false };
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: response.operationResult, runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
     finally { if (onAbort) signal?.removeEventListener("abort", onAbort); }
   }
@@ -872,16 +886,16 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
   }
 
   async msfileSessionAbort(walletPublicKeyHex: string): Promise<CoordinatorCommandResult> {
-    return this.requestCommand({ kind: "msfile.session.abort", clientId: this.clientId, requestId: this.generateRequestId(), walletPublicKeyHex, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
+    return this.requestCommand({ kind: "msfile.session.abort", clientId: this.clientId, requestId: this.generateRequestId(), walletPublicKeyHex, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration });
   }
 
   /** 申请公共 Window P2P executor lease（同一 epoch 仅一个）。 */
   async windowP2pExecutorAcquire(ownerPublicKeyHex: string, executorPort?: MessagePort, network?: import("@keymaster/contracts").WindowNetworkDomain): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").WindowP2pExecutorLease>> {
-    const request = { kind: "window-p2p.executor.acquire" as const, clientId: this.clientId, requestId: this.generateRequestId(), ownerPublicKeyHex, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch, ...(network ? { network } : {}), ...(executorPort ? { executorPort } : {}) };
+    const request = { kind: "window-p2p.executor.acquire" as const, clientId: this.clientId, requestId: this.generateRequestId(), ownerPublicKeyHex, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration, ...(network ? { network } : {}), ...(executorPort ? { executorPort } : {}) };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
@@ -890,9 +904,9 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
   }
 
   /** Window bridge RPC 1：由 Coordinator 构造标准 Noise 签名负载。 */
-  async windowP2pExecutorSignNoiseStaticKey(input: Omit<import("@keymaster/contracts").WindowP2pNoiseSignRequest, "expectedSessionEpoch"> & { expectedSessionEpoch?: import("@keymaster/contracts").SessionEpoch }, signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").WindowP2pIdentitySignResult>> {
+  async windowP2pExecutorSignNoiseStaticKey(input: Omit<import("@keymaster/contracts").WindowP2pNoiseSignRequest, "expectedRunGeneration"> & { expectedRunGeneration?: import("@keymaster/contracts").RunGeneration }, signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").WindowP2pIdentitySignResult>> {
     const noiseStaticPublicKey = input.noiseStaticPublicKey;
-    const request = { kind: "window-p2p.executor.identity.sign-noise" as const, clientId: this.clientId, requestId: this.generateRequestId(), leaseId: input.leaseId, expectedSessionEpoch: input.expectedSessionEpoch ?? this.bootstrapSnapshotCache.sessionEpoch, noiseStaticPublicKey };
+    const request = { kind: "window-p2p.executor.identity.sign-noise" as const, clientId: this.clientId, requestId: this.generateRequestId(), leaseId: input.leaseId, expectedRunGeneration: input.expectedRunGeneration ?? this.bootstrapSnapshotCache.runGeneration, noiseStaticPublicKey };
     let onAbort: (() => void) | undefined;
     try {
       if (signal?.aborted) return { status: "transport-error", message: "Noise signer request cancelled", retryable: false };
@@ -901,14 +915,14 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       const response = await this.sendRequest(request, 300_000);
       if (signal?.aborted) return { status: "transport-error", message: "Noise signer request cancelled", retryable: false };
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
     finally { if (onAbort) signal?.removeEventListener("abort", onAbort); }
   }
 
   /** Window bridge RPC 2：由 Coordinator 构造标准 Signed Peer Record 负载。 */
-  async windowP2pExecutorSignPeerRecord(input: Omit<import("@keymaster/contracts").WindowP2pPeerRecordSignRequest, "expectedSessionEpoch"> & { expectedSessionEpoch?: import("@keymaster/contracts").SessionEpoch }, signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").WindowP2pIdentitySignResult>> {
-    const request = { kind: "window-p2p.executor.identity.sign-peer-record" as const, clientId: this.clientId, requestId: this.generateRequestId(), leaseId: input.leaseId, expectedSessionEpoch: input.expectedSessionEpoch ?? this.bootstrapSnapshotCache.sessionEpoch, peerId: input.peerId, addresses: input.addresses, sequence: input.sequence };
+  async windowP2pExecutorSignPeerRecord(input: Omit<import("@keymaster/contracts").WindowP2pPeerRecordSignRequest, "expectedRunGeneration"> & { expectedRunGeneration?: import("@keymaster/contracts").RunGeneration }, signal?: AbortSignal): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").WindowP2pIdentitySignResult>> {
+    const request = { kind: "window-p2p.executor.identity.sign-peer-record" as const, clientId: this.clientId, requestId: this.generateRequestId(), leaseId: input.leaseId, expectedRunGeneration: input.expectedRunGeneration ?? this.bootstrapSnapshotCache.runGeneration, peerId: input.peerId, addresses: input.addresses, sequence: input.sequence };
     let onAbort: (() => void) | undefined;
     try {
       if (signal?.aborted) return { status: "transport-error", message: "Peer Record signer request cancelled", retryable: false };
@@ -917,108 +931,108 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       const response = await this.sendRequest(request, 300_000);
       if (signal?.aborted) return { status: "transport-error", message: "Peer Record signer request cancelled", retryable: false };
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
     finally { if (onAbort) signal?.removeEventListener("abort", onAbort); }
   }
 
   async p2pkhUtxosGet(input: { ownerPublicKeyHex: string; network: "main" | "test" }): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").P2pkhUtxoSnapshotResult>> {
-    const request = { kind: "p2pkh.utxos.get" as const, clientId: this.clientId, requestId: this.generateRequestId(), ...input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "p2pkh.utxos.get" as const, clientId: this.clientId, requestId: this.generateRequestId(), ...input, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async p2pkhUtxosRefresh(input: { ownerPublicKeyHex: string; network: "main" | "test" }): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").P2pkhUtxoSnapshotResult>> {
-    const request = { kind: "p2pkh.utxos.refresh" as const, clientId: this.clientId, requestId: this.generateRequestId(), ...input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "p2pkh.utxos.refresh" as const, clientId: this.clientId, requestId: this.generateRequestId(), ...input, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async p2pkhPaymentStatus(input: import("@keymaster/contracts").P2pkhPaymentLookupInput): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").P2pkhPaymentLookupResult>> {
-    const request = { kind: "p2pkh.payment.status" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "p2pkh.payment.status" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async p2pkhProtocolCommand(input: import("@keymaster/contracts").P2pkhProtocolCommand): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").P2pkhProtocolCommandResult>> {
-    const request = { kind: "p2pkh.protocol.command" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "p2pkh.protocol.command" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
       const value = requiredCoordinatorOperationResult(response, request.kind);
       if (value.type !== input.type) throw new Error("Protocol RPC response type changed");
-      return { status: "ok", value, sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value, runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async p2pkhTransferExecute(input: import("@keymaster/contracts").P2pkhTransferPrepareInput): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").P2pkhDirectTransferResult>> {
-    const request = {kind: "p2pkh.transfer.execute" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch};
+    const request = {kind: "p2pkh.transfer.execute" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration};
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return {status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch};
+      return {status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration};
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async p2pkhTransferPrepare(input: import("@keymaster/contracts").P2pkhTransferPrepareInput): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").P2pkhTransferPreviewPayload>> {
-    const request = { kind: "p2pkh.transfer.prepare" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "p2pkh.transfer.prepare" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async p2pkhTransferSubmit(input: import("@keymaster/contracts").P2pkhTransferSubmitInput): Promise<import("@keymaster/contracts").CoordinatorValueResult<import("@keymaster/contracts").P2pkhTransferResultPayload>> {
-    const request = { kind: "p2pkh.transfer.submit" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "p2pkh.transfer.submit" as const, clientId: this.clientId, requestId: this.generateRequestId(), input, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async chainFeePolicyUpdate(policy: ChainFeePolicy): Promise<CoordinatorCommandResult> {
-    return this.requestCommand({ kind: "chain.fee-policy.update", clientId: this.clientId, requestId: this.generateRequestId(), policy, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
+    return this.requestCommand({ kind: "chain.fee-policy.update", clientId: this.clientId, requestId: this.generateRequestId(), policy, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration });
   }
 
   async p2pkhProviderConfigGet(providerId: string): Promise<import("@keymaster/contracts").CoordinatorValueResult<P2pkhProviderConfig>> {
-    const request = { kind: "p2pkh.provider-config.get" as const, clientId: this.clientId, requestId: this.generateRequestId(), providerId, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "p2pkh.provider-config.get" as const, clientId: this.clientId, requestId: this.generateRequestId(), providerId, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: requiredCoordinatorOperationResult(response, request.kind), runGeneration: response.runGeneration };
     } catch (cause) { return this.normalizeTransportFailure(request.kind, cause); }
   }
 
   async p2pkhProviderConfigUpdate(providerId: string, config: P2pkhProviderConfig): Promise<CoordinatorCommandResult> {
-    return this.requestCommand({ kind: "p2pkh.provider-config.update", clientId: this.clientId, requestId: this.generateRequestId(), providerId, config, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
+    return this.requestCommand({ kind: "p2pkh.provider-config.update", clientId: this.clientId, requestId: this.generateRequestId(), providerId, config, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration });
   }
 
   async p2pkhProviderConfigReset(providerId: string): Promise<CoordinatorCommandResult> {
-    return this.requestCommand({ kind: "p2pkh.provider-config.reset", clientId: this.clientId, requestId: this.generateRequestId(), providerId, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch });
+    return this.requestCommand({ kind: "p2pkh.provider-config.reset", clientId: this.clientId, requestId: this.generateRequestId(), providerId, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration });
   }
 
   async p2pkhBroadcast(input: { ownerPublicKeyHex: string; network: "main" | "test"; submissionId: string; submission?: import("@keymaster/contracts").P2pkhBroadcastSubmission }): Promise<import("@keymaster/contracts").CoordinatorValueResult<unknown>> {
-    const request = { kind: "p2pkh.broadcast" as const, clientId: this.clientId, requestId: this.generateRequestId(), ...input, expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch };
+    const request = { kind: "p2pkh.broadcast" as const, clientId: this.clientId, requestId: this.generateRequestId(), ...input, expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration };
     try {
       const response = await this.sendRequest(request);
-      if (response.ack.status === "stale-epoch") return { status: "ok", value: { status: "not-dispatched", reason: "stale-session-epoch" }, sessionEpoch: response.sessionEpoch };
+      if (response.ack.status === "stale-epoch") return { status: "ok", value: { status: "not-dispatched", reason: "stale-session-epoch" }, runGeneration: response.runGeneration };
       if (response.ack.status !== "ok") return response.ack;
-      return { status: "ok", value: response.operationResult, sessionEpoch: response.sessionEpoch };
+      return { status: "ok", value: response.operationResult, runGeneration: response.runGeneration };
     } catch (cause) {
       const failure = this.normalizeTransportFailure(request.kind, cause);
       return failure.dispatchStatus === "not-dispatched"
-        ? { status: "ok", value: { status: "not-dispatched", reason: "coordinator-not-dispatched" }, sessionEpoch: this.bootstrapSnapshotCache.sessionEpoch }
+        ? { status: "ok", value: { status: "not-dispatched", reason: "coordinator-not-dispatched" }, runGeneration: this.bootstrapSnapshotCache.runGeneration }
         : failure;
     }
   }
@@ -1029,7 +1043,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       settings,
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
@@ -1040,7 +1054,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       settings,
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
@@ -1050,7 +1064,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       kind: "autolock.settings.reset",
       clientId: this.clientId,
       requestId: this.generateRequestId(),
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
@@ -1061,7 +1075,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       ...(taskId === undefined ? {} : { taskId }),
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
@@ -1072,7 +1086,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       clientId: this.clientId,
       requestId: this.generateRequestId(),
       ...(network === undefined ? {} : { network }),
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
@@ -1082,7 +1096,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       kind: "settings.resetAll",
       clientId: this.clientId,
       requestId: this.generateRequestId(),
-      expectedSessionEpoch: this.bootstrapSnapshotCache.sessionEpoch,
+      expectedRunGeneration: this.bootstrapSnapshotCache.runGeneration,
     };
     return this.requestCommand(request);
   }
@@ -1117,8 +1131,9 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
     // endpoint loss; rejecting this operation never authorizes a new spend.
     // Likewise, a late error from an old request cannot close a new connection.
     if (belongsToPreviousConnection || (cause as CoordinatorSendError | undefined)?.connectionUnavailable === true
-      // DTO 编码失败只拒绝当前请求，不是健康 Runtime/端点断开的证据。
-      || code === "service_revoked" || code === "service_reference_stale" || code === "request_validation_failed" || code === "invalid_message") {
+      // DTO 编码失败与迟到旧代次响应只拒绝当前请求，不是健康 Runtime/端点断开的证据；
+      // 不销毁当前连接，也不把未知提交结果自动重试（付款等幂等语义由 Coordinator 侧记录保留）。
+      || code === "service_revoked" || code === "service_reference_stale" || code === "request_validation_failed" || code === "invalid_message" || code === "run_generation_stale") {
       this.reportRecoverableCoordinatorFailure(kind, cause);
       return { status: "transport-error", message: cause instanceof Error ? cause.message : "Coordinator request scope is stale", retryable: false, dispatchStatus };
     }
@@ -1169,7 +1184,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       ? ` [${(cause as { code: string }).code}]`
       : "";
     const message = `${cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "Coordinator command failed"}${code}`;
-    this.recoverableDiagnostics.push({ kind, status: "recoverable", message: message.slice(0, 200), sessionEpoch: this.bootstrapSnapshotCache.sessionEpoch, connected: this.isConnected });
+    this.recoverableDiagnostics.push({ kind, status: "recoverable", message: message.slice(0, 200), runGeneration: this.bootstrapSnapshotCache.runGeneration, connected: this.isConnected });
     if (this.recoverableDiagnostics.length > 50) this.recoverableDiagnostics.shift();
   }
 
@@ -1224,6 +1239,26 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       if (this.runtimeHandle !== runtime || !this.isConnected || this.connectionAttempt !== attempt) {
         throw Object.assign(coordinatorSendError("Coordinator response belongs to a stale Runtime", "unknown"), { code: "service_reference_stale" });
       }
+      // 运行归属门禁（业务结果交付前）：普通响应只在与当前缓存代次一致时
+      // 交付；已退役代次一律拒绝，未确认的新代次普通响应亦不得冒充当前
+      // 结果。换代命令（unlock/initialize/exit/reset）的响应可携带新代次，
+      // 但已退役代次的响应同样拒绝；其缓存推进仍只由 session.state 完成。
+      // session.open 的权威快照在 sendHello 处单独合并，不受此门禁阻拦。
+      const responseGeneration = response.runGeneration;
+      const controlType = request.kind === "wallet.control"
+        ? (request as { control?: { type?: string } }).control?.type
+        : undefined;
+      const isRotatingCommand = request.kind === "unlock"
+        || controlType === "initialize" || controlType === "exit-wallet" || controlType === "reset-wallet";
+      if (request.kind !== "session.open" && responseGeneration) {
+        if (this.retiredRunGenerations.has(responseGeneration)
+          || (!isRotatingCommand && responseGeneration !== this.bootstrapSnapshotCache.runGeneration)) {
+          throw Object.assign(
+            coordinatorSendError("Coordinator response belongs to a retired or different wallet run", "unknown"),
+            { code: "run_generation_stale" },
+          );
+        }
+      }
       // The Worker already projects the public response. The receiver uses
       // its typed result directly; transport/session freshness is separate.
       this.applyCoordinatorResponse(response);
@@ -1257,8 +1292,8 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
     return { ...this.bootstrapSnapshotCache };
   }
 
-  getSessionEpoch(): SessionEpoch {
-    return this.bootstrapSnapshotCache.sessionEpoch;
+  getRunGeneration(): RunGeneration {
+    return this.bootstrapSnapshotCache.runGeneration;
   }
 
   getVaultStatus(): CoordinatorVaultStatus {
@@ -1325,7 +1360,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       this.reportRecoverableCoordinatorFailure("invalid-topic-event", new Error("Invalid Coordinator topic payload"));
       return;
     }
-    if (event.topic === "worker.units" && event.sessionEpoch !== this.bootstrapSnapshotCache.sessionEpoch) {
+    if (event.topic === "worker.units" && event.runGeneration !== this.bootstrapSnapshotCache.runGeneration) {
       // Worker 的运行单元变更和 session.state 通过不同消息发送，不能假设
       // postMessage 到达顺序。暂存未来世代，等 session.state 先确认世代；
       // 旧世代随后不会再被应用到当前产品状态。
@@ -1343,22 +1378,18 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
     this.setTopicRevision(event);
     this.topicCaches.set(event.topic, event);
     if (event.type === "session.state.changed") {
-      const previousSessionEpoch = this.bootstrapSnapshotCache.sessionEpoch;
-      const sessionChanged = previousSessionEpoch !== event.sessionEpoch;
+      const previousRunGeneration = this.bootstrapSnapshotCache.runGeneration;
+      const sessionChanged = previousRunGeneration !== event.runGeneration;
       // Session fields are committed as one replacement before any listener observes them.
       this.bootstrapSnapshotCache = {
         ...this.bootstrapSnapshotCache,
-        sessionEpoch: event.sessionEpoch,
+        runGeneration: event.runGeneration,
         vaultStatus: event.vaultStatus,
         screenMasked: event.screenMasked === true,
         screenMaskTotalMs: event.screenMaskTotalMs,
         screenMaskStartedAtMs: event.screenMaskStartedAtMs,
         activePublicKeyHex: event.activePublicKeyHex ?? undefined,
         activeKeyIdentity: event.vaultStatus === "unlocked" ? event.activeKeyIdentity : undefined,
-        // session.state 是权威全量投影：运行世代与钱包身份世代都随它一起推进。
-        // 漏掉这两项会让页面继续按旧世代签发存储授权，reset 之后仍写入旧钱包。
-        runGeneration: event.runGeneration,
-        walletGeneration: event.walletGeneration,
         authorityRecovery: event.authorityRecovery,
         // owner 投影与 session 同一提交点替换；缺省即清除旧 owner，不沿用旧值。
         storageIoOwnerPeer: event.storageIoOwnerPeer,
@@ -1367,6 +1398,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
           : { autoLockTimeoutMs: event.autoLockTimeoutMs }),
       };
       if (sessionChanged) {
+        this.retiredRunGenerations.add(previousRunGeneration);
         // 运行单元属于 session 世代；切换世代时先撤下旧快照，避免旧
         // Worker 实例在新 owner 页面上短暂显示为仍然 ready。
         this.topicCaches.delete("worker.units");
@@ -1376,11 +1408,11 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
           coordinatorWorkerUnitSnapshotRevision: undefined,
         };
         for (const epoch of this.pendingWorkerUnitEvents.keys()) {
-          if (epoch !== event.sessionEpoch) this.pendingWorkerUnitEvents.delete(epoch);
+          if (epoch !== event.runGeneration) this.pendingWorkerUnitEvents.delete(epoch);
         }
-        const pendingWorkerUnits = this.pendingWorkerUnitEvents.get(event.sessionEpoch);
+        const pendingWorkerUnits = this.pendingWorkerUnitEvents.get(event.runGeneration);
         if (pendingWorkerUnits) {
-          this.pendingWorkerUnitEvents.delete(event.sessionEpoch);
+          this.pendingWorkerUnitEvents.delete(event.runGeneration);
           // 递归调用只会处理已经验证过且 epoch 已切换到当前值的事件。
           this.applyTopicEvent(pendingWorkerUnits);
         }
@@ -1392,10 +1424,8 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
         taskSnapshots: [...event.snapshots],
       };
     } else if (event.topic === "storage.state") {
-      this.bootstrapSnapshotCache = {
-        ...this.bootstrapSnapshotCache,
-        walletGeneration: event.walletGeneration,
-      };
+      // storage.state 不再携带钱包身份世代：运行身份只随 session.state 推进。
+      // 本地缓存不从存储事件改写身份；事件仍经 topic 分发给订阅者。
     } else if (event.topic === "chain.fees") {
       this.chainFeeSnapshotsCache = structuredClone(event.chainFees);
     } else if (event.topic === "chain.height") {
@@ -1459,7 +1489,7 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
   }
 
   private isValidTopicEvent(event: CoordinatorTopicEvent): boolean {
-    if (!event || typeof event !== "object" || typeof event.topic !== "string" || typeof event.type !== "string" || typeof event.sessionEpoch !== "string") return false;
+    if (!event || typeof event !== "object" || typeof event.topic !== "string" || typeof event.type !== "string" || typeof event.runGeneration !== "string") return false;
     if (event.topic === "session.state") {
       return event.type === "session.state.changed"
         && Number.isSafeInteger(event.sessionRevision)
@@ -1492,7 +1522,6 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
       && Number.isSafeInteger(event.storageRevision)
       && event.storageRevision >= 0
       && typeof event.status === "string"
-      && (event.walletGeneration === undefined || typeof event.walletGeneration === "string")
       && (event.summary === null || typeof event.summary === "object");
     if (event.topic === "msfile.state") {
       return event.type === "msfile.state.changed"
@@ -1575,8 +1604,8 @@ export class KeymasterSessionCoordinatorClient implements SessionCoordinatorClie
           && (["owner-session", "connect-session"].includes(unit.scopeKind)
             ? typeof unit.ownerPublicKeyHex === "string"
               && unit.ownerPublicKeyHex.length > 0
-              && unit.sessionEpoch === event.sessionEpoch
-            : unit.ownerPublicKeyHex === undefined && unit.sessionEpoch === undefined)
+              && unit.runGeneration === event.runGeneration
+            : unit.ownerPublicKeyHex === undefined && unit.runGeneration === undefined)
           && !unitKeys.has(`${unit.productId}\u0000${unit.unitId}`)
           && (unitKeys.add(`${unit.productId}\u0000${unit.unitId}`), true));
     }

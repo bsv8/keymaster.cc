@@ -33,7 +33,7 @@ export interface WindowP2pExecutorLaneContext {
    */
   releaseEvent?(eventId: string): void;
   /** 当前 owner/session epoch；lane 必须把它写入连接和事件 fence。 */
-  ownerSessionEpoch?: string;
+  ownerRunGeneration?: string;
 }
 
 export interface WindowP2pExecutorLane {

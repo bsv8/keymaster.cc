@@ -16,8 +16,8 @@ export const PLUGIN_DATABASE_DEFINITIONS: readonly PluginDatabaseDefinition[] = 
 
 const LIFECYCLE_LOCK_NAME = "keymaster.cc.plugin-database.lifecycle";
 
-/** 测试域夹具（无钱包文件）使用的固定代次，仅用于本机测试数据库隔离。 */
-export const TEST_WALLET_GENERATION = "00000000-0000-4000-8000-000000000001";
+/** 测试域夹具（无钱包文件）使用的固定测试公钥，仅用于本机测试数据库隔离。 */
+export const TEST_WALLET_PUBLIC_KEY_HEX = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
 /** 独占生命周期操作：创建、升级、清理全程串行。无 Web Locks 时仅本地串行。 */
 export async function withPluginDatabaseLifecycleLock<T>(operation: () => Promise<T>): Promise<T> {
@@ -34,21 +34,21 @@ export interface PluginDatabaseRegistryHooks {
 
 export interface PluginDatabaseRegistry {
   readonly definitions: readonly PluginDatabaseDefinition[];
-  readonly generation: string;
+  readonly publicKeyHex: string;
   definitionFor(pluginId: string): PluginDatabaseDefinition;
   has(pluginId: string): boolean;
-  /** 为当前代次打开或升级全部已声明插件库（建库从版本零、升级逐版）。 */
-  ensureForGeneration(generation: string): Promise<Map<string, PluginDatabaseConnection>>;
-  /** 打开单个插件库（绑定时惰性）；代次未就绪时抛错。 */
+  /** 为当前公钥打开或升级全部已声明插件库（建库从版本零、升级逐版）。 */
+  ensureForPublicKey(publicKeyHex: string): Promise<Map<string, PluginDatabaseConnection>>;
+  /** 打开单个插件库（绑定时惰性）；公钥未就绪时抛错。 */
   open(pluginId: string): Promise<PluginDatabaseConnection>;
-  /** 只切换当前代次（不打开库）；代次变化时关闭旧代次连接。 */
-  setGeneration(generation: string): void;
+  /** 只切换当前公钥（不打开库）；公钥变化时关闭旧连接。 */
+  setPublicKey(publicKeyHex: string): void;
   /** 已打开连接（同步）；未打开返回 undefined。 */
   connection(pluginId: string): PluginDatabaseConnection | undefined;
   requireConnection(pluginId: string): PluginDatabaseConnection;
   closeAll(): void;
   /** 关闭连接后精确逐库删除并等待实际结果；重复删除视为完成。 */
-  deleteForGeneration(generation: string, pluginIds: readonly string[]): Promise<void>;
+  deleteForPublicKey(publicKeyHex: string, pluginIds: readonly string[]): Promise<void>;
 }
 
 export function createPluginDatabaseRegistry(hooks: PluginDatabaseRegistryHooks = {}): PluginDatabaseRegistry {
@@ -66,7 +66,7 @@ export function createPluginDatabaseRegistry(hooks: PluginDatabaseRegistryHooks 
     byId.set(definition.pluginId, definition);
   }
 
-  let generation = "";
+  let publicKeyHex = "";
   const connections = new Map<string, PluginDatabaseConnection>();
   const opening = new Map<string, Promise<PluginDatabaseConnection>>();
 
@@ -76,13 +76,13 @@ export function createPluginDatabaseRegistry(hooks: PluginDatabaseRegistryHooks 
     return definition;
   }
 
-  async function openOne(pluginId: string, forGeneration: string): Promise<PluginDatabaseConnection> {
+  async function openOne(pluginId: string, forPublicKey: string): Promise<PluginDatabaseConnection> {
     const cached = connections.get(pluginId);
-    if (cached && !cached.isClosed() && generation === forGeneration) return cached;
+    if (cached && !cached.isClosed() && publicKeyHex === forPublicKey) return cached;
     const pending = opening.get(pluginId);
-    if (pending && generation === forGeneration) return pending;
+    if (pending && publicKeyHex === forPublicKey) return pending;
     const definition = definitionFor(pluginId);
-    const name = pluginDatabaseName(forGeneration, pluginId);
+    const name = pluginDatabaseName(forPublicKey, pluginId);
     const promise = openPluginDatabase(name, definition, {
       onBlocked: () => hooks.onBlocked?.(pluginId),
       onVersionChange: () => {
@@ -92,7 +92,7 @@ export function createPluginDatabaseRegistry(hooks: PluginDatabaseRegistryHooks 
       },
     }).then((connection) => {
       const wrapped = hooks.wrapConnection ? hooks.wrapConnection(connection, pluginId) : connection;
-      if (generation === forGeneration) connections.set(pluginId, wrapped);
+      if (publicKeyHex === forPublicKey) connections.set(pluginId, wrapped);
       return wrapped;
     }).finally(() => {
       if (opening.get(pluginId) === promise) opening.delete(pluginId);
@@ -103,32 +103,32 @@ export function createPluginDatabaseRegistry(hooks: PluginDatabaseRegistryHooks 
 
   return {
     definitions: PLUGIN_DATABASE_DEFINITIONS,
-    get generation() { return generation; },
+    get publicKeyHex() { return publicKeyHex; },
     definitionFor,
     has: (pluginId) => byId.has(pluginId),
-    async ensureForGeneration(nextGeneration) {
-      if (generation && generation !== nextGeneration) {
+    async ensureForPublicKey(nextPublicKey) {
+      if (publicKeyHex && publicKeyHex !== nextPublicKey) {
         for (const connection of connections.values()) connection.close();
         connections.clear();
         opening.clear();
       }
-      generation = nextGeneration;
+      publicKeyHex = nextPublicKey;
       const opened = new Map<string, PluginDatabaseConnection>();
       for (const pluginId of byId.keys()) {
-        opened.set(pluginId, await openOne(pluginId, nextGeneration));
+        opened.set(pluginId, await openOne(pluginId, nextPublicKey));
       }
       return opened;
     },
     async open(pluginId) {
-      if (!generation) throw new Error("Plugin database generation is not ready");
-      return openOne(pluginId, generation);
+      if (!publicKeyHex) throw new Error("Plugin database publicKeyHex is not ready");
+      return openOne(pluginId, publicKeyHex);
     },
-    setGeneration(nextGeneration) {
-      if (generation === nextGeneration) return;
+    setPublicKey(nextPublicKey) {
+      if (publicKeyHex === nextPublicKey) return;
       for (const connection of connections.values()) connection.close();
       connections.clear();
       opening.clear();
-      generation = nextGeneration;
+      publicKeyHex = nextPublicKey;
     },
     connection(pluginId) {
       const connection = connections.get(pluginId);
@@ -143,21 +143,21 @@ export function createPluginDatabaseRegistry(hooks: PluginDatabaseRegistryHooks 
       for (const connection of connections.values()) connection.close();
       connections.clear();
       opening.clear();
-      generation = "";
+      publicKeyHex = "";
     },
-    async deleteForGeneration(targetGeneration, pluginIds) {
+    async deleteForPublicKey(targetPublicKey, pluginIds) {
       for (const pluginId of pluginIds) {
         const connection = connections.get(pluginId);
-        if (connection && generation === targetGeneration) {
+        if (connection && publicKeyHex === targetPublicKey) {
           connection.close();
           connections.delete(pluginId);
         }
       }
       for (const pluginId of pluginIds) {
-        const name = pluginDatabaseName(targetGeneration, pluginId);
+        const name = pluginDatabaseName(targetPublicKey, pluginId);
         await deletePluginDatabase(name, { onBlocked: () => hooks.onBlocked?.(pluginId) });
       }
-      if (generation === targetGeneration) generation = "";
+      if (publicKeyHex === targetPublicKey) publicKeyHex = "";
     },
   };
 }

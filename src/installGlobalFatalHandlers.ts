@@ -39,6 +39,18 @@ interface WindowWithDebugFlag extends Window {
  * 不变量损坏。这里只匹配浏览器已知的精确消息，避免把普通 TypeError
  *（例如读取 undefined 属性）误吞掉。
  */
+/**
+ * 生命周期作用域已被主动撤销（身份转换/重置/退出/插件停用）时，迟到的
+ * 异步工作以 LifecycleScopeRevokedError 拒绝是预期的控制流：旧作用域的
+ * 轮询/回调可能在撤销后才跑到 assertActive。这类拒绝不应把整页打进崩溃
+ * 页——页面正在按转换路径重启。仅保留控制台诊断。
+ */
+function isLifecycleScopeRevokedRejection(reason: unknown): boolean {
+  if (!(reason instanceof Error)) return false;
+  return reason.name === "LifecycleScopeRevokedError"
+    || /^Lifecycle scope ".+" is stopping/u.test(reason.message);
+}
+
 function isRecoverableFetchRejection(reason: unknown): boolean {
   if (!(reason instanceof TypeError)) return false;
   return reason.message === "Failed to fetch" ||
@@ -142,6 +154,13 @@ export function installGlobalFatalHandlers(): void {
   const rejectionHandler = (event: PromiseRejectionEvent) => {
     try {
       const reason = event.reason;
+      if (isLifecycleScopeRevokedRejection(reason)) {
+        // eslint-disable-next-line no-console
+        console.warn("[installGlobalFatalHandlers] lifecycle scope revoked rejection ignored", {
+          reason: reason.message
+        });
+        return;
+      }
       if (isRecoverableFetchRejection(reason)) {
         // 外部 provider 暂时不可达：保留控制台诊断，但不退出正常运行路径。
         // eslint-disable-next-line no-console

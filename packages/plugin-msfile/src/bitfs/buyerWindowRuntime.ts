@@ -28,7 +28,7 @@ export interface BitfsBuyerWindowRuntimeOptions {
   content: MsFileContent;
   database: SqliteDomainClient;
   /** 当前钱包代次（OPFS 暂存按代次隔离）。 */
-  generation: () => string | undefined;
+  publicKeyHex: () => string | undefined;
   lifecycle: AbortSignal;
   lane(operation: MsFileP2pLaneOperation, signal: AbortSignal): Promise<unknown>;
   /** StreamSeed 节点 Seed 到节目级请求的绑定；普通 BitFS 不提供。 */
@@ -37,12 +37,12 @@ export interface BitfsBuyerWindowRuntimeOptions {
 
 /** 普通 BitFS 与 StreamSeed 节点购买共用的身份、钱包、资金和入库端口。 */
 export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOptions) {
-  const { coordinator, service, content, database, generation: walletGeneration, lifecycle, lane } = options;
+  const { coordinator, service, content, database, publicKeyHex: storagePublicKeyHex, lifecycle, lane } = options;
   const diskWiring = () => ({
     content,
     ownerPublicKeyHex: () => { try { return identity().owner; } catch { return undefined; } },
   });
-  const storePort = createBitfsStorePort(database, walletGeneration, diskWiring());
+  const storePort = createBitfsStorePort(database, storagePublicKeyHex, diskWiring(), () => identity().network);
   let identityKey: string | undefined;
   let generation = Date.now();
   const failures = new Map<string, NonNullable<MsFileBitfsDemandSnapshot["failure"]>>();
@@ -50,8 +50,8 @@ export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOp
   function identity() {
     const value = coordinator.getBootstrapSnapshot();
     const key = value.activeKeyIdentity;
-    if (value.vaultStatus !== "unlocked" || !key || !value.walletGeneration) throw new Error("MSFile 下载需要已解锁的钱包");
-    const identity = `${value.sessionEpoch}:${value.runGeneration}:${value.walletGeneration}`;
+    if (value.vaultStatus !== "unlocked" || !key) throw new Error("MSFile 下载需要已解锁的钱包");
+    const identity = `${value.runGeneration}:${key.bsvNetwork}:${key.publicKeyHex.toLowerCase()}`;
     if (identityKey !== identity) {
       identityKey = identity;
       failures.clear();
@@ -148,19 +148,19 @@ export function createBitfsBuyerWindowSupport(options: BitfsBuyerWindowRuntimeOp
 }
 
 export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOptions) {
-  const { coordinator, service, content, database, generation: walletGeneration, lifecycle, lane } = options;
+  const { coordinator, service, content, database, publicKeyHex: storagePublicKeyHex, lifecycle, lane } = options;
   const support = createBitfsBuyerWindowSupport(options);
   const { identity, buyerOptions, failures } = support;
-  const storePort = createBitfsStorePort(database, walletGeneration, {
+  const storePort = createBitfsStorePort(database, storagePublicKeyHex, {
     content,
     ownerPublicKeyHex: () => { try { return identity().owner; } catch { return undefined; } },
-  });
+  }, () => identity().network);
   const journalSessions = createBitfsSessionJournal(storePort);
   // Buyer 为每个需求保留 settings，收到报价时才读取继承的价格。
   // 只让普通下载跟随同一会话的后续推送，StreamSeed 仍使用节目报价。
-  let latestPrice: Pick<CoordinatorMsFileStateEvent, "sessionEpoch" | "buyerMaxFullBlockPriceSatoshis"> | undefined;
+  let latestPrice: Pick<CoordinatorMsFileStateEvent, "runGeneration" | "buyerMaxFullBlockPriceSatoshis"> | undefined;
   const unsubscribe = coordinator.subscribeTopic("msfile.state", (event: CoordinatorMsFileStateEvent) => {
-    latestPrice = { sessionEpoch: event.sessionEpoch, buyerMaxFullBlockPriceSatoshis: event.buyerMaxFullBlockPriceSatoshis };
+    latestPrice = { runGeneration: event.runGeneration, buyerMaxFullBlockPriceSatoshis: event.buyerMaxFullBlockPriceSatoshis };
   });
   lifecycle.addEventListener("abort", unsubscribe, { once: true });
   const destinations = purchaseDestinations(database);
@@ -178,7 +178,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
   async function localHitSnapshot(seed: string): Promise<MsFileBitfsDemandSnapshot | undefined> {
     const local = await content.stat(seed, lifecycle);
     if (!local) return undefined;
-    const tasks = await createBitfsPurchaseTasks(database, identity().owner, seed).list();
+    const tasks = await createBitfsPurchaseTasks(database, identity().owner, seed, () => identity().network).list();
     if (tasks.some(task => task.state === "active")) return undefined;
     return { seedHashHex: seed, requestMessageId: null, expiresAtMs: null, quotes: [], completedPurchase: { localFile: local } };
   }
@@ -200,14 +200,14 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
   const buyer = createBitfsBuyer({
     ...buyerOptions,
     async settings() {
-      const epoch = coordinator.getSessionEpoch();
+      const epoch = coordinator.getRunGeneration();
       const before = latestPrice;
       const initial = await buyerOptions.settings();
       return {
         ...initial,
         get maxFullBlockPriceSatoshis() {
           // 初始查询优先于订阅基线，查询期间到达的变更也不能遗漏。
-          return latestPrice && latestPrice !== before && latestPrice.sessionEpoch === epoch
+          return latestPrice && latestPrice !== before && latestPrice.runGeneration === epoch
             ? latestPrice.buyerMaxFullBlockPriceSatoshis
             : initial.maxFullBlockPriceSatoshis;
         },
@@ -217,7 +217,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       // 此回调已经持有钱包的同 Seed 下载锁。补充询价沿用同一下载的归属。
       const previous = live.get(seedHashHex);
       let app = previous?.signal === signal ? previous.app : starting.get(seedHashHex);
-      const active = (await createBitfsPurchaseTasks(database, identity().owner, seedHashHex).list()).find(t => t.state === "active");
+      const active = (await createBitfsPurchaseTasks(database, identity().owner, seedHashHex, () => identity().network).list()).find(t => t.state === "active");
       if (active) {
         const original = await destinations.read(seedHashHex, active.demandId);
         if (app !== undefined && app !== original) throw mismatch();
@@ -269,7 +269,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
     if (!isValidMsFileHashHex(seed)) throw new Error("BitFS Seed Hash 无效");
     const current = identity();
     const locks = await navigator.locks?.query();
-    const tasks = createBitfsPurchaseTasks(database, current.owner, seed);
+    const tasks = createBitfsPurchaseTasks(database, current.owner, seed, () => current.network);
     const rows = await tasks.list();
     const active = rows.find(task => task.state === "active" && (!taskId || task.taskId === taskId));
     let latest = taskId ? rows.find(task => task.taskId === taskId) : rows.at(-1);
@@ -290,17 +290,17 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       }
     }
     const partial = Boolean(!held && rows.some(task => task.state === "ended" && task.endReason !== "completed")
-      && (await createBitfsStagingContent(database, walletGeneration, undefined, {
+      && (await createBitfsStagingContent(database, storagePublicKeyHex, undefined, {
         content,
         ownerPublicKeyHex: () => { try { return identity().owner; } catch { return undefined; } },
       }).hasStaged(seed)));
     const purchase = active ? await journalSessions.get(active.sessionIds.at(-1) ?? active.taskId) : undefined;
     const progress = purchase && await journalSessions.getEvidence(purchase.sessionId, "purchase-manifest")
       ? await createBitfsBuyerDownloadPlan({ ownerPublicKeyHex: current.owner, seedHashHex: seed,
-        taskId: active?.legacyPlan ? undefined : active?.taskId, fileSizeBytes: "0", recommendedFilename: seed, store: createBitfsStorePort(database, walletGeneration, {
+        taskId: active?.legacyPlan ? undefined : active?.taskId, fileSizeBytes: "0", recommendedFilename: seed, store: createBitfsStorePort(database, storagePublicKeyHex, {
           content,
           ownerPublicKeyHex: () => { try { return identity().owner; } catch { return undefined; } },
-        }) }).snapshot()
+        }, () => identity().network) }).snapshot()
       : undefined;
     return {
       seedHashHex: seed, requestMessageId: null, expiresAtMs: null, quotes: [], currentMaxFullBlockPriceSatoshis: null,
@@ -324,7 +324,7 @@ export function createBitfsBuyerWindowRuntime(options: BitfsBuyerWindowRuntimeOp
       ? snapshot : await readOther(snapshot.seedHashHex, snapshot, requestedTaskId, app);
     const current = identity();
     if (!requestedTaskId && result.requestMessageId && !result.existingPurchaseSessionId) {
-      const previous = (await createBitfsPurchaseTasks(database, current.owner, snapshot.seedHashHex).list())
+      const previous = (await createBitfsPurchaseTasks(database, current.owner, snapshot.seedHashHex, () => current.network).list())
         .find(task => task.state === "active");
       if (previous) return { ...result, taskId: previous.taskId };
     }

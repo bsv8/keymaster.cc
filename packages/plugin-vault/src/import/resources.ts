@@ -8,8 +8,7 @@ export const keyImportResources: I18nPluginResources = {
       "vault.import.crumb.wallet": "Wallets",
       "vault.import.crumb.title": "Import a key",
       "vault.import.page.title": "Import a key",
-      "vault.import.page.wifNetwork": "WIF contains a network marker. Mainnet or testnet will be detected after parsing.",
-      "vault.import.page.network": "Wallet network: ",
+      "vault.import.page.network": "Running network: ",
       "vault.import.page.mainnet": "Mainnet",
       "vault.import.page.testnet": "Testnet",
       "vault.import.page.desc": "Pick an import format. Vault validates the key and stores it encrypted in this browser.",
@@ -17,7 +16,7 @@ export const keyImportResources: I18nPluginResources = {
       "vault.import.page.step.input": "2. Input",
       "vault.import.page.step.confirm": "3. Confirm and import",
       "vault.import.page.label.text": "Text",
-      "vault.import.page.placeholder.text": "Paste WIF or hex private key",
+      "vault.import.page.placeholder.text": "Paste a hex private key",
       "vault.import.page.label.file": "File",
       "vault.import.page.label.password": "Backup file password",
       "vault.import.page.placeholder.password": "Password for the encrypted JSON file",
@@ -63,8 +62,7 @@ export const keyImportResources: I18nPluginResources = {
       "vault.import.crumb.wallet": "钱包",
       "vault.import.crumb.title": "导入私钥",
       "vault.import.page.title": "导入私钥",
-      "vault.import.page.wifNetwork": "WIF 自带网络标记，解析后自动识别主网或测试网。",
-      "vault.import.page.network": "钱包网络：",
+      "vault.import.page.network": "当前运行网络：",
       "vault.import.page.mainnet": "主网",
       "vault.import.page.testnet": "测试网",
       "vault.import.page.desc": "选择导入方式；Vault 校验私钥并在本机浏览器加密保存。",
@@ -72,7 +70,7 @@ export const keyImportResources: I18nPluginResources = {
       "vault.import.page.step.input": "2. 输入",
       "vault.import.page.step.confirm": "3. 确认导入",
       "vault.import.page.label.text": "文本",
-      "vault.import.page.placeholder.text": "粘贴 WIF 或 hex 私钥",
+      "vault.import.page.placeholder.text": "粘贴 hex 私钥",
       "vault.import.page.label.file": "文件",
       "vault.import.page.label.password": "备份文件密码",
       "vault.import.page.placeholder.password": "加密 JSON 文件的密码",
@@ -123,23 +121,6 @@ export const hexResources: I18nPluginResources = {
       "vault.importerHex.name": "Hex",
       "vault.importerHex.description": "32 字节十六进制私钥。",
       "vault.importerHex.summary": "32 字节十六进制私钥"
-    }
-  }
-};
-export const wifResources: I18nPluginResources = {
-  namespace: "vault",
-  resources: {
-    en: {
-      "vault.importerWif.name": "WIF",
-      "vault.importerWif.description": "Paste a BSV WIF private key (Base58Check encoded).",
-      "vault.importerWif.summary.compressed": "Compressed WIF",
-      "vault.importerWif.summary.uncompressed": "Uncompressed WIF"
-    },
-    "zh-CN": {
-      "vault.importerWif.name": "WIF",
-      "vault.importerWif.description": "粘贴 BSV WIF 私钥（Base58Check 编码）。",
-      "vault.importerWif.summary.compressed": "Compressed WIF",
-      "vault.importerWif.summary.uncompressed": "Uncompressed WIF"
     }
   }
 };

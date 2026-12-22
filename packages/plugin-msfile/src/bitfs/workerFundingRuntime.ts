@@ -8,7 +8,7 @@ import type { SqliteDomainClient } from "@keymaster/contracts";
 type FundingResource = { resourceId: string; publicKeyHex: string; network: "main" | "test"; address: string; generation: number };
 type FundingPlan = import("@keymaster/contracts").ProtocolFundingPlanRequest & { ownerPublicKeyHex: string; network: "main" | "test" };
 export interface WorkerFundingDependencies {
-  session(): { vaultStatus: string; activePublicKeyHex?: string; sessionEpoch: string };
+  session(): { vaultStatus: string; activePublicKeyHex?: string; runGeneration: string };
   database: SqliteDomainClient;
   funding(): BitfsFunding;
   ensureResources(owner: string, bsvNetwork: "main" | "test"): Promise<FundingResource[]>;
@@ -28,8 +28,8 @@ export function createWorkerFundingRuntime(deps: WorkerFundingDependencies) {
   function currentLedger(): BitfsFundingLedger {
     const session = deps.session(), owner = session.activePublicKeyHex?.toLowerCase();
     if (session.vaultStatus !== "unlocked" || !owner) throw new Error("Vault 已锁定，BitFS 资金视图不可用");
-    if (!ledger || ledgerOwner !== owner || ledgerEpoch !== session.sessionEpoch) {
-      ledger = createBitfsFundingLedger(deps.database); ledgerOwner = owner; ledgerEpoch = session.sessionEpoch;
+    if (!ledger || ledgerOwner !== owner || ledgerEpoch !== session.runGeneration) {
+      ledger = createBitfsFundingLedger(deps.database); ledgerOwner = owner; ledgerEpoch = session.runGeneration;
     }
     return ledger;
   }
@@ -65,7 +65,7 @@ export function createWorkerFundingRuntime(deps: WorkerFundingDependencies) {
   function chain(woc: WocService & import("@keymaster/contracts").WocWorkerBroadcastService, network: "main" | "test", transactions: BitfsTransactionJournal): BitfsChainPort {
     const session = deps.session(), owner = session.activePublicKeyHex;
     if (!owner || session.vaultStatus !== "unlocked") throw new Error("BitFS chain requires unlocked owner");
-    const check = () => { const now = deps.session(); if (now.vaultStatus !== "unlocked" || now.activePublicKeyHex !== owner || now.sessionEpoch !== session.sessionEpoch) throw new Error("BitFS chain session revoked"); };
+    const check = () => { const now = deps.session(); if (now.vaultStatus !== "unlocked" || now.activePublicKeyHex !== owner || now.runGeneration !== session.runGeneration) throw new Error("BitFS chain session revoked"); };
     const businessChain = createBitfsWocChainPort(woc, network);
     return {
       async broadcast(input) {
@@ -100,7 +100,7 @@ export function createWorkerFundingRuntime(deps: WorkerFundingDependencies) {
     const session = deps.session();
     if (session.vaultStatus !== "unlocked" || session.activePublicKeyHex?.toLowerCase() !== input.ownerPublicKeyHex.toLowerCase()) throw new Error("BitFS 专款恢复只允许当前已解锁 Key");
     await recoverBitfsFundingSplits(input, {
-      ledger: currentLedger(), transactions: createBitfsTransactionJournal(deps.database), releasePreparedSubmission,
+      ledger: currentLedger(), transactions: createBitfsTransactionJournal(deps.database, () => input.network), releasePreparedSubmission,
       parseTransaction(raw, txid): BitfsFundingTransactionView { const parsed = deps.parseTransaction(raw, txid); return { canonicalTxid: parsed.canonicalTxid, inputs: parsed.inputs.map(row => row.outpointKey), outputs: parsed.outputs.map(row => ({ vout: row.vout, valueSatoshis: row.value, scriptHex: row.scriptHex })) }; },
       nowMs: () => Date.now(),
     });

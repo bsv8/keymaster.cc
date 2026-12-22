@@ -1,9 +1,9 @@
-import type { ChannelSubscriptionStatus, SessionEpoch } from "@keymaster/contracts";
+import type { ChannelSubscriptionStatus, RunGeneration } from "@keymaster/contracts";
 import { inboxChannel, parsePublicKey } from "bsv8-channel-protocol";
 import { ChannelSubscriptionMux, type ChannelSubscriptionDriver } from "./channelSubscriptionMux.js";
 export interface OwnerChannelMuxDependencies {
   ownerPublicKeyHex: string;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   signal: AbortSignal;
   driver: ChannelSubscriptionDriver;
   assertFresh(mux?: ChannelSubscriptionMux): void;
@@ -21,7 +21,7 @@ export async function createOwnerChannelMux(deps: OwnerChannelMuxDependencies): 
     deps.created(mux, offStatus);
     const ownerInbox = inboxChannel(parsePublicKey(deps.ownerPublicKeyHex));
     try {
-      await mux.set(`${deps.sessionEpoch}:system:owner-inbox`, [ownerInbox], deps.signal);
+      await mux.set(`${deps.runGeneration}:system:owner-inbox`, [ownerInbox], deps.signal);
     } catch (error) {
       // Retain the intent when the receive supplier is temporarily unavailable.
       console.warn("[channel] owner inbox subscription unavailable", error instanceof Error ? error.message : String(error));

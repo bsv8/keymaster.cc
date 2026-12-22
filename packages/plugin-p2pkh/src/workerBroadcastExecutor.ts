@@ -7,7 +7,7 @@ import { parseP2pkhTransaction } from "./p2pkhTransactionParser.js";
 type BroadcastRequest = Extract<CoordinatorClientRequest, {kind: "p2pkh.broadcast"}> & {submission: {managerAllocationId: string}};
 export interface WorkerBroadcastDependencies {
  assertFresh(): void; signal?: AbortSignal; provider?: P2pkhTransactionBroadcastProvider;
- database(): SqliteDomainClient; sessionEpoch(): string;
+ database(): SqliteDomainClient; runGeneration(): string;
  abortNotDispatched(request: BroadcastRequest, reason: string): Promise<void>;
  publishChanged(event: {type: "asset.data-changed"; providerId: string; publicKeyHex: string; kinds: string[]}): void;
 }
@@ -15,7 +15,7 @@ export interface WorkerBroadcastDependencies {
 // in workerOperations immediately on the successful provider result.
 export async function executeWorkerP2pkhBroadcast(requestId: string, request: BroadcastRequest, deps: WorkerBroadcastDependencies): Promise<CoordinatorResponse> {
  deps.assertFresh(); const submission = request.submission, provider = deps.provider;
- const respond = (operationResult: unknown): CoordinatorResponse => ({requestId, sessionEpoch: deps.sessionEpoch(), ack: {status: "ok"}, operationResult});
+ const respond = (operationResult: unknown): CoordinatorResponse => ({requestId, runGeneration: deps.runGeneration(), ack: {status: "ok"}, operationResult});
  if (!provider) {await deps.abortNotDispatched(request, "broadcast-provider-unavailable"); return respond({status: "not-dispatched", reason: "broadcast-provider-unavailable"});}
  const parsed = parseP2pkhTransaction(submission.rawTxHex);
  const diagnostic = (request as {diagnostic?: LogContext}).diagnostic;

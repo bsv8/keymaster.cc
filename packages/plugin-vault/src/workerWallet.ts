@@ -5,8 +5,10 @@ import {
   createWalletKeyRepository, type WalletKeyRepository, createWalletLifecycleService,
 } from "./coordinator.js";
 export interface VaultWalletWorkerPorts {
-  session(): { walletGeneration: string; sessionEpoch: string; runGeneration: string };
-  commit(patch: { walletGeneration?: string }): void;
+  session(): { runGeneration: string; storagePublicKeyHex: string };
+  commit(patch: { runGeneration?: string; storagePublicKeyHex?: string }): void;
+  /** 本次运行网络（装配边界统一解析，Vault 不从文件或草稿读取网络）。 */
+  network(): import("@keymaster/contracts").BsvNetwork;
   files: VaultFileTransaction;
   lifecycle: Omit<WalletVaultLifecycleStore, "initializeKey">;
   unavailable(message: string): Error;
@@ -30,7 +32,6 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
   function publishWalletLifecycleEvent(event: WalletLifecycleEvent): void {
     switch (event.type) {
       case "initialized":
-        ports.commit({ walletGeneration: event.walletGeneration });
         storageColdStartState = undefined;
         break;
       case "unlocked":
@@ -42,9 +43,14 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
           ? { ...storageColdStartState }
           : storageColdStartState;
         break;
+      case "exited":
+        // 退出提交后回到未初始化：清掉存储公钥与冷启动结论，业务库按公钥保留。
+        ports.commit({ storagePublicKeyHex: "" });
+        storageColdStartState = undefined;
+        break;
       case "reset":
         // 重置后回到未初始化：清掉冷启动结论，下一次判断重新读本地真值。
-        ports.commit({ walletGeneration: "" });
+        ports.commit({ storagePublicKeyHex: "" });
         storageColdStartState = undefined;
         break;
       case "renamed":
@@ -61,7 +67,7 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
     walletLifecycle = createWalletLifecycleService({
       store: vaultStorage.lifecycle,
       keys: walletKeys,
-      generateSessionEpoch: () => crypto.randomUUID(),
+      network: ports.network,
       // `address` 只是兼容展示字段，不是身份真值；本 Worker 不在存储层派生
       // 地址，摘要会退回公钥 hex，业务插件需要时从 P2PKH resource 自行派生。
       deriveAddress: () => undefined,
@@ -70,12 +76,12 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
       adoptUnlockedKey: ports.transitions.adoptUnlockedKey,
       publish: publishWalletLifecycleEvent,
       runGeneration: () => ports.session().runGeneration,
-      currentSessionEpoch: () => ports.session().sessionEpoch,
+      currentRunGeneration: () => ports.session().runGeneration,
     });
-    // 冷启动只读固定的 KeyHold 和网络文件；这里不恢复任何运行态授权。
+    // 冷启动只读固定的标准 KeyHold 与实例绑定；这里不恢复任何运行态授权。
     storageColdStartState = await walletLifecycle.coldStart();
     if (storageColdStartState.state === "ready") {
-      ports.commit({ walletGeneration: storageColdStartState.walletGeneration ?? ports.session().walletGeneration });
+      ports.commit({ storagePublicKeyHex: storageColdStartState.key?.publicKeyHex ?? ports.session().storagePublicKeyHex });
       await ports.binding.openDatabases();
       return;
     }
@@ -107,9 +113,9 @@ export function createVaultWalletWorker(ports: VaultWalletWorkerPorts) {
     const result = await lifecycle.initialize(plan);
     if (!result.ok) return result;
 
-    // adoptUnlockedKey 已经写入 sessionEpoch、钱包世代与私钥副本。
+    // adoptUnlockedKey 已经写入运行代次、存储公钥与私钥副本。
     try {
-      ports.commit({ walletGeneration: result.walletGeneration });
+      ports.commit({ storagePublicKeyHex: result.key.publicKeyHex });
       storageColdStartState = undefined;
       await ports.binding.openDatabases();
       await ports.binding.loadSettings();

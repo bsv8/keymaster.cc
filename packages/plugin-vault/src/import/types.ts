@@ -2,7 +2,7 @@
 // 私钥导入契约：Vault 内部导入模型；格式解析器和向导不发布公共 capability。
 // Importer 只负责解析输入并返回标准导入材料，禁止直接写 Vault。
 
-import type { BsvNetwork, I18nText, KeyImportMaterial } from "@keymaster/contracts";
+import type { I18nText, KeyImportMaterial } from "@keymaster/contracts";
 
 
 /** Importer 输出的私钥材料。 */
@@ -26,17 +26,16 @@ export interface KeyImportResult {
   material: KeyImportMaterial;
   /** 派生的 BSV 地址。 */
   address: string;
-  /** 导入编码携带的网络（WIF 前缀）；无此字段的格式由用户选择网络。 */
-  network?: BsvNetwork;
   /**
-   * 解析时观察到的格式，例如 "wif-mainnet"、"bsv8-key-envelope"。
-   * 设计缘由：detectedFormat 是稳定业务 code，不翻译；UI 层可以另外用
-   * i18n key 把它翻译为 "WIF 私钥 (main)" 之类的展示。
+   * 解析结果不携带网络：运行网络由装配边界统一决定，导入材料不能指定。
+   * 解析时观察到的格式，例如 "hex"、"bsv8-key-envelope"。
+   * 设计缘由：detectedFormat 是稳定业务 code，不翻译；UI 层可以用
+   * i18n key 把它翻译为展示文案。
    */
   detectedFormat: string;
   /**
    * 解析时给用户看的展示摘要，硬切换后为 I18nText。
-   * 设计缘由：旧实现是 string 例如 "Compressed WIF, mainnet"，
+   * 设计缘由：旧实现是格式展示字符串，
    * 翻译后变为 { key, fallback } 形式；fallback 用英文（开发期可见），
    * en/zh-CN 资源里覆盖具体翻译。
    */
@@ -45,11 +44,11 @@ export interface KeyImportResult {
 
 /** Importer 描述。 */
 export interface KeyImporter {
-  /** importer 唯一 id，使用命名空间，例如 "wif"、"hex"、"json-file"。 */
+  /** importer 唯一 id，使用命名空间，例如 "hex"、"json-file"。 */
   id: string;
   /**
    * 展示用名称。硬切换后为 I18nText；
-   * WIF / Hex / JSON File 这类稳定 code 不强制翻译，importer 可用 string。
+   * Hex / JSON 这类稳定 code 不强制翻译，importer 可用 string。
    */
   name: I18nText;
   /** 简短描述。 */
@@ -108,8 +107,7 @@ export interface KeyImportWizardProps {
 
 /** importer 解析后的 Key 草稿；不包含桶密码或导入源密码。 */
 export interface InitialSetupImportedKeyDraft {
-  bsvNetwork: BsvNetwork;
-  /** 页面显示标签。 */
+  /** 页面显示标签。网络不属于草稿，由本次运行统一决定。 */
   label: string;
   /** 临时私钥材料，只在最终提交前留在内存。 */
   material: KeyImportMaterial;

@@ -20,12 +20,14 @@ export function Explorer({wallet}: {wallet: VaultWalletState}) {
   const zh = usePluginLocale() === "zh-CN";
   const [refresh, reset] = useState(0);
   const [tab, setTab] = useState<ExplorerTab>("idb");
-  const generation = useSyncExternalStore(cb => wallet.subscribe(cb), () => {
+  const publicKeyHex = useSyncExternalStore(cb => wallet.subscribe(cb), () => {
     const state = wallet.snapshot();
     // 遮罩不改变 status 与运行代次，必须单独作为撤回条件：遮罩时整棵诊断子树卸载。
-    return state.status === "unlocked" && state.screenMasked !== true ? state.walletGeneration : undefined;
+    return state.status === "unlocked" && state.screenMasked !== true ? state.activePublicKeyHex : undefined;
   });
-  if (!generation) return null;
+  if (!publicKeyHex) return null;
+  // 诊断请求与业务请求同一绑定：捕获呈现时刻的运行代次，换代时整树重挂载（key 含代次）。
+  const runGeneration = wallet.snapshot().runGeneration;
   return <section className="dbx">
     <header><h2>DB Explorer</h2><span>{zh ? "只读 · 当前钱包" : "Read only · Current wallet"}</span>
       <button onClick={() => reset(n => n + 1)}>{zh ? "刷新" : "Refresh"}</button></header>
@@ -38,22 +40,22 @@ export function Explorer({wallet}: {wallet: VaultWalletState}) {
     {/* key 只含代次与页签：刷新（refresh 变化使 read 变化）只重取列表，不卸载子树，
         从而保留当前对象、页签、搜索与分页；代次变化则整树重挂载清空。 */}
     {tab === "idb" ? (
-      <Load key={generation + tab} zh={zh} read={() => databases(generation)}>{names =>
-        names.length ? <Browser {...{names, generation, zh}} /> : <p>{zh ? "未找到数据库" : "No databases found"}</p>}
+      <Load key={publicKeyHex + tab} zh={zh} read={() => databases(publicKeyHex)}>{names =>
+        names.length ? <Browser {...{names, publicKeyHex, zh}} /> : <p>{zh ? "未找到数据库" : "No databases found"}</p>}
       </Load>
     ) : tab === "sqlite" ? (
-      <Load key={generation + tab} zh={zh} read={() => sqliteObjects(generation)}>{objects =>
-        objects.length ? <SqliteBrowser {...{objects, generation, zh, refresh}} /> : <p>{zh ? "未找到 SQLite 对象（钱包尚未就绪）" : "No SQLite objects (wallet not ready)"}</p>}
+      <Load key={publicKeyHex + runGeneration + tab} zh={zh} read={() => sqliteObjects(publicKeyHex, runGeneration)}>{objects =>
+        objects.length ? <SqliteBrowser {...{objects, publicKeyHex, runGeneration, zh, refresh}} /> : <p>{zh ? "未找到 SQLite 对象（钱包尚未就绪）" : "No SQLite objects (wallet not ready)"}</p>}
       </Load>
     ) : (
-      <Load key={generation + tab} zh={zh} read={() => seedPrefixes(generation)}>{prefixes =>
-        prefixes.length ? <OpfsBrowser {...{prefixes, generation, zh}} /> : <p>{zh ? "本代次没有 OPFS Seed" : "No OPFS seeds for this generation"}</p>}
+      <Load key={publicKeyHex + tab} zh={zh} read={() => seedPrefixes(publicKeyHex)}>{prefixes =>
+        prefixes.length ? <OpfsBrowser {...{prefixes, publicKeyHex, zh}} /> : <p>{zh ? "本公钥没有 OPFS Seed" : "No OPFS seeds for this publicKeyHex"}</p>}
       </Load>
     )}
   </section>;
 }
 
-function OpfsBrowser({prefixes, generation, zh}: {prefixes: string[]; generation: string; zh: boolean}) {
+function OpfsBrowser({prefixes, publicKeyHex, zh}: {prefixes: string[]; publicKeyHex: string; zh: boolean}) {
   const [prefix, setPrefix] = useState(prefixes[0]!);
   const [selected, setSelected] = useState<string | undefined>(undefined);
   const [blockIndex, setBlockIndex] = useState("0");
@@ -63,7 +65,7 @@ function OpfsBrowser({prefixes, generation, zh}: {prefixes: string[]; generation
       {prefixes.map(p => <button key={p} aria-pressed={prefix === p} onClick={() => { setPrefix(p); setSelected(undefined); setQueried(undefined); }}>{p}</button>)}
     </nav>
     <div>
-      <Load key={prefix} zh={zh} read={() => seedsInPrefix(generation, prefix)}>{seeds =>
+      <Load key={prefix} zh={zh} read={() => seedsInPrefix(publicKeyHex, prefix)}>{seeds =>
         seeds.length ? <div className="dbx-rows">
           {seeds.map(seed => <div key={seed.hashHex}>
             <button aria-expanded={selected === seed.hashHex} onClick={() => { setSelected(seed.hashHex); setQueried(undefined); }}>
@@ -74,7 +76,7 @@ function OpfsBrowser({prefixes, generation, zh}: {prefixes: string[]; generation
                 <input aria-label={zh ? "Block 序号" : "Block index"} inputMode="numeric" value={blockIndex} onChange={e => setBlockIndex(e.target.value)} />
                 <button type="submit">{zh ? "读取块哈希" : "Read block hash"}</button>
               </form>
-              {queried && queried.hash === seed.hashHex ? <Load zh={zh} read={() => readSeedBlockHash(generation, queried.hash, queried.index)}>{hash =>
+              {queried && queried.hash === seed.hashHex ? <Load zh={zh} read={() => readSeedBlockHash(publicKeyHex, queried.hash, queried.index)}>{hash =>
                 <pre>{hash}</pre>}</Load> : null}
             </div> : null}
           </div>)}
@@ -84,8 +86,8 @@ function OpfsBrowser({prefixes, generation, zh}: {prefixes: string[]; generation
   </div>;
 }
 
-type Context = { generation: string; zh: boolean };
-function Browser({names, generation, zh}: Context & {names: string[]}) {
+type Context = { publicKeyHex: string; zh: boolean };
+function Browser({names, publicKeyHex, zh}: Context & {names: string[]}) {
   const [name, choose] = useState(names[0]!);
   const label = (n: string) => {
     const stripped = n.replace(/^keymaster\.cc\./, "");
@@ -97,8 +99,8 @@ function Browser({names, generation, zh}: Context & {names: string[]}) {
     <nav aria-label="IndexedDB"><strong>{zh ? "数据库" : "Databases"} · {names.length}</strong>
       {names.map(n => <button key={n} title={n} aria-pressed={name === n} onClick={() => choose(n)}>{label(n)}</button>)}
     </nav>
-    <div><Load key={name} zh={zh} read={() => schema(generation, name)}>{data =>
-      <Tables {...{name, generation, zh, data}}/>}</Load></div>
+    <div><Load key={name} zh={zh} read={() => schema(publicKeyHex, name)}>{data =>
+      <Tables {...{name, publicKeyHex, zh, data}}/>}</Load></div>
   </div>;
 }
 
@@ -118,7 +120,7 @@ function Tables({data, ...props}: Database & {data: Awaited<ReturnType<typeof sc
   </>;
 }
 
-function Records({generation, name, zh, info}: Database & {info: Awaited<ReturnType<typeof schema>>["tables"][number]}) {
+function Records({publicKeyHex, name, zh, info}: Database & {info: Awaited<ReturnType<typeof schema>>["tables"][number]}) {
   const [index, setIndex] = useState("");
   const [input, edit] = useState("");
   const [query, search] = useState("");
@@ -139,26 +141,26 @@ function Records({generation, name, zh, info}: Database & {info: Awaited<ReturnT
       <button>{zh ? "查询" : "Find"}</button>
       <button type="button" onClick={() => { edit(""); search(""); move([]); }}>{zh ? "全部" : "All"}</button>
     </form>
-    <Load key={JSON.stringify([index, query, trail.length])} zh={zh} read={() => page(generation, name, info.table, index, query, trail.at(-1))}>
+    <Load key={JSON.stringify([index, query, trail.length])} zh={zh} read={() => page(publicKeyHex, name, info.table, index, query, trail.at(-1))}>
       {data => <>
         <header><span>{data.total.toLocaleString()} {zh ? "条" : "entries"} · {trail.length+1} / {Math.max(1,Math.ceil(data.total/50))}</span>
           <button disabled={!trail.length} onClick={() => move(trail.slice(0,-1))}>{zh ? "上一页" : "Previous"}</button>
           <button disabled={!data.more} onClick={() => move([...trail,data.items.at(-1)!])}>{zh ? "下一页" : "Next"}</button>
         </header>
-        <Rows {...{generation, name, zh, index}} table={info.table} items={data.items}/>
+        <Rows {...{publicKeyHex, name, zh, index}} table={info.table} items={data.items}/>
       </>}
     </Load>
   </>;
 }
 
-function Rows({generation, name, zh, index, table, items}: Database & {index: string; table: string; items: Row[]}) {
+function Rows({publicKeyHex, name, zh, index, table, items}: Database & {index: string; table: string; items: Row[]}) {
   const [selected, select] = useState(-1);
   return <div className="dbx-rows">
     {items.map((row,i) => <div key={i}>
       <button aria-expanded={selected === i} onClick={() => select(selected === i ? -1 : i)}>
         {selected === i ? "▾ " : "▸ "}{index && JSON.stringify(row.key) + " → "}{JSON.stringify(row.primary)}
       </button>
-      {selected === i && <Load zh={zh} read={() => detail(generation, name, table, row.primary)}>{value =>
+      {selected === i && <Load zh={zh} read={() => detail(publicKeyHex, name, table, row.primary)}>{value =>
         value === undefined ? <p>{zh ? "记录已删除" : "Record deleted"}</p> : <>
           <pre>{format(value)}</pre>
           <button onClick={() => {

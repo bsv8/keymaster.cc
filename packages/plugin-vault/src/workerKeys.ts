@@ -11,7 +11,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { wireSignatureDigest, type WireKind } from "bitfs-protocol";
 
 export interface VaultWorkerKeyPorts {
-  session(): { vaultStatus: string; sessionEpoch: string; activePublicKeyHex?: string; runGeneration: string };
+  session(): { vaultStatus: string; runGeneration: string; activePublicKeyHex?: string };
   storage: { ready(): boolean; token(): object | undefined; unavailable(message: string): Error };
   /** 签名记录仓储（可选）：装配层按当前代次提供本插件库连接。 */
   signatureRecords?(): import("./signatureRecordRepository.js").SignatureRecordRepository | undefined;
@@ -28,7 +28,7 @@ export function createVaultWorkerKeys(ports: VaultWorkerKeyPorts) {
   const vaultKeySession = createWorkerKeySession(() => ({
     unlocked: ports.session().vaultStatus === "unlocked",
     publicKeyHex: ports.session().activePublicKeyHex,
-    sessionEpoch: ports.session().sessionEpoch,
+    runGeneration: ports.session().runGeneration,
   }));
 
   function replaceActivePrivateKey(next: Uint8Array | undefined): void { vaultKeySession.replace(next); }
@@ -47,12 +47,12 @@ export function createVaultWorkerKeys(ports: VaultWorkerKeyPorts) {
 
   const setCoordinatorActiveKeySummary = workerIdentityProjection.setSummary;
 
-  function assertActiveWalletIdentity(publicKeyHex?: string, sessionEpoch?: string): void {
+  function assertActiveWalletIdentity(publicKeyHex?: string, runGeneration?: string): void {
     const session = ports.session();
     if (ports.session().vaultStatus !== "unlocked" || !ports.session().activePublicKeyHex
       || (publicKeyHex !== undefined && publicKeyHex.toLowerCase() !== session.activePublicKeyHex?.toLowerCase())
-      || (sessionEpoch !== undefined && sessionEpoch !== ports.session().sessionEpoch)) throw new Error("Wallet identity is stale");
-    vaultKeySession.assert(publicKeyHex, sessionEpoch);
+      || (runGeneration !== undefined && runGeneration !== ports.session().runGeneration)) throw new Error("Wallet identity is stale");
+    vaultKeySession.assert(publicKeyHex, runGeneration);
   }
 
   const workerSessionCryptoFactory = createWorkerActiveKeyCryptoFactory({
@@ -90,7 +90,7 @@ export function createVaultWorkerKeys(ports: VaultWorkerKeyPorts) {
       assertActiveWalletIdentity(input.publicKeyHex);
       return { publicKeyHex: input.publicKeyHex, format: "compact" as const, signature: signature.slice().buffer as ArrayBuffer };
     },
-    sessionEpoch: () => ports.session().sessionEpoch,
+    runGeneration: () => ports.session().runGeneration,
     keySession: {
       assert: assertActiveWalletIdentity,
       signApplicationDigests: vaultKeySession.signApplicationDigests,

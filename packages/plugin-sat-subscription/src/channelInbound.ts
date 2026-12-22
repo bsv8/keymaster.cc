@@ -10,12 +10,12 @@ import type { ChannelOperationDependencies } from "./channelOperationExecutor.js
 import type { createChannelProtocolRelations } from "./channelProtocolRelations.js";
 
 export interface ChannelInboundDependencies<R extends ChannelPublicationPort> {
-  session(): { sessionEpoch: string; activePublicKeyHex?: string; vaultStatus: string };
+  session(): { runGeneration: string; activePublicKeyHex?: string; vaultStatus: string };
   runtime(): R | undefined;
   relations: ReturnType<typeof createChannelProtocolRelations>;
   openPrivate(event: SatIncomingPublish, owner: string, epoch: string): Promise<VerifiedPrivateMessage>;
   publishPrivate: ChannelOperationDependencies<R>["publishPrivate"];
-  emitPrivate(event: Omit<ChannelPrivateMessageEvent, "type" | "sessionEpoch">): void;
+  emitPrivate(event: Omit<ChannelPrivateMessageEvent, "type" | "runGeneration">): void;
   emitPublic(event: { channel: string; publisherPublicKeyHex: string; messageId: string; content: JSONValue; issuedAtMs?: number; expiresAtMs?: number; digestHex?: string; rawMessage?: Uint8Array }): void;
   routeSignal(body: WebRTCSignalV1Body, opened: VerifiedPrivateMessage, seedHashHex?: string): Promise<void>;
   hashRequestSeen(request: VerifiedHashRequest): Promise<void>;
@@ -45,12 +45,12 @@ async function handleIncomingChannelPublish(event: SatIncomingPublish): Promise<
   pruneChannelProtocolRelations();
   try {
     const owner = initialSession.activePublicKeyHex;
-    const ownerSessionEpoch = initialSession.sessionEpoch;
+    const ownerRunGeneration = initialSession.runGeneration;
     const ownerInbox = inboxChannel(parsePublicKey(owner));
     if (event.channel === ownerInbox) {
-      const opened = await deps.openPrivate(event, owner, ownerSessionEpoch);
+      const opened = await deps.openPrivate(event, owner, ownerRunGeneration);
       if (deps.session().vaultStatus !== "unlocked"
-        || deps.session().sessionEpoch !== ownerSessionEpoch
+        || deps.session().runGeneration !== ownerRunGeneration
         || deps.session().activePublicKeyHex !== owner) {
         return;
       }
@@ -82,7 +82,7 @@ async function handleIncomingChannelPublish(event: SatIncomingPublish): Promise<
             await deps.routeSignal(webrtcBody, opened);
           }
           const current = deps.session();
-          if (current.vaultStatus !== "unlocked" || current.sessionEpoch !== ownerSessionEpoch || current.activePublicKeyHex !== owner) return;
+          if (current.vaultStatus !== "unlocked" || current.runGeneration !== ownerRunGeneration || current.activePublicKeyHex !== owner) return;
           deps.emitPrivate({ channel: opened.channel, publisherPublicKeyHex: opened.from_public_key, messageId: opened.message_id, protocol: opened.protocol, content: webrtcBody as unknown as import("@keymaster/contracts").JSONValue, rawEnvelope: event.contentJson.slice(), issuedAtMs: opened.issued_at_ms, expiresAtMs: opened.expires_at_ms, digestHex: opened.digest });
           return;
         }

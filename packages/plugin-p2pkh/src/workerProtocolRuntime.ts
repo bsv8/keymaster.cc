@@ -31,7 +31,7 @@ export async function readWorkerProtocolProtection(connection: SqliteDomainClien
   const live = submissions.filter((row) => !(Array.isArray(row.protectedClaimIds) && row.protectedClaimIds.some((id) => typeof id === "string" && id.endsWith(":forum"))));
   const ids = new Set(live.filter(row => row.publicKeyHex.toLowerCase() === owner.toLowerCase() && row.network === network).map(row => row.id));
   // 只按 byState 索引取 active/isolated claim，不全表扫描后过滤。
-  const claims = await repository.listClaimsByState(["active", "isolated"]);
+  const claims = await repository.listClaimsByState(network, ["active", "isolated"]);
   const claimed = claims.filter(row => ids.has(row.submissionId) && row.publicKeyHex.toLowerCase() === owner.toLowerCase() && row.network === network && (row.state === "active" || row.state === "isolated"))
     .map(row => ({
       txid: row.txid, vout: row.vout, network: row.network, publicKeyHex: row.publicKeyHex,

@@ -43,7 +43,11 @@ export function createBusinessFeatureRegistry(): BusinessFeatureRegistry {
     unregisterDomain(id) {
       const record = domains.get(id);
       if (!record) throw new Error(`Business domain id "${id}" is not registered`);
-      for (const feature of domainFeatures(id)) if (feature.ownerPluginId === record.ownerPluginId) features.delete(feature.id);
+      // 只删域声明自带（register 时传入）的特性；registerFeature 单独注册的
+      // 特性由其自身注销清理负责——若域注销连带删除它，随后的独立注销会
+      // 以“未注册”误报中断整轮 teardown（如真实锁定后的身份重建）。
+      const declared = new Set(record.domain.features.map((feature) => feature.id));
+      for (const feature of domainFeatures(id)) if (feature.ownerPluginId === record.ownerPluginId && declared.has(feature.id)) features.delete(feature.id);
       domains.delete(id); notify();
     },
     listDomains: () => [...domains.values()].map(record => ({ ...record.domain, features: domainFeatures(record.domain.id) })).sort(order),

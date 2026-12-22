@@ -7,7 +7,7 @@ import type { P2pkhPaymentLookupInput, P2pkhPaymentLookupResult } from "./p2pkhP
 //   - 所有 Keymaster 主页面 tab 共享同一个 SharedWorker 中的 Vault 会话
 //   - 私钥只在 Worker 内存中，永不离开
 //   - 删除所有多 tab 竞争机制（leader 选举、BroadcastChannel 等）
-//   - sessionEpoch 是每个异步操作的世代栅栏
+//   - runGeneration 是每个异步操作的世代栅栏
 //
 // 施工单 001：signDigest 操作必须携带 format 字段
 
@@ -55,11 +55,15 @@ import type { WindowP2pExecutorError } from "./windowP2pExecutor.js";
 import type { KeymasterScopeKind } from "./keymasterLifecycle.js";
 
 // ============================================================
-// 1. Session Epoch
+// 1. Run Generation
 // ============================================================
 
-/** 会话世代标识符。每次 unlock、lock、Worker 重建均变更。 */
-export type SessionEpoch = string;
+/**
+ * 统一运行代次：Worker 启动/重启、创建/导入/冷启动解锁成功、退出当前钱包、
+ * 运行终止、重置或身份替换时换代；遮罩与解除、改密、改名、共享同一 Worker
+ * 的标签页加入或刷新不换代。只比较相等性，不表达先后或持久归属。
+ */
+export type RunGeneration = string;
 
 /** Coordinator 全局状态。 */
 export type CoordinatorVaultStatus =
@@ -169,7 +173,7 @@ export interface CoordinatorWorkerUnitSnapshot {
   /** owner-session 单元的当前 owner；root/storage 单元不填写。 */
   ownerPublicKeyHex?: string;
   /** owner-session 单元绑定的当前会话世代。 */
-  sessionEpoch?: SessionEpoch;
+  runGeneration?: RunGeneration;
   /** 启动失败的脱敏诊断文本；仅诊断用，判定一律看 `reasons`。 */
   error?: string;
 }
@@ -203,10 +207,15 @@ export type WalletCoordinatorControl =
   /** 原样导出加密 KeyHold；不是完整钱包备份。 */
   | { type: "export-key-hold"; recovery?: true }
   /** 重置钱包：先撤销授权，再按清理意图逐库删除全部插件数据。 */
-  | { type: "reset-wallet"; confirmationLabel: string; recovery?: "keep-wallet" | "all" };
+  | { type: "reset-wallet"; confirmationLabel: string; recovery?: "keep-wallet" | "all" }
+  /**
+   * 退出当前钱包：只移除当前 Key 与启动绑定并终止当前运行，业务数据按
+   * 网络与公钥保留在原业务库；不导出私钥，不删除任何业务存储。
+   */
+  | { type: "exit-wallet" };
 
 export type CoordinatorClientRequestWithStorage =
-  | { kind: "wallet.control"; clientId: string; requestId: string; control: WalletCoordinatorControl; expectedSessionEpoch: SessionEpoch }
+  | { kind: "wallet.control"; clientId: string; requestId: string; control: WalletCoordinatorControl; expectedRunGeneration: RunGeneration }
   | { kind: "disconnect"; clientId: string; requestId: string };
 
 /** MSFile 设置/App 策略真值在 Coordinator；页面只通过 control RPC 读写。 */
@@ -304,19 +313,19 @@ export type CoordinatorMsFileData =
   | { type: "read-block"; grantId?: string; sourceId: string; seedHashHex: string; blockHashHex: string };
 
 export type CoordinatorClientRequestWithMsfile =
-  | { kind: "msfile.grant"; clientId: string; requestId: string; context: MsFileConnectAppContext; expectedSessionEpoch: SessionEpoch }
-  | { kind: "msfile.control"; clientId: string; requestId: string; control: CoordinatorMsFileControl; expectedSessionEpoch: SessionEpoch }
-  | { kind: "msfile.data"; clientId: string; requestId: string; data: CoordinatorMsFileData; expectedSessionEpoch: SessionEpoch }
+  | { kind: "msfile.grant"; clientId: string; requestId: string; context: MsFileConnectAppContext; expectedRunGeneration: RunGeneration }
+  | { kind: "msfile.control"; clientId: string; requestId: string; control: CoordinatorMsFileControl; expectedRunGeneration: RunGeneration }
+  | { kind: "msfile.data"; clientId: string; requestId: string; data: CoordinatorMsFileData; expectedRunGeneration: RunGeneration }
   | { kind: "msfile.cancel"; clientId: string; requestId: string; targetRequestId: string }
   | { kind: "disconnect"; clientId: string; requestId: string }
-  | { kind: "msfile.session.abort"; clientId: string; requestId: string; walletPublicKeyHex: string; expectedSessionEpoch: SessionEpoch };
+  | { kind: "msfile.session.abort"; clientId: string; requestId: string; walletPublicKeyHex: string; expectedRunGeneration: RunGeneration };
 
 /* ============== Window P2P executor（公共网络基础能力） ============== */
 
 /** Window executor lease 的权威快照；私钥永远不在此结果中。 */
 export interface WindowP2pExecutorLease {
   leaseId: string;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   activePublicKeyHex: string;
 }
 
@@ -324,7 +333,7 @@ export interface WindowP2pExecutorLease {
 export interface WindowP2pNoiseSignRequest {
   leaseId: string;
   /** 发起请求时观察到的会话世代，用于 lock/key switch 栅栏。 */
-  expectedSessionEpoch: SessionEpoch;
+  expectedRunGeneration: RunGeneration;
   noiseStaticPublicKey: ArrayBuffer;
 }
 
@@ -332,7 +341,7 @@ export interface WindowP2pNoiseSignRequest {
 export interface WindowP2pPeerRecordSignRequest {
   leaseId: string;
   /** 发起请求时观察到的会话世代，用于 lock/key switch 栅栏。 */
-  expectedSessionEpoch: SessionEpoch;
+  expectedRunGeneration: RunGeneration;
   peerId: string;
   addresses: string[];
   /** 合法 uint64 的十进制字符串，避免 JSON number 精度损失。 */
@@ -352,7 +361,7 @@ export interface WindowP2pIdentitySignResult {
 export type WindowNetworkDomain = "bitfs" | "sat-subscription";
 
 export type CoordinatorClientRequestWithWindowP2pExecutor =
-  | { kind: "window-p2p.executor.acquire"; clientId: string; requestId: string; ownerPublicKeyHex: string; expectedSessionEpoch: SessionEpoch; network?: WindowNetworkDomain; /** 生产 executor 的专用双工 RPC 端口。 */ executorPort?: MessagePort }
+  | { kind: "window-p2p.executor.acquire"; clientId: string; requestId: string; ownerPublicKeyHex: string; expectedRunGeneration: RunGeneration; network?: WindowNetworkDomain; /** 生产 executor 的专用双工 RPC 端口。 */ executorPort?: MessagePort }
   | { kind: "window-p2p.executor.release"; clientId: string; requestId: string; leaseId: string }
   | ({ kind: "window-p2p.executor.identity.sign-noise"; clientId: string; requestId: string } & WindowP2pNoiseSignRequest)
   | ({ kind: "window-p2p.executor.identity.sign-peer-record"; clientId: string; requestId: string } & WindowP2pPeerRecordSignRequest);
@@ -361,38 +370,38 @@ export type CoordinatorClientRequest =
   | CoordinatorClientRequestWithStorage
   | CoordinatorClientRequestWithMsfile
   | CoordinatorClientRequestWithWindowP2pExecutor
-  | { kind: "sat.operation"; clientId: string; requestId: string; operation: CoordinatorSatOperation; expectedSessionEpoch: SessionEpoch }
-  | { kind: "channel.operation"; clientId: string; requestId: string; operation: CoordinatorChannelOperation; expectedSessionEpoch: SessionEpoch }
+  | { kind: "sat.operation"; clientId: string; requestId: string; operation: CoordinatorSatOperation; expectedRunGeneration: RunGeneration }
+  | { kind: "channel.operation"; clientId: string; requestId: string; operation: CoordinatorChannelOperation; expectedRunGeneration: RunGeneration }
   /** 取消当前端口发起的 Channel 请求；服务端按真实端口身份定位目标。 */
   | { kind: "channel.cancel"; clientId: string; requestId: string; targetRequestId: string }
   | ({ kind: "hello"; clientId: string; requestId: string; /** Coordinator 服务桥的专用双工端口。 */ servicePort?: MessagePort }
     | { kind: "subscribe"; clientId: string; requestId: string; topics: CoordinatorTopic[] }
-    | { kind: "unlock"; clientId: string; requestId: string; password: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "lock"; clientId: string; requestId: string; expectedSessionEpoch: SessionEpoch;  }
-    | { kind: "vault.operation"; clientId: string; requestId: string; operation: CoordinatorVaultOperation; expectedSessionEpoch: SessionEpoch }
-    | { kind: "crypto"; clientId: string; requestId: string; operation: CoordinatorCryptoOperation; expectedSessionEpoch: SessionEpoch }
-    | { kind: "background.run-now"; clientId: string; requestId: string; taskId: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "background.trigger"; clientId: string; requestId: string; taskId: string; reason: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "background.cancel"; clientId: string; requestId: string; taskId: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "background.cancel-by-key"; clientId: string; requestId: string; networkIdentity: NetworkIdentity; expectedSessionEpoch: SessionEpoch }
-    | { kind: "background.settings.update"; clientId: string; requestId: string; settings: CoordinatorBackgroundSyncSettings; expectedSessionEpoch: SessionEpoch }
-    | { kind: "background.settings.reset"; clientId: string; requestId: string; taskId?: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "autolock.settings.update"; clientId: string; requestId: string; settings: AutoLockSettings; expectedSessionEpoch: SessionEpoch }
-    | { kind: "autolock.settings.reset"; clientId: string; requestId: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "chain.fee-policy.update"; clientId: string; requestId: string; policy: ChainFeePolicy; expectedSessionEpoch: SessionEpoch }
-    | { kind: "chain.fee-policy.reset"; clientId: string; requestId: string; network?: "main" | "test"; expectedSessionEpoch: SessionEpoch }
-    | { kind: "settings.resetAll"; clientId: string; requestId: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.provider-config.get"; clientId: string; requestId: string; providerId: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.provider-config.update"; clientId: string; requestId: string; providerId: string; config: P2pkhProviderConfig; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.provider-config.reset"; clientId: string; requestId: string; providerId: string; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.utxos.get"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.utxos.refresh"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.broadcast"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; submissionId: string; submission?: P2pkhBroadcastSubmission; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.payment.status"; clientId: string; requestId: string; input: P2pkhPaymentLookupInput; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.transfer.execute"; clientId: string; requestId: string; input: P2pkhTransferPrepareInput; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.transfer.prepare"; clientId: string; requestId: string; input: P2pkhTransferPrepareInput; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.transfer.submit"; clientId: string; requestId: string; input: P2pkhTransferSubmitInput; expectedSessionEpoch: SessionEpoch }
-    | { kind: "p2pkh.protocol.command"; clientId: string; requestId: string; input: import("./protocolSpendRpc.js").P2pkhProtocolCommand; expectedSessionEpoch: SessionEpoch }
+    | { kind: "unlock"; clientId: string; requestId: string; password: string; expectedRunGeneration: RunGeneration }
+    | { kind: "lock"; clientId: string; requestId: string; expectedRunGeneration: RunGeneration;  }
+    | { kind: "vault.operation"; clientId: string; requestId: string; operation: CoordinatorVaultOperation; expectedRunGeneration: RunGeneration }
+    | { kind: "crypto"; clientId: string; requestId: string; operation: CoordinatorCryptoOperation; expectedRunGeneration: RunGeneration }
+    | { kind: "background.run-now"; clientId: string; requestId: string; taskId: string; expectedRunGeneration: RunGeneration }
+    | { kind: "background.trigger"; clientId: string; requestId: string; taskId: string; reason: string; expectedRunGeneration: RunGeneration }
+    | { kind: "background.cancel"; clientId: string; requestId: string; taskId: string; expectedRunGeneration: RunGeneration }
+    | { kind: "background.cancel-by-key"; clientId: string; requestId: string; networkIdentity: NetworkIdentity; expectedRunGeneration: RunGeneration }
+    | { kind: "background.settings.update"; clientId: string; requestId: string; settings: CoordinatorBackgroundSyncSettings; expectedRunGeneration: RunGeneration }
+    | { kind: "background.settings.reset"; clientId: string; requestId: string; taskId?: string; expectedRunGeneration: RunGeneration }
+    | { kind: "autolock.settings.update"; clientId: string; requestId: string; settings: AutoLockSettings; expectedRunGeneration: RunGeneration }
+    | { kind: "autolock.settings.reset"; clientId: string; requestId: string; expectedRunGeneration: RunGeneration }
+    | { kind: "chain.fee-policy.update"; clientId: string; requestId: string; policy: ChainFeePolicy; expectedRunGeneration: RunGeneration }
+    | { kind: "chain.fee-policy.reset"; clientId: string; requestId: string; network?: "main" | "test"; expectedRunGeneration: RunGeneration }
+    | { kind: "settings.resetAll"; clientId: string; requestId: string; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.provider-config.get"; clientId: string; requestId: string; providerId: string; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.provider-config.update"; clientId: string; requestId: string; providerId: string; config: P2pkhProviderConfig; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.provider-config.reset"; clientId: string; requestId: string; providerId: string; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.utxos.get"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.utxos.refresh"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.broadcast"; clientId: string; requestId: string; ownerPublicKeyHex: string; network: "main" | "test"; submissionId: string; submission?: P2pkhBroadcastSubmission; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.payment.status"; clientId: string; requestId: string; input: P2pkhPaymentLookupInput; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.transfer.execute"; clientId: string; requestId: string; input: P2pkhTransferPrepareInput; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.transfer.prepare"; clientId: string; requestId: string; input: P2pkhTransferPrepareInput; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.transfer.submit"; clientId: string; requestId: string; input: P2pkhTransferSubmitInput; expectedRunGeneration: RunGeneration }
+    | { kind: "p2pkh.protocol.command"; clientId: string; requestId: string; input: import("./protocolSpendRpc.js").P2pkhProtocolCommand; expectedRunGeneration: RunGeneration }
     | { kind: "activity"; clientId: string });
 
 /** Coordinator 订阅主题。 */
@@ -403,7 +412,7 @@ export interface CoordinatorMsFileStateEvent {
   topic: "msfile.state";
   type: "msfile.state.changed";
   msfileRevision: number;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   status: MsFileServiceStatus;
   /** 单个媒体 Session 的 Block 读取并发数。 */
   mediaBlockReadConcurrency: number;
@@ -476,7 +485,7 @@ export type CoordinatorCommandAck =
 /** RPC 响应。 */
 export interface CoordinatorResponse {
   requestId: string;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   ack: CoordinatorCommandAck;
   cryptoResult?: CoordinatorCryptoResult;
   operationResult?: unknown;
@@ -494,7 +503,7 @@ export type CoordinatorTransportFailure = {
 export type CoordinatorCommandResult = CoordinatorCommandAck | CoordinatorTransportFailure;
 
 export type CoordinatorValueResult<T> =
-  | { status: "ok"; value: T; sessionEpoch: SessionEpoch }
+  | { status: "ok"; value: T; runGeneration: RunGeneration }
   | Exclude<CoordinatorCommandResult, { status: "ok" }>;
 
 /** Crypto 操作结果。 */
@@ -527,7 +536,7 @@ export interface CoordinatorChannelStateEvent {
   type: "channel.message.received" | "channel.subscription.changed";
   /** 事件序号，用于跨 Tab 去重和乱序防护。 */
   channelRevision: number;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   subscriptionStatus?: ChannelSubscriptionStatus;
   /** 新订阅者的原子物理状态快照；live 事件通常只携带 subscriptionStatus。 */
   subscriptionStatuses?: ChannelSubscriptionStatus[];
@@ -550,7 +559,7 @@ export interface CoordinatorChainFeeEvent {
   topic: "chain.fees";
   type: "chain.fees.changed";
   chainFeeRevision: number;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   chainFees: ChainFeeSnapshots;
 }
 
@@ -559,7 +568,7 @@ export interface CoordinatorChainHeightEvent {
   type: "chain.height.changed";
   /** 事件序号，用于跨 Tab 去重和乱序防护。 */
   chainHeightRevision: number;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   /** 产生该快照的网络读数；`available=false` 表示还没有成功读取过。 */
   chainHeight: ChainHeightSnapshot;
 }
@@ -570,10 +579,8 @@ export interface CoordinatorStorageStateEvent {
   storageRevision: number;
   /** Aggregate pending I/O only; no paths, contents or activity history. */
   activity?: { reads: number; writes: number };
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   status: StorageRuntimeControllerStatus;
-  /** 当前钱包身份世代；重置后变化，各 Tab 据此使旧授权失效。 */
-  walletGeneration?: string;
   /** 旧 Coordinator 尚未释放最终 I/O；只能等待后显式重试，禁止强制接管。 */
   authorityRecovery?: CoordinatorAuthorityRecovery;
   summary: StorageRuntimeSummary | null;
@@ -590,16 +597,12 @@ export interface SessionStateEvent {
   topic: "session.state";
   type: "session.state.changed";
   sessionRevision: number;
-  sessionEpoch: SessionEpoch;
   /**
-   * Worker 运行世代；Worker 重启后变化。
-   *
-   * 纯本地钱包没有跨浏览器 Key 锁，授权句柄靠这个值绑定本次运行：重启后
-   * 旧 grant、锁与未完成任务的迟到结果全部失效。
+   * 统一运行代次；Worker 启动/重启、建立或终止钱包运行、重置、退出或身份
+   * 替换时变化，遮罩、改密、改名不变化。旧运行的句柄、请求与迟到结果在
+   * 复核时因不等而失效。持久业务归属只看网络与公钥，不看此值。
    */
-  runGeneration: string;
-  /** 当前钱包身份世代；重置后变化，即使重新导入同一私钥也不同。 */
-  walletGeneration?: string;
+  runGeneration: RunGeneration;
   cause:
     | "bootstrap"
     | "initialize"
@@ -608,6 +611,7 @@ export interface SessionStateEvent {
     | "change-password"
     | "rename-key"
     | "reset-wallet"
+    | "exit-wallet"
     | "autolock-settings"
     | "storage-owner";
   vaultStatus: CoordinatorVaultStatus;
@@ -627,7 +631,7 @@ export interface SessionStateEvent {
 export interface BackgroundSnapshotEvent {
   topic: "background.snapshot";
   type: "background.snapshot.changed";
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   backgroundSnapshotRevision: number;
   snapshots: CoordinatorTaskSnapshot[];
   /** 同步管理设置；快照事件携带它以便页面无需额外 RPC 即可读取。 */
@@ -642,14 +646,14 @@ export interface CoordinatorWorkerUnitStateEvent {
   authorityInstanceId: string;
   /** Worker 单元快照的单调修订号；旧 revision 不能覆盖新实例。 */
   workerUnitRevision: number;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   units: CoordinatorWorkerUnitPublicSnapshot[];
 }
 
 export interface AssetDataChangedEvent {
   topic: "asset.data-changed";
   type: "asset.data-changed";
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   providerId: string;
   publicKeyHex: string;
   assetDataRevision: number;
@@ -663,7 +667,7 @@ export interface CoordinatorTopicBaseline {
   topic: CoordinatorTopic;
   baselineRevision: number;
   snapshot: SessionStateEvent | BackgroundSnapshotEvent | CoordinatorChainFeeEvent | CoordinatorChainHeightEvent | AssetDataChangedEvent | CoordinatorStorageStateEvent | CoordinatorMsFileStateEvent | CoordinatorSatStateEvent | CoordinatorChannelStateEvent | CoordinatorWorkerUnitStateEvent;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
 }
 
 export interface CoordinatorSubscribeTopicsResult {
@@ -686,15 +690,12 @@ export interface CoordinatorBootstrapSnapshot {
   /** SharedWorker 启动身份；意图命令必须绑定此值。 */
   authorityInstanceId: string;
   /**
-   * Worker 运行世代；Worker 重启后变化，使上一次运行的授权失效。
-   *
-   * 单 Key 本地存储后，页面不再传递 `authorityInstanceId` 之外的运行凭据，
-   * 插件句柄与 grant 都绑定这个值。
+   * 统一运行代次；随钱包运行建立/终止与 Worker 重启变化，插件句柄与 grant
+   * 都绑定这个值。尚未建立钱包运行的启动占位值不得签发权限。
    */
-  runGeneration: string;
-  /** 构建产物不可变身份；生产证据、部署交接和 Worker 升级必须绑定同一值。 */
+  runGeneration: RunGeneration;
+  /** 构建产物不可变身份（代码代次）；生产证据、部署交接和 Worker 升级必须绑定同一值。 */
   buildId?: string;
-  sessionEpoch: SessionEpoch;
   vaultStatus: CoordinatorVaultStatus;
   /** 唯一钱包 Key；未初始化或锁定时省略。 */
   activePublicKeyHex?: string;
@@ -709,8 +710,6 @@ export interface CoordinatorBootstrapSnapshot {
   scheduleSettings: CoordinatorBackgroundSyncSettings;
   /** 自动锁定超时毫秒；0 = 永不。缺省 5 分钟。 */
   autoLockTimeoutMs?: number;
-  /** 当前钱包身份世代；重置后变化，各 Tab 据此使旧授权失效。 */
-  walletGeneration?: string;
   /** 插件产品启用意图；不代表运行单元已经启动。 */
   /**
    * 当前 Coordinator 选择的 storage-I/O peer 脱敏投影；只含框架
@@ -736,7 +735,7 @@ export interface CoordinatorBootstrapSnapshot {
  */
 export interface CoordinatorSessionBinding {
   peerGeneration: number;
-  sessionEpoch: SessionEpoch;
+  runGeneration: RunGeneration;
   leaseId: string;
 }
 
@@ -777,7 +776,7 @@ export interface SessionCoordinatorClient {
   getConnectionState(): CoordinatorConnectionState;
   getBootstrapSnapshot(): CoordinatorBootstrapSnapshot;
   /** 返回当前会话代际；异步插件操作完成后用它判断结果是否仍属于原会话。 */
-  getSessionEpoch(): SessionEpoch;
+  getRunGeneration(): RunGeneration;
   /** 返回当前 active owner；异步插件操作完成后用它判断 owner 是否仍一致。 */
   getActivePublicKeyHex(): string | undefined;
   /** 读取 Coordinator 广播的最新链高度快照；纯内存读取，不会发起网络请求。 */
@@ -808,8 +807,8 @@ export interface SessionCoordinatorClient {
   msfileSessionAbort(walletPublicKeyHex: string): Promise<CoordinatorCommandResult>;
   windowP2pExecutorAcquire(ownerPublicKeyHex: string, executorPort?: MessagePort, network?: WindowNetworkDomain): Promise<CoordinatorValueResult<WindowP2pExecutorLease>>;
   windowP2pExecutorRelease(leaseId: string): Promise<CoordinatorCommandResult>;
-  windowP2pExecutorSignNoiseStaticKey(request: Omit<WindowP2pNoiseSignRequest, "expectedSessionEpoch"> & { expectedSessionEpoch?: SessionEpoch }, signal?: AbortSignal): Promise<CoordinatorValueResult<WindowP2pIdentitySignResult>>;
-  windowP2pExecutorSignPeerRecord(request: Omit<WindowP2pPeerRecordSignRequest, "expectedSessionEpoch"> & { expectedSessionEpoch?: SessionEpoch }, signal?: AbortSignal): Promise<CoordinatorValueResult<WindowP2pIdentitySignResult>>;
+  windowP2pExecutorSignNoiseStaticKey(request: Omit<WindowP2pNoiseSignRequest, "expectedRunGeneration"> & { expectedRunGeneration?: RunGeneration }, signal?: AbortSignal): Promise<CoordinatorValueResult<WindowP2pIdentitySignResult>>;
+  windowP2pExecutorSignPeerRecord(request: Omit<WindowP2pPeerRecordSignRequest, "expectedRunGeneration"> & { expectedRunGeneration?: RunGeneration }, signal?: AbortSignal): Promise<CoordinatorValueResult<WindowP2pIdentitySignResult>>;
   /** 调用 SharedWorker 唯一 SatSubscription runtime；页面不直接持有 Sat K-V/连接。 */
   satOperation(operation: CoordinatorSatOperation, signal?: AbortSignal): Promise<CoordinatorValueResult<unknown>>;
   /** 调用 SharedWorker 唯一 Channel runtime；页面不直接持有 Sat K-V/连接或私钥。 */
@@ -850,7 +849,7 @@ export interface SessionCoordinatorClient {
 
 /** Coordinator 的共同只读/生命周期面。插件只能拿到自己的扩展接口。 */
 export type CoordinatorSessionControl = Pick<SessionCoordinatorClient,
-  "connect" | "getIsConnected" | "getConnectionState" | "getBootstrapSnapshot" | "getSessionEpoch" |
+  "connect" | "getIsConnected" | "getConnectionState" | "getBootstrapSnapshot" | "getRunGeneration" |
   "getActivePublicKeyHex" | "getChainFeeSnapshots" | "getChainHeightSnapshot" | "subscribeTopic" | "sendActivity"
 >;
 
