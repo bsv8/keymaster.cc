@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { coordinatorReleasePlugin } from "./scripts/vite-coordinator-release";
+import { sandboxCarrierDocument } from "keymaster-sandbox";
 
 const bitfsSource = realpathSync(new URL("./packages/plugin-msfile/node_modules/keymaster-bitfs", import.meta.url));
 const appVersion = appPackage.version;
@@ -34,7 +35,6 @@ const connectPrivateGrant = randomBytes(32).toString("hex");
 function msFilePreviewHeaders(): Plugin {
   const applyCarrierHeader = (request: { url?: string }, response: { setHeader: (name: string, value: string) => void }) => {
     if (request.url?.split("?", 1)[0] === "/sandbox-carrier.html") {
-      response.setHeader("Content-Security-Policy", "frame-src 'none'");
       response.setHeader("Cache-Control", "no-cache");
     }
   };
@@ -45,10 +45,13 @@ function msFilePreviewHeaders(): Plugin {
     },
     configurePreviewServer(server) {
       server.middlewares.use((request, response, next) => {
-        response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
-        response.setHeader("X-Frame-Options", "DENY");
-        applyCarrierHeader(request, response);
         const pathname = request.url?.split("?", 1)[0];
+        // 承载页必须能被钱包同源嵌入：全局 frame-ancestors/XFO 不适用于该路径（其单列响应头见 applyCarrierHeader 与 sandboxCarrierPlugin）。
+        if (pathname !== "/sandbox-carrier.html") {
+          response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+          response.setHeader("X-Frame-Options", "DENY");
+        }
+        applyCarrierHeader(request, response);
         if (pathname === "/msfile-media-sw.js") {
           response.setHeader("Content-Type", "application/javascript; charset=utf-8");
           response.setHeader("Service-Worker-Allowed", "/");
@@ -56,6 +59,38 @@ function msFilePreviewHeaders(): Plugin {
         }
         next();
       });
+    },
+  };
+}
+
+/** 沙箱承载页由所安装的 keymaster-sandbox 生成，避免静态副本与 Loader 版本漂移。
+ *  HTTP 头只限制同源嵌入（frame-ancestors 'self'），内层导航由页内 CSP meta 约束；不扩大到普通页面。 */
+function sandboxCarrierPlugin(): Plugin {
+  const serveCarrier = (
+    request: { url?: string },
+    response: { setHeader: (name: string, value: string) => void; end: (chunk?: string) => void },
+    next: () => void,
+  ) => {
+    if (request.url?.split("?", 1)[0] === "/sandbox-carrier.html") {
+      response.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+      response.setHeader("X-Frame-Options", "SAMEORIGIN");
+      response.setHeader("Cache-Control", "no-cache");
+      response.setHeader("Content-Type", "text/html; charset=utf-8");
+      response.end(sandboxCarrierDocument());
+      return;
+    }
+    next();
+  };
+  return {
+    name: "keymaster-sandbox-carrier",
+    configureServer(server) {
+      server.middlewares.use(serveCarrier);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(serveCarrier);
+    },
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "sandbox-carrier.html", source: sandboxCarrierDocument() });
     },
   };
 }
@@ -88,6 +123,7 @@ export default defineConfig({
     coordinatorReleasePlugin(),
     injectAppVersionMeta(),
     msFilePreviewHeaders(),
+    sandboxCarrierPlugin(),
   ],
   build: {
     rollupOptions: {

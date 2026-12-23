@@ -105,6 +105,9 @@ importers:
       keymaster-multisig-pool:
         specifier: ^1.5.0
         version: 1.5.0
+      keymaster-sandbox:
+        specifier: file:../KeymasterSandbox
+        version: file:../KeymasterSandbox
       lucide-react:
         specifier: ^0.468.0
         version: 0.468.0(react@18.3.1)
@@ -301,6 +304,9 @@ importers:
       keymaster-multisig-pool:
         specifier: 1.5.0
         version: 1.5.0
+      keymaster-sandbox:
+        specifier: file:../../../KeymasterSandbox
+        version: file:../KeymasterSandbox
       lucide-react:
         specifier: ^0.468.0
         version: 0.468.0(react@18.3.1)
@@ -2174,6 +2180,10 @@ packages:
   keymaster-multisig-pool@4.0.0:
     resolution: {integrity: sha512-/74xS1It1qMd2M6atx9gwCefhjHhXWjHUgV4MX018JuKEe6LcwNj6ryHxXeozqf3PpnK7CzXMyh1Whbm9kGVVQ==}
     engines: {node: '>=18.0.0'}
+
+  keymaster-sandbox@file:../KeymasterSandbox:
+    resolution: {directory: ../KeymasterSandbox, type: directory}
+    engines: {node: '>=20.19'}
 
   keymaster-trade-scheduler@0.5.0:
     resolution: {integrity: sha512-VGBXH8g0mQFeDIWmJUkMJKoCONqsmeBPaXw7M3sV65F5EPxW0LYG2vlWqj9yGggSOv/0PXIg7Ar0zADi50O2vQ==}
@@ -4966,6 +4976,8 @@ snapshots:
   keymaster-multisig-pool@4.0.0:
     dependencies:
       '@bsv/sdk': 2.1.7
+
+  keymaster-sandbox@file:../KeymasterSandbox: {}
 
   keymaster-trade-scheduler@0.5.0: {}
 

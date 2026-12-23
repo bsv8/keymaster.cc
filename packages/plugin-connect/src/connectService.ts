@@ -350,7 +350,7 @@ export interface ConnectServiceDeps {
    */
   sandboxBridge?: {
     ownerForSource(source: unknown): string | undefined;
-    openSandbox(owner: string, request: { instanceId: string; title: string; aud: string; cfg: import("keymaster-connect/sandbox").SandboxLoaderConfig }): Promise<{ sourceId: string }>;
+    openSandbox(owner: string, request: { instanceId: string; title: string; aud: string; cfg: import("keymaster-sandbox").SandboxLoaderConfig }): Promise<{ sourceId: string }>;
     startSandbox(owner: string, request: { sourceId: string; instanceId: string }): void;
     sendSandboxFile(owner: string, request: { sourceId: string; instanceId: string; seedHashHex: string; mime: string; bytes: ArrayBuffer }): Promise<void>;
     closeSandbox(owner: string, request: { sourceId: string; instanceId: string }): void;
@@ -4844,13 +4844,15 @@ export class ConnectServiceImpl implements ConnectService {
     this.receiver.assertCurrent(rec.protocol);
     await this.deps.storageRepository.putConnectSession(record);
     this.currentAuthorizationId = record.authorizationId;
-    this.deps.applicationSessionEstablished?.(rec.origin, record.appPublicKeyHex!, undefined, record.appDisplay, rec.verifiedPublication);
     if (!await this.recordLaunchSuccess(rec)) {
       // 必需状态落盘失败：撤销刚建立的会话，不返回成功授权。
       await this.deps.storageRepository.putConnectSession({ ...record, revokedAt: Date.now() }).catch(() => undefined);
       this.currentAuthorizationId = undefined;
       throw protocolError("internal_error", "Launch record persistence failed");
     }
+    // 启动记录落盘后再通知会话已建立：宿主登记会立即刷新启动记录缓存，
+    // 先通知会读到尚未提交的空列表并在本次会话内一直滞后。
+    this.deps.applicationSessionEstablished?.(rec.origin, record.appPublicKeyHex!, undefined, record.appDisplay, rec.verifiedPublication);
     return {
       ...loginProof,
       authorizationId: record.authorizationId!,
@@ -5058,12 +5060,14 @@ export class ConnectServiceImpl implements ConnectService {
     await this.deps.storageRepository.putConnectSession(next);
     this.launchTokensByToken.set(params.launchToken, { ...record, consumed: true });
     this.currentAuthorizationId = session.authorizationId;
-    this.deps.applicationSessionEstablished?.(rec.origin, verifiedAppHex, record.directoryUrl, rec.verifiedDisplay, rec.verifiedPublication);
     if (!await this.recordLaunchSuccess(rec)) {
       await this.deps.storageRepository.putConnectSession({ ...next, revokedAt: Date.now() }).catch(() => undefined);
       this.currentAuthorizationId = undefined;
       throw protocolError("internal_error", "Launch record persistence failed");
     }
+    // 启动记录落盘后再通知会话已建立：宿主登记会立即刷新启动记录缓存，
+    // 先通知会读到尚未提交的空列表并在本次会话内一直滞后。
+    this.deps.applicationSessionEstablished?.(rec.origin, verifiedAppHex, record.directoryUrl, rec.verifiedDisplay, rec.verifiedPublication);
     return {
       ...loginProof,
       authorizationId: session.authorizationId!,

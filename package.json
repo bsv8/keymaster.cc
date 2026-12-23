@@ -49,6 +49,7 @@
     "@noble/curves": "^2.2.0",
     "i18next": "^23.16.8",
     "keymaster-multisig-pool": "^1.5.0",
+    "keymaster-sandbox": "file:../KeymasterSandbox",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

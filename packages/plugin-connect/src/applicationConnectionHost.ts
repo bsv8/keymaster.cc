@@ -562,18 +562,18 @@ export class ApplicationConnectionHost implements ApplicationConnections {
    * （命中复用、在途跟随、缺失创建），价格按钱包既有单块上限过滤。
    * 无卖家、余额不足、取消、超时与失败分别以可诊断错误区分。
    */
-  private async fetchSandboxFileBytes(seedHashHex: string, signal?: AbortSignal): Promise<Uint8Array> {
-    const service = this.deps.getMsfileService?.();
-    const content = (service as unknown as { connectContent?: import("@keymaster/contracts").MsFileService["connectContent"] } | undefined)?.connectContent;
+  private async fetchSandboxFileBytes(seedHashHex: string, signal?: AbortSignal, verifiedAppKey?: string): Promise<Uint8Array> {
     const files = this.deps.getMsfileFiles?.();
     const readLocal = async (): Promise<Uint8Array | undefined> => {
-      const result = content?.readLocal ? await content.readLocal(seedHashHex, signal) : await files?.readLocal(seedHashHex, signal);
+      const result = await files?.readLocal(seedHashHex, signal);
       if (!result) return undefined;
       return new Uint8Array(result.content.bytes);
     };
     const local = await readLocal();
     if (local) return local;
-    if (!content?.discover) {
+    // 只有验签后的应用单才能提供资源采购身份。不能借用调用方公钥采购未知应用单。
+    const content = verifiedAppKey ? this.deps.getBitfsService?.()?.forApp(verifiedAppKey) : undefined;
+    if (!content) {
       throw sandboxError("apps_launch_no_seller", `启动资源本地缺失且无可用卖家：${seedHashHex}`);
     }
     const network = this.currentIdentityForLaunch()?.network;
@@ -627,7 +627,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       }
       await sleep(500, signal);
       const taskId = snapshot.taskId ?? snapshot.existingPurchaseSessionId ?? snapshot.completedPurchase?.taskId;
-      snapshot = content.snapshot ? await content.snapshot(seedHashHex, signal, taskId) : await content.discover(seedHashHex, signal);
+      snapshot = await content.snapshot(seedHashHex, signal, taskId);
     }
   }
 
@@ -753,7 +753,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       const fetched = new Map<string, Uint8Array>();
       for (const [hash, item] of unique) {
         signal?.throwIfAborted();
-        const bytes = await this.fetchSandboxFileBytes(hash, signal);
+        const bytes = await this.fetchSandboxFileBytes(hash, signal, appHex);
         try { verifyResourceBytes(item.record, bytes); }
         catch { throw sandboxError("apps_launch_invalid_manifest", `启动资源校验失败：${hash}`); }
         fetched.set(hash, bytes);

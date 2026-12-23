@@ -183,7 +183,7 @@ export function createPageRegistry(resolveText: (label: I18nText) => string = la
       if (!outlet?.isConnected) throw new Error("Application workspace is not mounted");
       if (!/^keymaster-app:(02|03)[0-9a-f]{64}$/.test(input.aud)) throw new Error("Sandbox audience is invalid");
       appViews.get(input.id)?.view.close();
-      // 外层为钱包可信承载页（独立文档，响应头 frame-src 'none' 约束内层导航）；
+      // 外层为钱包可信承载页（独立文档，CSP meta 的 frame-src 'none' 约束内层导航）；
       // 应用只在承载页内的沙箱 iframe 中运行，承载页本身不执行应用脚本。
       // 初始化握手以承载页显式就绪消息为准，不依赖初始空白文档的 load 状态。
       const frame = document.createElement("iframe");
@@ -205,7 +205,7 @@ export function createPageRegistry(resolveText: (label: I18nText) => string = la
         }
       };
       const onCarrierMessage = (event: MessageEvent) => {
-        if (event.source !== peer) return;
+        if (event.source !== peer || event.origin !== window.location.origin) return;
         if ((event.data as { type?: unknown } | null)?.type === "sandbox-carrier-ready") {
           carrierReady = true;
           flushInit();

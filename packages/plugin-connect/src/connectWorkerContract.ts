@@ -1,7 +1,7 @@
 import type { DomainServiceInput } from "./domain.js";
 import { defineCapability } from "webloom-framework";
 import type { ApplicationConnectionsSnapshot, ConnectAuthSnapshot, ConnectCommandFeedState, ApplicationOpenMode, LaunchAppViewInput, LaunchRecordView, ProtocolMethod, ConnectedAiTool } from "@keymaster/contracts";
-import type { SandboxLoaderConfig } from "keymaster-connect/sandbox";
+import type { SandboxLoaderConfig } from "keymaster-sandbox";
 import type { AppDirectorySnapshot } from "./catalog.js";
 export type ConnectWorkerCommand =
  | { type: "snapshot" }

@@ -12,5 +12,15 @@
   Cache-Control: no-store
 
 /sandbox-carrier.html
-  Content-Security-Policy: frame-src 'none'
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+  Cache-Control: no-cache
+
+/sandbox-carrier
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
   Cache-Control: no-cache

@@ -21,6 +21,7 @@
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",
     "keymaster-connect": "file:../../../KeymasterConnect",
+    "keymaster-sandbox": "file:../../../KeymasterSandbox",
     "keymaster-multisig-pool": "1.5.0",
     "lucide-react": "^0.468.0",
     "webloom-framework": "0.7.1",

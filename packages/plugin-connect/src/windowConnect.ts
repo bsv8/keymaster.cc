@@ -2,7 +2,7 @@ import type { DomainService, DomainServiceInput } from "./domain.js";
 import { PROTOCOL_VERSION, type ProtocolClosingMessage } from "keymaster-connect/protocol";
 import { PAGE_UI_RENDERER_CAPABILITY, traceDev, type PluginContext, type ApplicationConnections, type ApplicationConnectionsSnapshot, type ApplicationAiTools, type ApplicationView, type ConnectService, type LaunchAppViewInput } from "@keymaster/contracts";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, shouldApplyWorkerSnapshot, type ConnectWorkerSnapshot, type ConnectWorkerCommand, type WorkerConnectionView } from "./connectWorkerContract.js";
-import { sandboxLoaderDocument, sandboxCarrierInitMessage } from "keymaster-connect/sandbox";
+import { sandboxLoaderDocument, sandboxCarrierInitMessage } from "keymaster-sandbox";
 import { seedOfBytes } from "app-manifest-protocol";
 import type { WindowAppDirectory, AppDirectorySnapshot } from "./catalog.js";
 /** A Window has browser handles and read-only projections. Decisions and mutations go to the Worker. */
@@ -61,7 +61,17 @@ export function createWindowConnect(ctx: PluginContext) {
   } as Pick<ConnectService,"feedSnapshot"|"connectAuthSnapshot"|"confirmDeadlineMs"|"confirmByUser"|"rejectByUser"|"confirmConnectLogin"|"rejectConnectRequest">;
   services.set(id,result as ConnectService);return result as ConnectService;
  }
- const sandboxSessions=new Map<string,{instanceId:string;sourceId:string;view:ReturnType<typeof renderer.openSandboxApplication>;cfg:import("keymaster-connect/sandbox").SandboxLoaderConfig;port:MessagePort|null;businessPort:MessagePort|null;listeningSeen:boolean;startRequested:boolean;startSent:boolean;portReady:boolean;fileQueue:{seedHashHex:string;mime:string;bytes:ArrayBuffer}[]}>();
+ const sandboxSessions=new Map<string,{instanceId:string;sourceId:string;view:ReturnType<typeof renderer.openSandboxApplication>;cfg:import("keymaster-sandbox").SandboxLoaderConfig;port:MessagePort|null;businessPort:MessagePort|null;listeningSeen:boolean;startRequested:boolean;startSent:boolean;portReady:boolean;fileQueue:{seedHashHex:string;mime:string;bytes:ArrayBuffer}[]}>();
+ function releaseSandbox(instanceId:string){
+  const session=sandboxSessions.get(instanceId);
+  if(!session)return;
+  sandboxSessions.delete(instanceId);
+  session.port?.close();
+  session.businessPort?.close();
+  sources.delete(session.sourceId);
+  sourceIds.delete(session.view.source);
+  return session;
+ }
   // 文件端口必须等内层引导页真实就绪（sandbox-listening）后才交接；register/启动请求
   // 先到时只记状态并缓冲文件，握手完整后按序冲刷，禁止定时重发。
   function flushSandboxStart(session:typeof sandboxSessions extends Map<string,infer T>?T:never){
@@ -85,8 +95,8 @@ export function createWindowConnect(ctx: PluginContext) {
   if(event.type==="state"){apply(event.snapshot);return;}
   if(event.type==="sandbox-open"){
    const view=renderer.openSandboxApplication({id:`sandbox:${event.instanceId}`,title:event.title,aud:event.aud,onClose(){
-    const session=sandboxSessions.get(event.instanceId);
-    if(session){sandboxSessions.delete(event.instanceId);fire({type:"sandbox-abort",instanceId:event.instanceId});fire({type:"close-source",sourceId:session.sourceId});sources.delete(session.sourceId);sourceIds.delete(view.source);}
+    const session=releaseSandbox(event.instanceId);
+    if(session){fire({type:"sandbox-abort",instanceId:event.instanceId});fire({type:"close-source",sourceId:session.sourceId});}
    }});
    view.deliverSandboxDocument(sandboxCarrierInitMessage(event.instanceId, event.cfg, sandboxLoaderDocument(event.cfg)));
    const sourceId=register(view.source,view);
@@ -107,8 +117,7 @@ export function createWindowConnect(ctx: PluginContext) {
     return;
    }
    if(event.type==="sandbox-close"){
-   const session=sandboxSessions.get(event.instanceId);
-   if(session){sandboxSessions.delete(event.instanceId);session.view.close();sources.delete(session.sourceId);sourceIds.delete(session.view.source);}
+   releaseSandbox(event.instanceId)?.view.close();
    return;
   }
   const source=sources.get(event.sourceId);if(!source)return;
@@ -212,15 +221,14 @@ export function createWindowConnect(ctx: PluginContext) {
    const data=event.data as {type?:unknown;generation?:unknown;message?:unknown;instanceId?:unknown}|null;
    if(data?.type==="sandbox-carrier-ready"){return;}
     if(data?.type==="sandbox-listening"){
-     const byInstance=typeof data.instanceId==="string"?sandboxSessions.get(data.instanceId):undefined;
-     const session=byInstance??[...sandboxSessions.values()].find(item=>item.sourceId===id);
-     if(session){session.listeningSeen=true;flushSandboxStart(session);}
+     const session=typeof data.instanceId==="string"?sandboxSessions.get(data.instanceId):undefined;
+     if(session&&session.sourceId===id&&data.generation===session.cfg.generation&&event.origin===window.location.origin){session.listeningSeen=true;flushSandboxStart(session);}
      return;
     }
    if(data?.type==="sandbox-business-port"&&typeof data.instanceId==="string"){
     const session=sandboxSessions.get(data.instanceId);
     const port=event.ports?.[0] as MessagePort|undefined;
-    if(session&&port&&!session.businessPort){
+    if(session&&port&&!session.businessPort&&session.sourceId===id&&data.generation===session.cfg.generation&&event.origin===window.location.origin){
      session.businessPort=port;
      port.addEventListener("message",(portEvent:MessageEvent)=>{
       const msg=portEvent.data as {type?:unknown;message?:unknown}|null;
@@ -235,9 +243,14 @@ export function createWindowConnect(ctx: PluginContext) {
     }
     return;
    }
+   if(data?.type==="sandbox-navigation-blocked"){
+    const session=typeof data.instanceId==="string"?sandboxSessions.get(data.instanceId):undefined;
+    if(session&&session.sourceId===id&&event.origin===window.location.origin&&data.generation===session.cfg.generation)session.view.close();
+    return;
+   }
    if(data?.type==="sandbox-error"){
-    const session=[...sandboxSessions.entries()].find(([,s])=>s.sourceId===id);
-    if(session){sandboxSessions.delete(session[0]);fire({type:"sandbox-abort",instanceId:session[0]});session[1].view.close();}
+    const session=[...sandboxSessions.entries()].find(([key,s])=>s.sourceId===id&&key===data.instanceId&&event.origin===window.location.origin);
+    if(session)session[1].view.close();
     traceDev("connect.sandbox","loader.error",()=>({message:String(data.message??"")}));
     return;
    }
