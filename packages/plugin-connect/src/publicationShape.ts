@@ -3,7 +3,7 @@ const MAX_FILES_ENTRIES=100000;
 function publicationURL(s:unknown):string {if(typeof s!=='string')throw new Error('HTTP(S) URL required');const u=new URL(s);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw new Error('HTTP(S) URL required');return u.href}
 export function canonicalPublicationJSON(value:unknown):string {if(value===null||typeof value!=='object')return JSON.stringify(value);if(Array.isArray(value))return '['+value.map(canonicalPublicationJSON).join(',')+']';const o=value as Record<string,unknown>;return '{'+Object.keys(o).sort().map(k=>JSON.stringify(k)+':'+canonicalPublicationJSON(o[k])).join(',')+'}'}
 export interface AppFileEntry {path:string;mime:string;size:number;seedhashhex:string}
-export interface Publication {version:1;appVersion:string;kind:'url';appPublicKeyHex:string;name:string;description:string;urls:{address:string;icon:string}[]}
+export interface Publication {version:1;appVersion:string;kind:'url';appPublicKeyHex:string;entrySeedHashHex:string;name:string;description:string;urls:{address:string;icon:string}[]}
 export interface PublicationProof {publication:Publication;signatureHex:string}
 function fields(value:any,keys:string[]):void {if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!==keys.sort().join(','))throw new Error('publication fields invalid')}
 function text(value:unknown,max:number,required=true):string {if(typeof value!=='string'||value!==value.trim()||(required&&!value)||[...value].length>max||/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value))throw new Error('publication text invalid');return value}
@@ -12,8 +12,8 @@ export function manifestPath(value:unknown):string {if(typeof value!=='string'||
 export function validatePublication(value:unknown):Publication {
  const p=value as Publication;const kind=p?.kind;
  if(kind!=='url')throw new Error('invalid publication kind: URL proof only');
- fields(p,['version','appVersion','kind','appPublicKeyHex','name','description','urls']);
- validateAppVersion(p.appVersion);if(p.version!==1)throw new Error('invalid publication version');if(typeof p.appPublicKeyHex!=='string'||!/^(02|03)[0-9a-f]{64}$/.test(p.appPublicKeyHex))throw new Error('invalid App public key');text(p.name,120);text(p.description,2000,false);
+ fields(p,['version','appVersion','kind','appPublicKeyHex','entrySeedHashHex','name','description','urls']);
+ validateAppVersion(p.appVersion);if(p.version!==1)throw new Error('invalid publication version');if(typeof p.appPublicKeyHex!=='string'||!/^(02|03)[0-9a-f]{64}$/.test(p.appPublicKeyHex))throw new Error('invalid App public key');seedhash(p.entrySeedHashHex);text(p.name,120);text(p.description,2000,false);
  {
   if (!Array.isArray(p.urls) || p.urls.length === 0) throw new Error('publication URLs required');
   const addresses = new Set<string>();

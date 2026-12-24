@@ -53,7 +53,7 @@ export function MarketPage() {
     <section className="apps-market__section" aria-labelledby="apps-files-title">
       <h2 id="apps-files-title">{translate("connect.launcher.channelFiles")}</h2>
       <div className="apps-market__toolbar">
-        <label>{translate("connect.launcher.manifestFile")}<input type="file" accept=".cbor,application/cbor" data-testid="apps-manifest-file" aria-label={translate("connect.launcher.manifestFile")} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void file.arrayBuffer().then((buffer) => openManifestBytes(new Uint8Array(buffer))); event.currentTarget.value = ""; }} /></label>
+        <label>{translate("connect.launcher.manifestFile")}<input type="file" accept=".kapp,application/cbor" data-testid="apps-manifest-file" aria-label={translate("connect.launcher.manifestFile")} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void file.arrayBuffer().then((buffer) => openManifestBytes(new Uint8Array(buffer))); event.currentTarget.value = ""; }} /></label>
       </div>
       <form onSubmit={(event) => { event.preventDefault(); const value = seedInput.trim().toLowerCase(); if (/^[0-9a-f]{64}$/.test(value)) void openFiles(value); }}>
         <label htmlFor="apps-seed-input">{translate("connect.launcher.manifestSeed")}</label>
