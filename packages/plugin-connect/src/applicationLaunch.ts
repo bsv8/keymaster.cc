@@ -4,6 +4,8 @@ import { projectNetworkIdentity, type AppBootstrapPayload, type NetworkIdentity,
 export interface ApplicationLaunchInput {
   stagedSession: import("@keymaster/contracts").ConnectSessionRecord;
   expectedAppPublicKeyHex?: string;
+  recordId?: string;
+  builtinId?: string;
   directoryUrl?: string;
   networkIdentity: NetworkIdentity;
   appOrigin: string;
@@ -22,7 +24,7 @@ export function buildAppBootstrapPayload(input: ApplicationLaunchInput): AppBoot
   return {
     stagedSession: input.stagedSession,
     networkIdentity: projectNetworkIdentity(input.networkIdentity),
-    app: { appOrigin: input.appOrigin, appUrl: input.appUrl, expectedAppPublicKeyHex: input.expectedAppPublicKeyHex, directoryUrl: input.directoryUrl },
+    app: { appOrigin: input.appOrigin, appUrl: input.appUrl, expectedAppPublicKeyHex: input.expectedAppPublicKeyHex, recordId: input.recordId, builtinId: input.builtinId, directoryUrl: input.directoryUrl },
     walletPublicKeyHex: input.walletPublicKeyHex, ownerPublicKeyHex: input.ownerPublicKeyHex,
     resolvedClaims: input.resolvedClaims as AppBootstrapPayload["resolvedClaims"], resolvedAt: input.resolvedAt,
     launchToken: input.launchToken, sessionRuntimeBootstrap: input.sessionRuntimeBootstrap,

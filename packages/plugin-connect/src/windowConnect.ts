@@ -4,7 +4,6 @@ import { PAGE_UI_RENDERER_CAPABILITY, traceDev, type PluginContext, type Applica
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, shouldApplyWorkerSnapshot, type ConnectWorkerSnapshot, type ConnectWorkerCommand, type WorkerConnectionView } from "./connectWorkerContract.js";
 import { sandboxLoaderDocument, sandboxCarrierInitMessage } from "keymaster-sandbox";
 import { seedOfBytes } from "app-manifest-protocol";
-import type { WindowAppDirectory, AppDirectorySnapshot } from "./catalog.js";
 /** A Window has browser handles and read-only projections. Decisions and mutations go to the Worker. */
 export function createWindowConnect(ctx: PluginContext) {
  function waitForEndpoints(){return new Promise<{rpc:ReturnType<typeof commandClient>;events:ReturnType<typeof eventClient>}>((resolve,reject)=>{
@@ -24,17 +23,17 @@ export function createWindowConnect(ctx: PluginContext) {
  function commandClient(){return ctx.privateCapability(CONNECT_PRIVATE_COMMAND)}
  function eventClient(){return ctx.privateCapability(CONNECT_PRIVATE_EVENTS)}
  const renderer=ctx.capability(PAGE_UI_RENDERER_CAPABILITY);
- const listeners=new Set<()=>void>(),directoryListeners=new Set<()=>void>();
+ const listeners=new Set<()=>void>();
  const sources=new Map<string,{source:Window;view?:ApplicationView}>();
  const sourceIds=new Map<Window,string>(), services=new Map<string,ConnectService>();
- let state:ConnectWorkerSnapshot = {revision:-1,applications:{applications:[],connections:[],commands:[],events:[],historyAvailable:false},directory:{entries:[],favoriteKeys:[],deletedKeys:[],loading:false,error:null,persistError:null},opening:null,tools:[],launchRecords:[]};
+ let state:ConnectWorkerSnapshot = {revision:-1,applications:{applications:[],connections:[],commands:[],events:[],historyAvailable:false},opening:null,tools:[],launchRecords:[]};
  let current:ApplicationConnectionsSnapshot={applications:[],connections:[],commands:[],events:[],historyAvailable:false};
  let stopped=false;
  function apply(next:ConnectWorkerSnapshot) {
   if(stopped||!shouldApplyWorkerSnapshot(state.revision,next.revision))return;
   state=next;
   current={...next.applications,launchRecords:[...next.launchRecords],connections:next.applications.connections.map(c=>({...c,service:service(c.id)}))};
-  listeners.forEach(listener=>listener());directoryListeners.forEach(listener=>listener());
+  listeners.forEach(listener=>listener());
  }
  const call=async(command:ConnectWorkerCommand,signal:AbortSignal=ctx.scope.signal)=>{
   const attempt=ensureReady();
@@ -176,17 +175,11 @@ export function createWindowConnect(ctx: PluginContext) {
   updateGlobalBudget:(patch)=>call({type:"global-budget-update",patch}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
   resetGlobalBudget:()=>call({type:"global-budget-reset"}) as Promise<import("@keymaster/contracts").GlobalPaymentBudgetSettings>,
   disconnect:key=>call({type:"disconnect",key}).then(()=>{}),
-  removeLaunchCard:async key=>{await call({type:"launcher-remove",key});},
+  deleteApp:async id=>{await call({type:"launcher-remove",id});},
   focus:async connectionId=>{await call({type:"focus",connectionId});},
   listActivitySessions:(key,cursor,limit)=>call({type:"activity-sessions",key,...(cursor?{cursor}:{}),...(limit?{limit}:{})}) as ReturnType<ApplicationConnections["listActivitySessions"]>,
   listActivityOperations:(key,sessionId,cursor,limit)=>call({type:"activity-operations",key,sessionId,...(cursor?{cursor}:{}),...(limit?{limit}:{})}) as ReturnType<ApplicationConnections["listActivityOperations"]>,
   getActivityOperation:(key,operationId)=>call({type:"activity-operation",key,operationId}) as ReturnType<ApplicationConnections["getActivityOperation"]>,
- };
- const directory:WindowAppDirectory={
-  subscribe(listener){directoryListeners.add(listener);return()=>{directoryListeners.delete(listener)}},getSnapshot:()=>state!.directory,
-  list:async()=>{await call({type:"list"});return state!.directory},
-  toggleFavorite:(key)=>call({type:"favorite",key}).then(()=>{}),select:(key,selection)=>call({type:"select",key,selection}).then(()=>{}),
-  deleteApp:key=>call({type:"delete-app",key}).then(()=>{}),
  };
  // 按应用键单飞：同键并发共享同一次启动结果，不同应用互不阻塞；
  // 不再用全局 launching 布尔互斥所有应用。
@@ -194,7 +187,21 @@ export function createWindowConnect(ctx: PluginContext) {
  async function launchAppView(input:LaunchAppViewInput) {
   const dedupKey=input.manifestSeedHashHex?`files:${input.manifestSeedHashHex.toLowerCase()}`:input.manifestBytes?`files:${seedOfBytes(input.manifestBytes).seedHashHex}`:`url:${new URL(input.appUrl).href}`;
   const inflight=launching.get(dedupKey);
-  if(inflight)return inflight;
+  if(inflight){
+   // URL 保留已启动结果：连接仍在加载（无终态启动命令）时合并；已授权、已拒绝或已关闭走新启动。
+   let authorized=false,loading=false;
+   if(input.appUrl){
+    const href=new URL(input.appUrl).href;
+    for(const c of state.applications.connections){
+     if(c.launchUrl!==href||c.closedAt)continue;
+     if(c.applicationKey){authorized=true;break;}
+     const terminal=(c.feed?.commands??[]).some(cmd=>cmd.method==="connect.launch"&&["failed","rejected","timed_out"].includes(cmd.phase));
+     if(!terminal)loading=true;
+    }
+   }
+   if(!authorized&&loading)return inflight;
+   launching.delete(dedupKey);
+  }
   const task=(async()=>{
    let id:string|undefined,view:ApplicationView|undefined;
    try {
@@ -206,13 +213,15 @@ export function createWindowConnect(ctx: PluginContext) {
     // 视图 id 已被占用时使用独立 id，避免 openApplication 关掉原视图。
     const baseKey=input.expectedAppPublicKeyHex?`app:${input.expectedAppPublicKeyHex.toLowerCase()}`:`url:${new URL(input.appUrl).href}`;
     const key=[...sources.values()].some(item=>item.view?.id===baseKey)?`${baseKey}#${crypto.randomUUID()}`:baseKey;
-    view=renderer.openApplication({id:key,title:new URL(input.appOrigin).host,origin:input.appOrigin,mode:host.applicationOpenMode(),onClose(){if(id){fire({type:"close-source",sourceId:id});const source=sources.get(id);if(source)sourceIds.delete(source.source);sources.delete(id)}}});
+    view=renderer.openApplication({id:key,title:new URL(input.appOrigin).host,origin:input.appOrigin,mode:host.applicationOpenMode(),onClose(){launching.delete(dedupKey);if(id){fire({type:"close-source",sourceId:id});const source=sources.get(id);if(source)sourceIds.delete(source.source);sources.delete(id)}}});
     id=register(view.source,view);
     return await call({type:"launch",sourceId:id,input}) as import("@keymaster/contracts").LaunchAppViewResult;
    }catch(error){view?.close();throw error}
   })();
   launching.set(dedupKey,task);
-  try{return await task;}finally{launching.delete(dedupKey);}
+  // URL 已启动结果保留到视图关闭（加载中合并）；Files 每次重新 prepare（聚焦语义在后台）。
+  const retain=!input.manifestBytes&&!input.manifestSeedHashHex;
+  try{return await task;}catch(error){if(launching.get(dedupKey)===task)launching.delete(dedupKey);throw error;}finally{if(!retain&&launching.get(dedupKey)===task)launching.delete(dedupKey);}
  }
  const connect={launchAppView} as Pick<ConnectService,"launchAppView">;
  const aiTools:ApplicationAiTools={list:()=>state?.tools??[],subscribe:host.subscribe,invoke:(id,args,signal)=>{if(signal?.aborted)return Promise.reject(new Error("Cancelled"));return call({type:"ai-invoke",id,args},signal) as Promise<import("@keymaster/contracts").JSONValue>}};
@@ -266,7 +275,7 @@ export function createWindowConnect(ctx: PluginContext) {
   // browser channels synchronously; this transport frame grants no authority.
   const closing: ProtocolClosingMessage = { v: PROTOCOL_VERSION, type: "closing" };
   for (const { source } of sources.values()) { try { if (!source.closed) source.postMessage(closing, "*"); } catch { /* best effort during unload */ } }
-  stopped=true;clearInterval(timer);window.removeEventListener("message",onMessage);window.removeEventListener("pagehide",dispose);window.removeEventListener("pageshow",onRestore);for(const {view}of sources.values())view?.close();sources.clear();sourceIds.clear();subscription?.cancel("wallet-page-closed");listeners.clear();directoryListeners.clear();}
+  stopped=true;clearInterval(timer);window.removeEventListener("message",onMessage);window.removeEventListener("pagehide",dispose);window.removeEventListener("pageshow",onRestore);for(const {view}of sources.values())view?.close();sources.clear();sourceIds.clear();subscription?.cancel("wallet-page-closed");listeners.clear();}
  window.addEventListener("message",onMessage);window.addEventListener("pagehide",dispose);window.addEventListener("pageshow",onRestore);
  const domainSettings = {
   list: () => call({type:"domain-list"}) as Promise<DomainService[]>,
@@ -277,5 +286,5 @@ export function createWindowConnect(ctx: PluginContext) {
   },
   remove: (id: string) => call({type:"domain-remove", id}) as Promise<DomainService[]>,
  };
- return {host,directory,connect,aiTools,domainSettings,dispose};
+ return {host,connect,aiTools,domainSettings,resolveAppName:async(network:"main"|"test",walletPublicKeyHex:string,appPublicKeyHex:string)=>(await call({type:"resolve-app-name",network,walletPublicKeyHex,appPublicKeyHex}) as {name?:string}).name,dispose};
 }

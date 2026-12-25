@@ -13,6 +13,7 @@ export function createVaultWorkerRuntime(ports: {
   walletControl: VaultWorkerWalletControl;
   cryptoRpc: WorkerCryptoRpcDependencies;
   activeCrypto(owner: string, providerScope?: LifecycleScope): Promise<ActiveKeyCrypto>;
+  signatureRecords?(): import("./signatureRecordRepository.js").SignatureRecordRepository | undefined;
 }) {
   let providerScope: LifecycleScope | undefined;
   const plugin = assemblePlugin(contract, "shared-worker", context => {
@@ -45,6 +46,10 @@ export function createVaultWorkerRuntime(ports: {
           const crypto = await ports.activeCrypto(wallet.identity.publicKeyHex, context.scope);
           try { context.scope.assertActive(); wallet.assertActive(); } catch (error) { crypto.dispose("vault-provider-revoked"); throw error; }
           return crypto;
+        },
+        async deleteSignatureRecordsByApp(network: "main" | "test", appPublicKeyHex: string) {
+          context.scope.assertActive();
+          await ports.signatureRecords?.()?.deleteByApp(network, appPublicKeyHex);
         },
       })),
     ];

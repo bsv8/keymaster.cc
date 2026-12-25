@@ -1,18 +1,17 @@
 import { withBudgetLease } from "../applicationPermissions.js";
 import { ownSqliteDatabase } from "@keymaster/runtime/storage";
 import { SETTINGS_SERVICE_CAPABILITY } from "@keymaster/contracts";
-import { assemblePlugin, bindApi } from "webloom-framework";
+import { assemblePlugin } from "webloom-framework";
 import contract from "../public/worker.js";
 import { bindConnectChannel, bindChainHeight } from "./channel.js";
 import { openDomainDirectory } from "../storage/protocolStorageRepository.js";
 import { discoverDomainService, DomainQueryError, DomainSettingsError } from "../domain.js";
-import { BITFS_CONNECT_SERVICE_CAPABILITY, MSFILE_CONNECT_FILES_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, VAULT_WORKER_CRYPTO_CAPABILITY, P2PKH_WORKER_TRANSFER_CAPABILITY, MSFILE_SERVICE_CAPABILITY, CONNECT_APP_SOURCE_BATCH_CAPABILITY, traceDev, requireUnlockedWalletIdentity, type P2pkhProtocolAdapter, type PluginContext, type ApplicationView, type LaunchAppViewInput, type VaultWalletState } from "@keymaster/contracts";
+import { BITFS_CONNECT_SERVICE_CAPABILITY, MSFILE_CONNECT_FILES_CAPABILITY, WOC_CAPABILITY, WOC_WORKER_BROADCAST_CAPABILITY, VAULT_WALLET_STATE_CAPABILITY, VAULT_WORKER_CRYPTO_CAPABILITY, P2PKH_WORKER_TRANSFER_CAPABILITY, MSFILE_SERVICE_CAPABILITY, traceDev, requireUnlockedWalletIdentity, type P2pkhProtocolAdapter, type PluginContext, type ApplicationView, type LaunchAppViewInput, type VaultWalletState } from "@keymaster/contracts";
 import type { HandlerCallContext } from "webloom-framework";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS, type ConnectWorkerSnapshot, type ConnectWorkerEvent, type ConnectWorkerCommand } from "../connectWorkerContract.js";
 import { ApplicationConnectionHost } from "../applicationConnectionHost.js";
 import { createConnectService, type ConnectServiceDeps, type ConnectExecutionLease } from "../connectService.js";
 import { configureConnectStorageRepository } from "../coordinator.js";
-import { createAppDirectoryService } from "../catalog.js";
 interface Source {
  id: string; owner: string; closed: boolean; origin?: string;
  window: Window; view?: ApplicationView;
@@ -30,7 +29,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   const cryptoProvider = ctx.capability(VAULT_WORKER_CRYPTO_CAPABILITY);
   const database = await ownSqliteDatabase(ctx.consumer, ctx.scope);
    const settingsService = ctx.capability(SETTINGS_SERVICE_CAPABILITY);
-  const { repository, appDirectory } = configureConnectStorageRepository(database, settingsService, () => {
+  const { repository } = configureConnectStorageRepository(database, settingsService, () => {
     const identity = wallet.snapshot().activeKeyIdentity;
     return identity ? { bsvNetwork: identity.bsvNetwork, publicKeyHex: identity.publicKeyHex } : undefined;
   });
@@ -108,21 +107,17 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   const deps: ConnectServiceDeps = { vault, walletState: wallet, storageRepository: repository, settings: settingsService, domains, walletOrigin: globalThis.location.origin, runConnectRequest, runtimeSignal: ctx.scope.signal, hostedApplication: true, runChainBroadcast: ports.runChainBroadcast, getP2pkhService: () => adapter, sandboxBridge,
     chainHeight: bindChainHeight(ctx), getChain: () => ctx.optionalCapability(WOC_CAPABILITY),
     getChainBroadcast: () => ctx.optionalCapability(WOC_WORKER_BROADCAST_CAPABILITY), getMsfileService: () => ctx.optionalCapability(MSFILE_SERVICE_CAPABILITY), getMsfileFiles: () => ctx.optionalCapability(MSFILE_CONNECT_FILES_CAPABILITY),
-    getBitfsService: () => ctx.optionalCapability(BITFS_CONNECT_SERVICE_CAPABILITY), connectChannelRuntime: bindConnectChannel(ctx) };
+    getBitfsService: () => ctx.optionalCapability(BITFS_CONNECT_SERVICE_CAPABILITY), connectChannelRuntime: bindConnectChannel(ctx),
+    deleteVaultSignatureRecordsByApp: async (network, appPublicKeyHex) => { await cryptoProvider.deleteSignatureRecordsByApp?.(network, appPublicKeyHex); } };
   const host = new ApplicationConnectionHost(deps, repository, settingsService);
   await host.initialize();
-  const directory = createAppDirectoryService({ repository: appDirectory, assertActive: () => ctx.scope.assertActive(), hasUsage(key) { const s = host.snapshot(); return !s.historyAvailable || !!s.error || s.applications.some(a => a.key === key) || s.events.some(e => e.applicationKey === key) || s.commands.some(c => c.applicationKey === key); }, forgetApp: (key, commit) => host.forgetApplication(key, commit) });
-  // 建连结果只用于连接与使用记录，不写入发布资料。新的已验证连接可恢复管理资格。
-  deps.applicationConnected = async (key) => { if (directory.getSnapshot().deletedKeys.includes(key)) await directory.restoreApp(key); };
-  // 受限批次写入：仅允许声明依赖并获得授权的来源插件（Market）调用。
-  const sourceBatch = bindApi(CONNECT_APP_SOURCE_BATCH_CAPABILITY, { applyChanges: (changes) => directory.applyBatch(changes) });
   let revision = 0, disposed = false;
   function snapshot(): ConnectWorkerSnapshot {
    const state = host.snapshot();
-   return { revision, applications: { ...state, connections: state.connections.map(c => ({ id: c.id, applicationKey: c.applicationKey, createdAt: c.createdAt, ...(c.closedAt ? {closedAt:c.closedAt}:{}), launchUrl: (c as {launchUrl?:string}).launchUrl, expectedAppPublicKeyHex: (c as {expectedAppPublicKeyHex?:string}).expectedAppPublicKeyHex, feed: c.service.feedSnapshot(), auth: c.service.connectAuthSnapshot(), deadlines: Object.fromEntries(c.service.feedSnapshot().commands.map(command => [command.id, c.service.confirmDeadlineMs(command.id)])) })) }, directory: directory.getSnapshot(), opening: host.applicationOpenModeSnapshot(), tools: host.aiTools.list(), launchRecords: host.launchRecordViews() };
+   return { revision, applications: { ...state, connections: state.connections.map(c => ({ id: c.id, applicationKey: c.applicationKey, createdAt: c.createdAt, ...(c.closedAt ? {closedAt:c.closedAt}:{}), launchUrl: (c as {launchUrl?:string}).launchUrl, expectedAppPublicKeyHex: (c as {expectedAppPublicKeyHex?:string}).expectedAppPublicKeyHex, feed: c.service.feedSnapshot(), auth: c.service.connectAuthSnapshot(), deadlines: Object.fromEntries(c.service.feedSnapshot().commands.map(command => [command.id, c.service.confirmDeadlineMs(command.id)])) })) }, opening: host.applicationOpenModeSnapshot(), tools: host.aiTools.list(), launchRecords: host.launchRecordViews() };
   }
   function emit() { if (disposed) return; revision++; const event: ConnectWorkerEvent = {type:"state", snapshot:snapshot()}; for (const sink of peers.values()) sink.push(event); }
-  const offHost = host.subscribe(emit), offDirectory = directory.subscribe(emit);
+  const offHost = host.subscribe(emit);
   const send = (owner: string, event: ConnectWorkerEvent) => { const sink = peers.get(owner); if (!sink) throw new Error("App relay is disconnected"); sink.push(event); };
   const sourceKey = (owner:string,id:string) => JSON.stringify([owner,id]);
   function ownSource(owner:string,id:string): Source { const source=sources.get(sourceKey(owner,id)); if(!source||source.closed)throw new Error("App source expired"); return source; }
@@ -135,14 +130,14 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
   }
   function closeSource(source:Source) { if(source.closed)return; source.closed=true; host.closeView(source.window); sources.delete(sourceKey(source.owner,source.id)); }
   function closePeer(owner:string) { peers.get(owner)?.stop(); peers.delete(owner); for(const source of [...sources.values()])if(source.owner===owner)closeSource(source); for(const [id,pending] of [...sandboxOpenPending])if(pending.owner===owner){clearTimeout(pending.timer);sandboxOpenPending.delete(id);pending.reject(new Error("Sandbox window disconnected"));} for(const [key,pending] of [...sandboxAckPending])if(pending.owner===owner){clearTimeout(pending.timer);sandboxAckPending.delete(key);pending.reject(new Error("Sandbox window disconnected"));} }
-  void directory.list().catch(error=>traceDev("connect.worker","directory.failed",()=>({error})));
   let controlTail:Promise<void>=Promise.resolve();
   const serial=<T>(run:()=>Promise<T>|T):Promise<T>=>{const work=controlTail.then(()=>{ctx.scope.assertActive();return run()});controlTail=work.then(()=>{},()=>{});return work;};
   async function launch(owner:string,id:string,input:LaunchAppViewInput) {
+   const launchStartedAt = Date.now();
    const source=ownSource(owner,id); source.origin=input.appOrigin;
-   const view:ApplicationView={id,source:source.window,origin:input.appOrigin,mode:host.applicationOpenMode(),title:new URL(input.appOrigin).host,get closed(){return source.closed},navigate:url=>send(owner,{type:"view",sourceId:id,action:"navigate",url}),focus:()=>send(owner,{type:"view",sourceId:id,action:"focus"}),close:()=>{send(owner,{type:"view",sourceId:id,action:"close"});closeSource(source)}};
+   const view:ApplicationView={id,source:source.window,origin:input.appOrigin,mode:host.applicationOpenMode(),title:new URL(input.appOrigin).host,get closed(){return source.closed},navigate:url=>send(owner,{type:"view",sourceId:id,action:"navigate",url}),focus:()=>send(owner,{type:"view",sourceId:id,action:"focus"}),close:()=>{send(owner,{type:"view",sourceId:id,action:"close"});closeSource(source)},startedAt:launchStartedAt} as ApplicationView & {startedAt:number};
    source.view=view;
-   const service=createConnectService({...deps,resolveOpener:()=>null,getApplicationOpenMode:()=>host.applicationOpenMode(),reserveApplicationView:()=>view,acceptApplicationLaunch:(payload,window,v)=>host.acceptLaunch(payload,window,v),closeApplicationView:window=>host.closeView(window),sandboxLaunch:(launchInput: { manifestRaw?: Uint8Array; manifestSeedHashHex?: string; callerAppPublicKeyHex?: string; signal?: AbortSignal }) => host.prepareSandboxLaunch({ callerSource: source.window, ...launchInput })});
+   const service=createConnectService({...deps,resolveOpener:()=>null,getApplicationOpenMode:()=>host.applicationOpenMode(),reserveApplicationView:()=>view,acceptApplicationLaunch:(payload,window,v)=>host.acceptLaunch(payload,window,v),focusExistingApplication:(launchInput)=>host.focusExistingApplication(launchInput),closeApplicationView:window=>host.closeView(window),sandboxLaunch:(launchInput: { manifestRaw?: Uint8Array; manifestSeedHashHex?: string; callerAppPublicKeyHex?: string; signal?: AbortSignal }) => host.prepareSandboxLaunch({ callerSource: source.window, ...launchInput })});
    try { const result=await service.launchAppView(input); if(result.reused){view.close()} return result; } finally { service.dispose(); }
   }
   interface DecisionOutcome { value: { accepted?: true; alreadyProcessed?: true }; work?: Promise<void> }
@@ -211,7 +206,8 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
      return;
     }
     case "sandbox-abort": host.abortSandboxInstance(command.instanceId); return;
-    case "launcher-remove": return host.removeLaunchCard(command.key);
+    case "launcher-remove": return host.deleteApp(command.id);
+    case "resolve-app-name": return { name: await host.resolveLaunchRecordDisplayName(command.network, command.walletPublicKeyHex, command.appPublicKeyHex) };
     case "close-source": {const source=sources.get(sourceKey(owner,command.sourceId));if(source)closeSource(source);return;}
     case "launch": {registerSource(owner,command.sourceId);try{return await launch(owner,command.sourceId,command.input)}catch(error){const source=sources.get(sourceKey(owner,command.sourceId));if(source)closeSource(source);throw error}}
     case "decide": return claimDecision(command);
@@ -228,10 +224,6 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
     case "activity-operation": return host.getActivityOperation(command.key, command.operationId);
     case "opening": return host.setApplicationOpenMode(command.mode);
     case "opening-reset": return host.resetApplicationOpenMode();
-    case "list": await directory.list();return;
-    case "favorite": return directory.toggleFavorite(command.key);
-    case "select": return directory.select(command.key,command.selection);
-    case "delete-app": return directory.deleteApp(command.key);
     case "domain-list": return domains.list();
     case "domain-add":
     case "domain-edit": {
@@ -283,7 +275,7 @@ export default function createConnectWorkerPlugin(ports: ConnectWorkerPorts) {
    return(async function*(){try{while(!closed){if(queue.length){yield queue.shift()!;continue}await new Promise<void>(resolve=>{wake=resolve});wake=undefined}if(overflow)throw new Error("Connect relay overflow")}finally{call.signal.removeEventListener("abort",stop);if(peers.get(owner)===sink)closePeer(owner)}})();
   });
   traceDev("connect.worker","authority.started",()=>({instanceId:ctx.consumer.instanceId}));
-  ctx.onDispose(()=>{disposed=true;offDirectory();offHost();for(const owner of [...peers.keys()])closePeer(owner);host.dispose();for(const handle of appCrypto.values())handle.dispose("worker-released");appCrypto.clear();});
-  return [sourceBatch];
+  ctx.onDispose(()=>{disposed=true;offHost();for(const owner of [...peers.keys()])closePeer(owner);host.dispose();for(const handle of appCrypto.values())handle.dispose("worker-released");appCrypto.clear();});
+  return [];
  }, [CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS]);
 }

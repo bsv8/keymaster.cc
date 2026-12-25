@@ -3,7 +3,7 @@ import { navigateTo } from "@keymaster/runtime";
 import { AppIcon, Button } from "@keymaster/ui";
 import { useAppsModel } from "./useAppsModel.js";
 
-/** 首页启动器入口：只展示本地成功使用记录，点击按默认渠道启动。 */
+/** 首页启动器入口：只展示本地 App 表，点击按默认渠道启动。 */
 export function AppsHomeWidget() {
   const { t: translate } = usePluginI18n();
   const { entries, busyKey, openRecord } = useAppsModel();
@@ -16,7 +16,7 @@ export function AppsHomeWidget() {
     <div className="apps-home-widget__grid" aria-busy={busyKey !== undefined}>
       {entries.map((record) => {
         const name = record.name || translate("connect.home.unnamed");
-        const id = record.appPublicKeyHex;
+        const id = record.id;
         const openable = Boolean(record.url || record.manifestSeedHashHex);
         return <button type="button" className="apps-home-widget__item" key={id} disabled={!openable || busyKey === id} data-entry-url={record.url} data-testid={`apps-home-open-${id}`} onClick={() => void openRecord(record)}>
           <AppIcon size={76} icon={record.icon} url={record.url} name={name} />

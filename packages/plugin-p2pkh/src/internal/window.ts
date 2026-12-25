@@ -5,7 +5,7 @@ import { views } from "../public/views.js";
 import { runtimeUnit } from "@keymaster/contracts";
 import windowContract from "../public/window.js";
 import workerContract from "../public/worker.js";
-import { CHAIN_FEE_READER_CAPABILITY } from "@keymaster/contracts";
+import { CHAIN_FEE_READER_CAPABILITY, CONNECT_APP_DIRECTORY_CAPABILITY } from "@keymaster/contracts";
 import { requireUnlockedWalletIdentity, bindWalletIdentity } from "@keymaster/contracts";
 import { setupP2pkhUriActions } from "../setupUriActions.js";
 import { IdentityHomeButton } from "../IdentityHomeButton.js";
@@ -13,7 +13,7 @@ import { identityResources } from "../identityResources.js";
 
 import { createWindowTransferBinding } from "../windowTransfer.js";
 
-import { createInstanceRegistryService } from "@keymaster/runtime";
+import { createInstanceRegistryService, observeOptionalCapability } from "@keymaster/runtime";
 import { createProtectedOutpointRegistry } from "../registries/protectedOutpointRegistry.js";
 import { P2PKH_COORDINATOR_CLIENT_BINDING_CAPABILITY } from "@keymaster/contracts";
 import { transferResources } from "../transferResources.js";
@@ -672,6 +672,15 @@ const p2pkhPluginDefinition = {
     // 广播仍全部在 Worker 的 UTXO Manager 内完成，页面无法改写事实。
     const workerTransfer = createWindowTransferBinding({ wallet: walletBinding, coordinator: publicCoordinator });
 
+    // 系统支付展示名走 Connect 只读能力按当前 App 表实时解析（可选注入；缺失时回落公钥）。
+    const directoryListeners = new Set<() => void>();
+    const refreshNames = () => { for (const listener of directoryListeners) listener(); };
+    observeOptionalCapability(ctx, CONNECT_APP_DIRECTORY_CAPABILITY, directory => {
+      const off = directory.subscribe(refreshNames);
+      refreshNames();
+      return () => { off(); refreshNames(); };
+    });
+
     const { service, balance: broadcaster, dataChanges } = createP2pkhService({
       signal: ctx.scope.signal,
       vault,
@@ -682,6 +691,7 @@ const p2pkhPluginDefinition = {
       database,
       woc,
       centralBroadcastService,
+      resolveAppName: async (network, owner, app) => ctx.consumer.optionalCapability(CONNECT_APP_DIRECTORY_CAPABILITY)?.resolveAppName(network, owner, app),
       // Window 不补默认费率：只转交可选费率，默认由实际准备交易的 Worker 决定。
     });
     ctx.provide(P2PKH_CAPABILITY, service);
@@ -800,12 +810,17 @@ const p2pkhPluginDefinition = {
         localCursors: localsPage.cursors,
       };
     };
+    const subscribeTransactions = (invalidate: () => void) => {
+      directoryListeners.add(invalidate);
+      const off = dataChanges.subscribe(invalidate);
+      return () => { directoryListeners.delete(invalidate); off(); };
+    };
     resources.register<P2pkhWalletResource, readonly string[]>({
       id: resourcePorts.wallet.id,
       scope: "active-key",
       key: (_args, context) => [resourcePorts.wallet.id, context.activePublicKeyHex ?? "none", walletIdentity.bsvNetwork],
       load: async (_args, context) => loadWalletResource(context),
-      subscribe: (_args, _ctx, invalidate) => { const offData = dataChanges.subscribe(invalidate); const offWallet = walletState.subscribe(invalidate); return () => { offData(); offWallet(); }; },
+      subscribe: (_args, _ctx, invalidate) => { const offData = subscribeTransactions(invalidate); const offWallet = walletState.subscribe(invalidate); return () => { offData(); offWallet(); }; },
       invalidation: "microtask"
     });
     resources.register<{ history: P2pkhHistoryRecord[]; locals: P2pkhLocalTransaction[]; sync: P2pkhTransactionSyncState[] }, readonly string[]>({
@@ -813,7 +828,7 @@ const p2pkhPluginDefinition = {
       scope: "active-key",
       key: (_args, context) => [resourcePorts.transactions.id, context.activePublicKeyHex ?? "none"],
       load: async (_args, context) => { const wallet = await loadWalletResource(context); return { history: wallet.history, locals: wallet.locals, sync: wallet.sync }; },
-      subscribe: (_args, _ctx, invalidate) => dataChanges.subscribe(invalidate),
+      subscribe: (_args, _ctx, invalidate) => subscribeTransactions(invalidate),
       invalidation: "microtask"
     });
     resources.register<P2pkhAvailableUtxos, readonly string[]>({

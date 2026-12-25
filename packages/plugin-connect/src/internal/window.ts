@@ -4,7 +4,7 @@ import { runtimeUnit } from "@keymaster/contracts";
 import windowContract from "../public/window.js";
 import workerContract from "../public/worker.js";
 import { createElement } from "react";
-import { APPLICATION_AI_TOOLS_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, MSFILE_SERVICE_CAPABILITY, PAGE_MESSAGE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, type ApplicationConnectionsSnapshot, type I18nPluginResources, type PluginContext, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
+import { APPLICATION_AI_TOOLS_CAPABILITY, BUSINESS_REGISTRY_CAPABILITY, CONNECT_APP_DIRECTORY_CAPABILITY, MSFILE_SERVICE_CAPABILITY, PAGE_MESSAGE_CAPABILITY, RESOURCE_REGISTRY_CAPABILITY, PAGE_UI_REGISTRY_CAPABILITY, type ApplicationConnectionsSnapshot, type I18nPluginResources, type PluginContext, type PluginManifest, type PluginSetup } from "@keymaster/contracts";
 import { createWindowConnect } from "../windowConnect.js";
 import { CONNECT_PRIVATE_COMMAND, CONNECT_PRIVATE_EVENTS } from "../connectWorkerContract.js";
 import { MarketPage } from "../MarketPage.js";
@@ -206,15 +206,16 @@ const connectResources: I18nPluginResources = {
       "connect.market.searchLabel": "Search by app name",
       "connect.market.searchHint": "Search app names",
       "connect.market.noMatch": "No matching apps.",
-      "connect.market.empty": "No apps yet. You can add apps you use.",
+      "connect.market.empty": "No apps yet. Visit a website and connect your wallet to sign in; the app will appear here.",
       "connect.launcher.title": "Apps",
-      "connect.launcher.description": "Apps you have successfully used, sorted by use. Files apps run in an isolated sandbox.",
-      "connect.launcher.urlLabel": "Open by URL",
-      "connect.launcher.urlPlaceholder": "https://example.com/app/",
-      "connect.launcher.urlOpen": "Open URL",
-      "connect.launcher.invalidUrl": "Enter a complete HTTP(S) URL.",
-      "connect.launcher.remove": "Remove from launcher",
-      "connect.launcher.removed": "Removed from the launcher. Permissions and history are kept.",
+      "connect.launcher.description": "Built-in apps can be opened directly. Apps you sign in to from the browser appear here. Files apps run in an isolated sandbox.",
+      "connect.launcher.remove": "Delete app",
+      "connect.launcher.removed": "App deleted. Its authorizations and app data were removed; system payments and files are kept.",
+      "connect.launcher.channelBuiltin": "Built-in app",
+      "connect.launcher.deleteConfirm": "Delete this app? All of its authorizations, records, logs and version floor will be removed. System payments and files are kept.",
+      "connect.launcher.deleteConfirmAction": "Delete",
+      "connect.launcher.deleteIncomplete": "Delete incomplete. Some data has been removed; click Delete again to retry.",
+      "connect.launcher.deleteCancel": "Cancel",
       "connect.launcher.channelUrl": "Website",
       "connect.launcher.channelFiles": "Sandbox app",
       "connect.launcher.openFiles": "Open sandbox app",
@@ -222,6 +223,8 @@ const connectResources: I18nPluginResources = {
       "connect.launcher.manifestFile": "Signed manifest file (app.kapp)",
       "connect.launcher.manifestSeed": "Manifest Seed Hash",
       "connect.detail.title": "App details",
+      "connect.detail.unboundHint": "Identity not verified yet. After a successful connection, authorizations and sessions can be managed here.",
+      "connect.detail.builtinNoDelete": "Built-in apps cannot be deleted.",
       "connect.detail.back": "Back to app market",
       "connect.detail.description": "Permissions, sessions and activity for this app.",
       "connect.detail.open": "Open app",
@@ -341,7 +344,7 @@ const connectResources: I18nPluginResources = {
       "connect.display.notificationsEnable": "Enable system notifications",
       "connect.display.browserLimits": "Browser and operating system settings can restrict background audio and notifications, including mute, Do Not Disturb and suspension.",
       "connect.display.manage": "Manage apps",
-      "connect.display.removeHelp": "Deleting an app removes it from favorites, revokes persistent permissions and disconnects active sessions. Completed operations and financial records are retained.",
+      "connect.display.removeHelp": "Deleting an app revokes all of its authorizations and removes its records, logs and version floor. System payments and files are kept.",
       "connect.display.unnamed": "Unnamed app",
       "connect.display.deleteFailed": "Could not delete app. Try again.",
       "connect.display.delete": "Delete app",
@@ -364,7 +367,7 @@ const connectResources: I18nPluginResources = {
       "connect.home.apps": "Apps",
       "connect.home.market": "App market",
       "connect.home.loading": "Loading app directory…",
-      "connect.home.empty": "No apps added yet. Browse the app market to find one.",
+      "connect.home.empty": "No apps yet. Visit a website and connect your wallet to sign in.",
       "connect.home.unnamed": "Unnamed app",
       "connect.home.opening": "Opening…",
       "connect.home.unavailable": "This entry is unavailable",
@@ -765,15 +768,16 @@ const connectResources: I18nPluginResources = {
       "connect.market.searchLabel": "按应用名称搜索",
       "connect.market.searchHint": "搜索应用名称",
       "connect.market.noMatch": "没有找到匹配的应用。",
-      "connect.market.empty": "暂无应用，你也可以添加自己常用的应用。",
+      "connect.market.empty": "暂无应用。在浏览器访问网站并连接钱包登录后，应用会显示在这里。",
       "connect.launcher.title": "应用",
-      "connect.launcher.description": "你成功使用过的应用，按使用次数排序。Files 应用在隔离沙箱中运行。",
-      "connect.launcher.urlLabel": "按 URL 打开",
-      "connect.launcher.urlPlaceholder": "https://example.com/app/",
-      "connect.launcher.urlOpen": "打开 URL",
-      "connect.launcher.invalidUrl": "请输入完整的 HTTP(S) URL。",
-      "connect.launcher.remove": "从启动器移除",
-      "connect.launcher.removed": "已从启动器移除。许可与使用记录保留。",
+      "connect.launcher.description": "内置应用可直接打开，在浏览器中连接钱包登录的应用会出现在这里。Files 应用在隔离沙箱中运行。",
+      "connect.launcher.remove": "删除应用",
+      "connect.launcher.removed": "应用已删除，授权与应用数据已清除；系统支付和文件保留。",
+      "connect.launcher.channelBuiltin": "内置应用",
+      "connect.launcher.deleteConfirm": "确认删除此应用？其全部授权、记录、日志与版本下限将清除，系统支付和文件保留。",
+      "connect.launcher.deleteConfirmAction": "确认删除",
+      "connect.launcher.deleteIncomplete": "删除未完成，部分数据已清除，请重新点击删除。",
+      "connect.launcher.deleteCancel": "取消",
       "connect.launcher.channelUrl": "网站应用",
       "connect.launcher.channelFiles": "沙箱应用",
       "connect.launcher.openFiles": "打开沙箱应用",
@@ -781,6 +785,8 @@ const connectResources: I18nPluginResources = {
       "connect.launcher.manifestFile": "已签名应用单文件（app.kapp）",
       "connect.launcher.manifestSeed": "应用单 Seed Hash",
       "connect.detail.title": "应用详情",
+      "connect.detail.unboundHint": "尚未验证身份，成功连接后这里可管理授权与会话。",
+      "connect.detail.builtinNoDelete": "系统内置应用不可删除。",
       "connect.detail.back": "返回应用市场",
       "connect.detail.description": "此应用的授权、会话及处理记录。",
       "connect.detail.open": "打开应用",
@@ -900,7 +906,7 @@ const connectResources: I18nPluginResources = {
       "connect.display.notificationsEnable": "开启系统通知",
       "connect.display.browserLimits": "浏览器可能限制后台发声和系统通知；静音、勿扰与挂起无法绕过。",
       "connect.display.manage": "应用管理",
-      "connect.display.removeHelp": "删除应用会取消收藏和永久许可，并断开当前连接。已执行操作及资金责任记录保留。",
+      "connect.display.removeHelp": "删除应用将撤销其全部授权，并清除其记录、日志与版本下限；系统支付和文件保留。",
       "connect.display.unnamed": "未命名应用",
       "connect.display.deleteFailed": "删除应用失败，请重试。",
       "connect.display.delete": "删除应用",
@@ -923,7 +929,7 @@ const connectResources: I18nPluginResources = {
       "connect.home.apps": "应用",
       "connect.home.market": "应用市场",
       "connect.home.loading": "正在读取目录…",
-      "connect.home.empty": "尚未添加应用，可前往应用市场选择。",
+      "connect.home.empty": "暂无应用。在浏览器访问网站并连接钱包登录后，应用会显示在这里。",
       "connect.home.unnamed": "未命名应用",
       "connect.home.opening": "正在打开…",
       "connect.home.unavailable": "当前入口不可用",
@@ -1152,6 +1158,19 @@ const connectPluginDefinition = {
     const { host: applicationHost } = apps;
     ctx.extension.registerSettingsReset?.(() => applicationHost.resetApplicationOpenMode());
     ctx.provide(APPLICATION_AI_TOOLS_CAPABILITY, apps.aiTools);
+    ctx.provide(CONNECT_APP_DIRECTORY_CAPABILITY, {
+      resolveAppName: apps.resolveAppName,
+      subscribe(listener) {
+        const names = () => JSON.stringify(applicationHost.snapshot().launchRecords?.map(row => [row.appPublicKeyHex, row.name]));
+        let previous = names();
+        return applicationHost.subscribe(() => {
+          const next = names();
+          if (next === previous) return;
+          previous = next;
+          listener();
+        });
+      },
+    });
     const resources = ctx.capability(RESOURCE_REGISTRY_CAPABILITY);
     resources.register<ApplicationConnectionsSnapshot, readonly string[]>({
       id: resourcePorts.applications.id, scope: "global", key: () => [resourcePorts.applications.id],

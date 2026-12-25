@@ -348,19 +348,19 @@ export class VaultServiceCoordinator implements InternalVaultService {
       getIdentity: () => { guard(); return { ...requireUnlockedWalletIdentity(issuedSession), sessionId }; },
       async signConnectEnvelope(input: Parameters<NonNullable<ActiveKeyCrypto["signConnectEnvelope"]>>[0]) {
         guard();
-        if (Object.keys(input).some(key => !["kind", "envelope", "content", "appSessionId"].includes(key))) throw new TypeError("Crypto requests do not accept wallet selectors or unknown fields");
-        const r=await client.crypto!({type:"signConnectEnvelope",kind:input.kind,envelope:new Uint8Array(input.envelope).slice(),...(input.content ? {content:new Uint8Array(input.content).slice()} : {}),appSessionId:input.appSessionId});
+        if (Object.keys(input).some(key => !["kind", "envelope", "content", "appSessionId", "appPublicKeyHex"].includes(key))) throw new TypeError("Crypto requests do not accept wallet selectors or unknown fields");
+        const r=await client.crypto!({type:"signConnectEnvelope",kind:input.kind,envelope:new Uint8Array(input.envelope).slice(),...(input.content ? {content:new Uint8Array(input.content).slice()} : {}),appSessionId:input.appSessionId,...(input.appPublicKeyHex ? {appPublicKeyHex:input.appPublicKeyHex} : {})});
         guard();
         if(r.ack.status!=="ok"||r.result?.type!=="signConnectEnvelope")throw new Error(commandResultMessage(r.ack,"Connect signature failed"));
         return {publicKeyHex,format:"compact" as const,signature:hexToArrayBuffer(r.result.signatureHex)};
       },
       async signDigest(input) {
         guard();
-        if (Object.keys(input).some(key => !["digest", "format"].includes(key))) throw new TypeError("Crypto requests do not accept wallet selectors or unknown fields");
+        if (Object.keys(input).some(key => !["digest", "format", "appPublicKeyHex"].includes(key))) throw new TypeError("Crypto requests do not accept wallet selectors or unknown fields");
         const format = input.format, digestHex = bytesToHex(input.digest);
         if (format !== "der" && format !== "compact") throw new TypeError("Unknown signature format");
         if (digestHex.length !== 64) throw new TypeError("Digest must be 32 bytes");
-        const r = await client.crypto!({ type: "signDigest", digestHex, format });
+        const r = await client.crypto!({ type: "signDigest", digestHex, format, ...(input.appPublicKeyHex ? { appPublicKeyHex: input.appPublicKeyHex } : {}) });
         guard();
         if (r.ack.status !== "ok" || !r.result) throw new Error(commandResultMessage(r.ack, "Sign failed"));
         const result = r.result as { signatureHex: string; format: string };

@@ -144,7 +144,7 @@ import { validatePublicKey } from "bitcoin-libp2p/identity";
 // Channel 密码学和固定 inbox 路由只在 SharedWorker 调用；Window executor
 // 只看 SSP wire，不会收到私钥或明文。
 
-import { configureConnectStorageRepository, getConnectSession as getAuthoritativeConnectSession } from "@keymaster/plugin-connect/coordinator";
+import { configureConnectStorageRepository, getConnectSession as getAuthoritativeConnectSession, openConnectStorageRepository } from "@keymaster/plugin-connect/coordinator";
 import { type SatDefaultNetwork, type SatSupplierConnection } from "@keymaster/plugin-sat-subscription/coordinator";
 
 function decodePersisted(value: string): Uint8Array {
@@ -2538,6 +2538,15 @@ const p2pkhWorkerRuntime = createP2pkhWorkerRuntime({
       return response.ack.status === "ok" ? { status: "ok", value: response.operationResult, runGeneration: response.runGeneration } : response.ack;
     },
     subscribeUtxo: listener => p2pkhWorkerRuntime.subscribeUtxoSeq(listener),
+    resolveAppName: async (network, walletPublicKeyHex, appPublicKeyHex) => {
+      try {
+        const repository = await openConnectStorageRepository();
+        const record = await repository.getLaunchRecordByPubkey?.(network, walletPublicKeyHex, appPublicKeyHex);
+        if (!record) return undefined;
+        const channel = record.lastChannel ?? (record.url ? "url" : "files");
+        return (channel === "url" ? record.url?.display.name : record.files?.display.name) ?? record.configName ?? undefined;
+      } catch { return undefined; }
+    },
     query: () => p2pkhWorkerRuntime.query() ?? p2pkhWocService,
     fundsChanged: ({ ownerPublicKeyHex }) => publishTopicEvent("asset.data-changed", { type: "asset.data-changed", providerId: "p2pkh", publicKeyHex: ownerPublicKeyHex, kinds: ["utxo", "balance"] }),
   },
@@ -3370,6 +3379,10 @@ function publishTopicEvent(topic: CoordinatorTopic, event: any): CoordinatorTopi
 const vaultWorkerRuntime = createVaultWorkerRuntime({
   walletControl: vaultWorkerOperations.walletControl,
   walletState: workerWalletState,
+  signatureRecords: () => {
+    try { return createSignatureRecordRepository(sqliteVaultClient, () => COORDINATOR_RUNTIME_NETWORK); }
+    catch { return undefined; }
+  },
   activeCrypto: async (owner, scope) => vaultWorkerKeys.createWorkerActiveKeyCrypto(owner, scope),
   cryptoRpc: {
     authorize: call => { requireCoordinatorSessionPeer(call); },

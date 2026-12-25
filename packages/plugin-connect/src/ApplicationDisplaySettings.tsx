@@ -12,6 +12,7 @@ export function ApplicationDisplaySettings() {
   const { t } = usePluginI18n();
 
   const [busy, setBusy] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
   const [error, setError] = useState("");
   const [budgetReady, setBudgetReady] = useState(false);
   const [budgetBusy, setBudgetBusy] = useState(false);
@@ -134,14 +135,18 @@ export function ApplicationDisplaySettings() {
     <section className="application-display-settings__group" aria-labelledby="app-display-manage-title">
       <h2 id="app-display-manage-title">{t("connect.display.manage")}</h2>
     <p>{t("connect.display.removeHelp")}</p>
-    {entries.map(app => <div className="app-details__row" key={app.appPublicKeyHex}>
+    {entries.filter(app => app.type !== "builtin" && app.appPublicKeyHex).map(app => <div className="app-details__row" key={app.id}>
       <span>{app.name || t("connect.display.unnamed")}</span>
-      <Button type="button" variant="secondary" disabled={busy} onClick={async () => {
-        setBusy(true); setError("");
-        try { await host.removeLaunchCard?.(app.appPublicKeyHex); }
-        catch { setError(t("connect.display.deleteFailed")); }
-        finally { setBusy(false); }
-      }}>{t("connect.display.delete")}</Button>
+      {confirmDeleteId === app.id ? <>
+        <span role="alert">{t("connect.launcher.deleteConfirm")}</span>
+        <Button type="button" variant="secondary" disabled={busy} onClick={async () => {
+          setBusy(true); setError("");
+          try { await host.deleteApp?.(app.id); setConfirmDeleteId(undefined); }
+          catch { setError(t("connect.display.deleteFailed")); }
+          finally { setBusy(false); }
+        }}>{t("connect.launcher.deleteConfirmAction")}</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(undefined)}>{t("connect.launcher.deleteCancel")}</Button>
+      </> : <Button type="button" variant="secondary" disabled={busy} onClick={() => setConfirmDeleteId(app.id)}>{t("connect.display.delete")}</Button>}
     </div>)}
     {(error || loadError) && <p role="alert">{error || loadError}</p>}
     </section>

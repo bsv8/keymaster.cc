@@ -90,7 +90,8 @@ function P2pkhTransactionDetailPageInner({ service }: { service: P2pkhService })
   const [detailError, setDetailError] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
 
-  // 历史记录可能不在钱包首屏的有界分页里；按 txid 深读一次本地历史。
+  // 首屏之外的支付也要在 App 名称变更后重读，不能一直沿用深读时的旧名称。
+  const localPage = source === "local-transactions" && wallet.loaded ? wallet.locals : undefined;
   useEffect(() => {
     let cancelled = false;
     setHistoryRecord(undefined);
@@ -116,7 +117,7 @@ function P2pkhTransactionDetailPageInner({ service }: { service: P2pkhService })
     };
     void readRecord();
     return () => { cancelled = true; };
-  }, [service, txid, routeResourceId, submissionId, source, snapshotHistory, snapshotLocal]);
+  }, [service, txid, routeResourceId, submissionId, source, snapshotHistory, snapshotLocal, localPage]);
 
   const record = source === "transactions" ? (historyRecord ?? snapshotHistory) : undefined;
   const local = source === "local-transactions" ? (localRecord ?? snapshotLocal) : undefined;
@@ -157,7 +158,7 @@ function P2pkhTransactionDetailPageInner({ service }: { service: P2pkhService })
         {record && record.height > 0 ? <div><dt>{t("p2pkh.txDetail.block", { defaultValue: "Block" })}</dt><dd>{record.height}</dd></div> : null}
         {record?.fee !== undefined ? <div><dt>{t("p2pkh.txDetail.fee", { defaultValue: "Fee paid" })}</dt><dd>{formatSats(record.fee)}</dd></div> : null}
         {detail ? <div><dt>{t("p2pkh.txDetail.size", { defaultValue: "Size" })}</dt><dd>{detail.sizeBytes} B</dd></div> : null}
-        {local ? <><div><dt>{t("p2pkh.txDetail.state", { defaultValue: "Local state" })}</dt><dd>{t(`p2pkh.state.${local.localState}`, { defaultValue: local.localState })}</dd></div><div><dt>{t("p2pkh.txDetail.chainResolution", { defaultValue: "Chain resolution" })}</dt><dd>{t(`p2pkh.resolution.${local.chainResolution}`, { defaultValue: local.chainResolution })}</dd></div>{local.isolationReason ? <div><dt>{t("p2pkh.txDetail.isolationReason", { defaultValue: "Isolation reason" })}</dt><dd>{local.isolationReason}</dd></div> : null}{local.confirmedHistoryId ? <div><dt>{t("p2pkh.txDetail.confirmedHistoryId", { defaultValue: "Confirmed history record" })}</dt><dd><code>{local.confirmedHistoryId}</code></dd></div> : null}{local.resolvedAt ? <div><dt>{t("p2pkh.txDetail.resolvedAt", { defaultValue: "Resolved at" })}</dt><dd>{formatLocalTime(local.resolvedAt)}</dd></div> : null}</> : null}
+        {local ? <>{local.appPublicKeyHex ? <div><dt>{t("p2pkh.txDetail.app", { defaultValue: "App" })}</dt><dd>{local.appName ?? local.appPublicKeyHex}</dd></div> : null}<div><dt>{t("p2pkh.txDetail.state", { defaultValue: "Local state" })}</dt><dd>{t(`p2pkh.state.${local.localState}`, { defaultValue: local.localState })}</dd></div><div><dt>{t("p2pkh.txDetail.chainResolution", { defaultValue: "Chain resolution" })}</dt><dd>{t(`p2pkh.resolution.${local.chainResolution}`, { defaultValue: local.chainResolution })}</dd></div>{local.isolationReason ? <div><dt>{t("p2pkh.txDetail.isolationReason", { defaultValue: "Isolation reason" })}</dt><dd>{local.isolationReason}</dd></div> : null}{local.confirmedHistoryId ? <div><dt>{t("p2pkh.txDetail.confirmedHistoryId", { defaultValue: "Confirmed history record" })}</dt><dd><code>{local.confirmedHistoryId}</code></dd></div> : null}{local.resolvedAt ? <div><dt>{t("p2pkh.txDetail.resolvedAt", { defaultValue: "Resolved at" })}</dt><dd>{formatLocalTime(local.resolvedAt)}</dd></div> : null}</> : null}
       </dl>
     </section>
     {loading ? <p className="p2pkh-tx-detail__muted">{t("p2pkh.txDetail.loading", { defaultValue: "正在读取本地交易" })}</p> : null}

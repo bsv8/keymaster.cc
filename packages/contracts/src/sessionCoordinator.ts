@@ -430,8 +430,8 @@ export interface CoordinatorMsFileStateEvent {
 
 /** 受控 crypto 操作白名单。 */
 export type CoordinatorCryptoOperation =
-  | { type: "signConnectEnvelope"; kind: "identity" | "intent"; envelope: Uint8Array; content?: Uint8Array; appSessionId: string }
-  | { type: "signDigest"; digestHex: string; format: EcdsaSignatureFormat }
+  | { type: "signConnectEnvelope"; kind: "identity" | "intent"; envelope: Uint8Array; content?: Uint8Array; appSessionId: string; appPublicKeyHex?: string }
+  | { type: "signDigest"; digestHex: string; format: EcdsaSignatureFormat; appPublicKeyHex?: string }
   | { type: "deriveP2pkhAddress"; network: "main" | "test" }
   | { type: "deriveCipherSiteKey"; origin: string; network: "main" | "test"; appPublicKeyHex?: string };
 

@@ -7,14 +7,19 @@ import type { SqliteDomainDefinition } from "@keymaster/contracts";
 
 export const VAULT_SIGNATURE_RECORD_LIMIT = 500;
 
-const COLUMNS = "request_id, requested_at_ms, finished_at_ms, source, purpose, backend, amount_satoshis, authorization_kind, outcome, error_category";
+const COLUMNS = "request_id, requested_at_ms, finished_at_ms, source, purpose, backend, amount_satoshis, authorization_kind, outcome, error_category, app_public_key_hex";
 const ORDER = "ORDER BY requested_at_ms DESC, request_id DESC";
 
 export const vaultSqliteDomain: SqliteDomainDefinition = {
   pluginId: "vault",
-  version: 1,
+  version: 2,
   tables: ["vault_signature_records"],
   migrations: {
+    2: [
+      // App 归属列：完整删除按此列定位；旧行无归属保留不删。
+      "ALTER TABLE vault_signature_records ADD COLUMN app_public_key_hex TEXT",
+      "CREATE INDEX IF NOT EXISTS idx_vault_sig_app ON vault_signature_records(network, app_public_key_hex, requested_at_ms, request_id)",
+    ],
     1: [
       "CREATE TABLE IF NOT EXISTS vault_signature_records(network TEXT NOT NULL, request_id TEXT NOT NULL, requested_at_ms INTEGER NOT NULL, finished_at_ms INTEGER, source TEXT NOT NULL, purpose TEXT NOT NULL, backend TEXT NOT NULL, amount_satoshis TEXT, authorization_kind TEXT NOT NULL, outcome TEXT NOT NULL, error_category TEXT, PRIMARY KEY(network, request_id))",
       "CREATE INDEX IF NOT EXISTS idx_vault_sig_requested ON vault_signature_records(network, requested_at_ms, request_id)",
@@ -25,7 +30,11 @@ export const vaultSqliteDomain: SqliteDomainDefinition = {
   statements: {
     "vault.insertRecord": {
       kind: "write",
-      sql: "INSERT INTO vault_signature_records(network, request_id, requested_at_ms, finished_at_ms, source, purpose, backend, amount_satoshis, authorization_kind, outcome, error_category) VALUES(?, ?, ?, NULL, ?, ?, ?, ?, ?, 'pending', NULL)",
+      sql: "INSERT INTO vault_signature_records(network, request_id, requested_at_ms, finished_at_ms, source, purpose, backend, amount_satoshis, authorization_kind, outcome, error_category, app_public_key_hex) VALUES(?, ?, ?, NULL, ?, ?, ?, ?, ?, 'pending', NULL, ?)",
+    },
+    "vault.deleteRecordsByApp": {
+      kind: "write",
+      sql: "DELETE FROM vault_signature_records WHERE network = ? AND app_public_key_hex = ?",
     },
     // 保留当前网络最近 500 条：按请求时间与 ID 降序跳过最新 500 条，只删
     // 本网络更旧的超出部分，与插入同事务完成；另一网络记录不裁剪。

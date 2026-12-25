@@ -5,29 +5,31 @@ import { AppIcon, Button, PageHeader, TextInput } from "@keymaster/ui";
 import type { LaunchRecordView } from "@keymaster/contracts";
 import { useAppsModel } from "./useAppsModel.js";
 
-/** 启动器：只展示钱包本地已验证成功使用过的应用（一公钥一卡），不浏览市场目录。 */
+/** 启动器：只展示钱包本地 App 表（内置行未绑定也可打开），不浏览市场目录。 */
 export function MarketPage() {
   const { t: translate } = usePluginI18n();
-  const { applications, entries, busyKey, openUrl, openFiles, openManifestBytes, openRecord } = useAppsModel();
+  const { applications, entries, busyKey, openFiles, openManifestBytes, openRecord } = useAppsModel();
   const [query, setQuery] = useState("");
-  const [urlInput, setUrlInput] = useState("");
   const [seedInput, setSeedInput] = useState("");
   const needle = query.trim().toLocaleLowerCase();
   const visibleEntries = entries.filter((entry) => (entry.name || translate("connect.home.unnamed")).toLocaleLowerCase().includes(needle));
 
   const appCard = (record: LaunchRecordView) => {
-    const key = record.appPublicKeyHex;
+    const key = record.id;
     const name = record.name || translate("connect.home.unnamed");
     const busy = busyKey === key;
-    return <article className="apps-card" key={key} data-testid={`apps-card-${key}`}>
+    const channelLabel = record.type === "builtin" && !record.channel
+      ? translate("connect.launcher.channelBuiltin")
+      : record.channel === "files" ? translate("connect.launcher.channelFiles") : translate("connect.launcher.channelUrl");
+    return <article className="apps-card" key={key} data-testid={`apps-card-${key}`} data-record-id={key}>
       <div className="apps-card__header">
         <AppIcon icon={record.icon} url={record.url} name={name} size={64} />
         <div className="apps-card__info">
           <h3 className="apps-card__title">{name}</h3>
-          <span className="apps-muted">{record.channel === "files" ? translate("connect.launcher.channelFiles") : translate("connect.launcher.channelUrl")}</span>
+          <span className="apps-muted">{channelLabel}</span>
         </div>
       </div>
-      <p className="apps-muted">{translate("connect.market.version")} {record.appVersion}</p>
+      {record.appVersion && <p className="apps-muted">{translate("connect.market.version")} {record.appVersion}</p>}
       <p className="apps-card__summary">{record.description || translate("connect.market.openHint")}</p>
       <div className="apps-card__actions">
         <Button disabled={busy || (!record.url && !record.manifestSeedHashHex)} data-entry-url={record.url} data-testid={`apps-open-${key}`} onClick={() => void openRecord(record)}>
@@ -41,15 +43,6 @@ export function MarketPage() {
   return <div className="apps-page apps-market">
     <PageHeader title={translate("connect.launcher.title")} description={translate("connect.launcher.description")} />
     {!applications.historyAvailable && <p role="alert">{translate("connect.market.historyUnavailable")}</p>}
-    <section className="apps-market__section" aria-labelledby="apps-url-title">
-      <form onSubmit={(event) => { event.preventDefault(); if (urlInput.trim()) void openUrl(urlInput.trim()); }}>
-        <label id="apps-url-title" htmlFor="apps-url-input">{translate("connect.launcher.urlLabel")}</label>
-        <div className="apps-market__toolbar">
-          <TextInput id="apps-url-input" type="url" data-testid="apps-url-input" aria-label={translate("connect.launcher.urlLabel")} placeholder={translate("connect.launcher.urlPlaceholder")} value={urlInput} onChange={(event) => setUrlInput(event.currentTarget.value)} />
-          <Button type="submit" data-testid="apps-url-open" disabled={!urlInput.trim()}>{translate("connect.launcher.urlOpen")}</Button>
-        </div>
-      </form>
-    </section>
     <section className="apps-market__section" aria-labelledby="apps-files-title">
       <h2 id="apps-files-title">{translate("connect.launcher.channelFiles")}</h2>
       <div className="apps-market__toolbar">

@@ -3,6 +3,8 @@ import type { ActiveKeyCrypto } from "./activeKeyCrypto.js";
 
 export interface VaultWorkerCrypto {
   createActiveKeyCrypto(): Promise<ActiveKeyCrypto>;
+  /** 完整删除 App 时清除其已归属签名记录（无归属旧行保留）。 */
+  deleteSignatureRecordsByApp?(network: "main" | "test", appPublicKeyHex: string): Promise<void>;
 }
 export const VAULT_WORKER_CRYPTO_CAPABILITY = defineCapability<VaultWorkerCrypto>({ kind: "local", id: "vault.worker-crypto", version: "1" });
 

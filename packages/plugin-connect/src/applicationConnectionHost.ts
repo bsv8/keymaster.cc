@@ -1,3 +1,4 @@
+import { PaymentPreviews } from "./paymentPreviews.js";
 import type {
   ApplicationAuthorizationSettings, EffectiveApplicationAuthorizationSettings, GlobalPaymentBudgetSettings, SettingsService,
   LaunchAppViewInput, ApplicationOpenMode, ApplicationView, AppBootstrapPayload, ApplicationConnection, ApplicationConnections, ApplicationConnectionsSnapshot,
@@ -5,7 +6,7 @@ import type {
 } from "@keymaster/contracts";
 import { parseAppManifest, verifyResourceBytes, manifestSeedHashHex, compareAppVersions, type AppManifest } from "app-manifest-protocol";
 import { launchRecordKey } from "./storage/protocolStorageRepository.js";
-import { bindWalletIdentity, getConnectDefaults, traceDev } from "@keymaster/contracts";
+import { bindWalletIdentity, builtinApps, getConnectDefaults, launchRecordEntryUrl, traceDev, usedRecordId } from "@keymaster/contracts";
 import { KeymasterAiToolReceiver } from "keymaster-connect/server";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -13,7 +14,7 @@ import { createConnectService, paymentPreviewHistorySummary, reconcileLinkedPaym
 import { applicationKey, authorizationSettingsKey, defaultAuthorizationSettings, parseAuthorizationSats, permissionKeyFor, resolveEffectiveLimits } from "./applicationPermissions.js";
 import { assertAppPublicKeyHex } from "@keymaster/contracts";
 
-type HostedConnection = ApplicationConnection & { launchUrl?: string; expectedAppPublicKeyHex?: string; origin?:string; source: Window; service: ConnectServiceImpl; tools: KeymasterAiToolReceiver; off: () => void; identifyingKey?: string; sandboxInstanceId?: string };
+type HostedConnection = ApplicationConnection & { launchUrl?: string; expectedAppPublicKeyHex?: string; launchResolvedAt?: number; origin?:string; source: Window; service: ConnectServiceImpl; tools: KeymasterAiToolReceiver; off: () => void; identifyingKey?: string; sandboxInstanceId?: string };
 
 /** Files 沙箱运行实例（宿主仲裁）：同 App 公钥至多一个有效实例。 */
 interface SandboxInstance {
@@ -53,6 +54,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /** 长期应用许可与运行连接分离；断开后必须重新登录或从钱包重新打开。 */
 export class ApplicationConnectionHost implements ApplicationConnections {
+  private paymentPreviews = new PaymentPreviews();
   private deleting = new Set<string>();
   private applications = new Map<string, ConnectedApplication>();
   private connections = new Map<string, HostedConnection>();
@@ -89,6 +91,9 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   private launchManifestCache = new Map<string, Uint8Array>();
 
   private activityRevisions = new Map<string, number>();
+  // 删除失败也不恢复旧实例的启动或付款写权限。
+  private deleteEpochs = new Map<string, number>();
+  private deleteCompletedAt = new Map<string, number>();
   private lastActivityChange?: { applicationKey: string; sessionId: string; operationId?: string; revision: number };
   private offSettings?: () => void;
   constructor(private deps: ConnectServiceDeps, private repo: ConnectStorageRepository, private settings?: SettingsService) {
@@ -101,6 +106,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       const generation = this.sessionIdentityKey();
       if (generation !== this.generation) {
         this.generation = generation;
+        this.paymentPreviews = new PaymentPreviews();
         this.activationBaseline = deps.walletState.snapshot().activationSignal ?? 0;
         this.loadedGeneration = undefined;
         // 换代立即废弃旧集合及其在途捕获结果（异步返回时按代次复核丢弃）。
@@ -222,6 +228,9 @@ export class ApplicationConnectionHost implements ApplicationConnections {
           const synced = await reconcileLinkedPaymentActivity(this.repo);
           if (synced) traceDev("connect.activity", "payment.stats.reconciled", () => ({ synced }));
           identity.assertActive();
+          // 正式激活后补齐内置行（删除不自动续清：未完成删除保留主行，由用户重新点击）。
+          await this.ensureBuiltinLaunchRecords();
+          identity.assertActive();
           this.completedRecoveryGeneration = generation;
           if (this.pendingRecoveryGeneration === generation) {
             this.pendingRecoveryGeneration = undefined;
@@ -256,8 +265,8 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         // 只读捕获固定遗留集合（装配期允许读）：必须在任何连接可能建立前完成；
         // 捕获失败保持未就绪，建连门禁继续关闭直至捕获成功。
         await this.captureLegacySet(generation);
-        const [apps, commands, events, openMode] = await Promise.all([
-          this.repo.listApplications!(), this.repo.listCommands!(), this.repo.listApplicationEvents!(), this.repo.getApplicationOpenMode(),
+        const [commands, events, openMode] = await Promise.all([
+          this.repo.listCommands!(), this.repo.listApplicationEvents!(), this.repo.getApplicationOpenMode(),
         ]);
         if (!current()) {
           traceDev("connect.applications", "storage.load.discarded");
@@ -270,7 +279,12 @@ export class ApplicationConnectionHost implements ApplicationConnections {
           traceDev("connect.applications", "storage.load.discarded");
           return;
         }
-        for (const app of apps) if (!this.applications.has(app.key)) this.applications.set(app.key, app);
+        // 应用投影只来自 App 表（已绑定行）；许可与会话仍归各自模块按公钥查询。
+        this.applications = new Map();
+        for (const record of this.launchRecordsCache.values()) {
+          const app = this.derivedApplication(record);
+          if (app) this.applications.set(app.key, app);
+        }
         for (const command of commands) if (!this.history.has(command.id)) this.history.set(command.id, command);
         this.available = true;
         this.error = undefined;
@@ -278,7 +292,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         // 异常会话恢复与付款统计校正需要持久化写入：一律推迟到正式激活后
         // 由 activate()/runRecovery() 执行（装配期 SQLite 只读门禁）。
         // 本轮连接在本运行激活前不存在，故恢复不会误伤本轮新建连接。
-        traceDev("connect.applications", "storage.load.ready", () => ({ applications: apps.length, commands: commands.length, events: events.length }));
+        traceDev("connect.applications", "storage.load.ready", () => ({ applications: this.applications.size, commands: commands.length, events: events.length }));
       } catch (error) {
         if (!current()) {
           traceDev("connect.applications", "storage.load.discarded");
@@ -347,9 +361,11 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     }
   }
   publicationOrigins(key: string): readonly string[] | undefined {
-    const publication = this.applications.get(assertAppPublicKeyHex(key))?.publication;
-    if (!publication?.urls?.length) return undefined;
-    return publication.urls.map(entry => entry.origin);
+    const pubkey = assertAppPublicKeyHex(key).toLowerCase();
+    const record = [...this.launchRecordsCache.values()].find(item => item.appPublicKeyHex?.toLowerCase() === pubkey);
+    const url = record ? launchRecordEntryUrl(record) : undefined;
+    if (!url) return undefined;
+    try { return [new URL(url).origin]; } catch { return undefined; }
   }
   private createConnection(
     source: Window,
@@ -358,7 +374,36 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   ): HostedConnection {
     if (!this.canCreateConnections()) throw new Error("Connect host is not activated");
     const id = crypto.randomUUID();
-    const service = createConnectService({ ...this.deps, bootMode, hostedApplication: true, resolveOpener: () => source, storageRepository: this.repo,
+    // 删除代际守卫仓储视图：本连接创建后被完整删除过的 App，其启动提交拒绝落盘。
+    const epochsAtCreate = new Map(this.deleteEpochs);
+    const createdAtMs = Date.now();
+    const holder: { connection?: HostedConnection } = {};
+    const assertLaunchEpoch = (appPublicKeyHexRaw?: string): void => {
+      if (!appPublicKeyHexRaw) return;
+      const key = appPublicKeyHexRaw.toLowerCase();
+      const deletedAt = this.deleteCompletedAt.get(key) ?? 0;
+      const boundary = holder.connection?.launchResolvedAt ?? createdAtMs;
+      if (this.deleting.has(key) || (this.deleteEpochs.get(key) ?? 0) !== (epochsAtCreate.get(key) ?? 0) || deletedAt > boundary) {
+        throw Object.assign(new Error("应用已删除，旧启动实例已失效"), { code: "app_deleted" });
+      }
+    };
+    const guardedRepo = Object.create(this.repo) as ConnectStorageRepository;
+    if (this.repo.claimConnectPayment) {
+      guardedRepo.claimConnectPayment = (record, options) => { assertLaunchEpoch(record.appPublicKeyHex); return this.repo.claimConnectPayment!(record, options); };
+    }
+    if (this.repo.putConnectPayment) {
+      guardedRepo.putConnectPayment = (record, ...args) => { assertLaunchEpoch(record.appPublicKeyHex); return this.repo.putConnectPayment!(record, ...args); };
+    }
+    if (this.repo.commitSuccessfulLaunch) {
+      guardedRepo.commitSuccessfulLaunch = (input) => { assertLaunchEpoch(input.appPublicKeyHex); return this.repo.commitSuccessfulLaunch!(input); };
+    }
+    if (this.repo.recordLaunchPending) {
+      guardedRepo.recordLaunchPending = (input) => { assertLaunchEpoch(input.appPublicKeyHex); return this.repo.recordLaunchPending!(input); };
+    }
+    if (this.repo.upsertLaunchRecord) {
+      guardedRepo.upsertLaunchRecord = (record) => { assertLaunchEpoch(record.appPublicKeyHex); return this.repo.upsertLaunchRecord!(record); };
+    }
+    const service = createConnectService({ ...this.deps, paymentPreviews: this.paymentPreviews, bootMode, hostedApplication: true, resolveOpener: () => source, storageRepository: guardedRepo,
       ...(sandboxIdentity ? { sandboxIdentity } : {}),
       sandboxLaunch: (input: { manifestRaw?: Uint8Array; manifestSeedHashHex?: string; callerAppPublicKeyHex?: string; signal?: AbortSignal }) =>
         this.prepareSandboxLaunch({ callerSource: source, ...input }),
@@ -394,6 +439,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       changed: () => this.emit(),
     });
     const connection: HostedConnection = { id, applicationKey: "", createdAt: Date.now(), source, service, tools, off: () => {} };
+    holder.connection = connection;
     this.connections.set(id, connection);
     connection.off = service.subscribeFeed(() => { tools.sync(); this.emit(); });
     service.startSession();
@@ -433,6 +479,18 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     if (this.urlLoginClaims.get(appHex) === connectionId) this.urlLoginClaims.delete(appHex);
   }
 
+  /** 同公钥已有外部运行连接（非钱包视图来源）时回报外部复用；钱包内视图不拦截（新页占用语义不变）。 */
+  focusExistingApplication(input: LaunchAppViewInput): { appUrl: string; external?: boolean } | undefined {
+    const expected = input.expectedAppPublicKeyHex?.toLowerCase();
+    if (!expected) return undefined;
+    for (const connection of this.connections.values()) {
+      if (connection.closedAt || connection.applicationKey?.toLowerCase() !== expected) continue;
+      if (this.views.has(connection.source)) continue;
+      return { appUrl: connection.launchUrl ?? input.appUrl, external: true };
+    }
+    return undefined;
+  }
+
   async acceptLaunch(payload: AppBootstrapPayload, source: Window, view: ApplicationView): Promise<void> {
     if (this.disposed) throw new Error("Application host stopped");
     const generation = this.sessionIdentityKey();
@@ -442,8 +500,18 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     const connection = this.createConnection(source, "appView");
     connection.launchUrl = new URL(payload.app.directoryUrl ?? payload.app.appUrl).href;
     connection.expectedAppPublicKeyHex = payload.app.expectedAppPublicKeyHex;
+    connection.launchResolvedAt = (view as { startedAt?: number }).startedAt ?? payload.resolvedAt;
+    // 启动发起之后已被完整删除的旧启动不得再次派发（删除先于本次连接创建的竞态）。
+    if (connection.expectedAppPublicKeyHex && (this.deleteCompletedAt.get(connection.expectedAppPublicKeyHex.toLowerCase()) ?? 0) > connection.launchResolvedAt) {
+      this.endConnection(connection);
+      throw new Error("Application launch superseded by deletion");
+    }
     try {
       await connection.service.acceptLaunchedApplication(payload, source);
+      // 启动完成前被删除（含同公钥后续重新使用）时旧实例不得继续生效。
+      if (connection.closedAt || (connection.expectedAppPublicKeyHex && this.deleting.has(connection.expectedAppPublicKeyHex.toLowerCase()))) {
+        throw new Error("Application launch superseded by deletion");
+      }
       if (this.disposed || this.sessionIdentityKey() !== generation) throw new Error("Application host stopped or wallet changed");
 
       if (this.disposed || this.sessionIdentityKey() !== generation) throw new Error("Wallet changed while recording connection");
@@ -464,22 +532,51 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     const identity = this.currentIdentityForLaunch();
     if (!identity || !this.repo.listLaunchRecords) return;
     try {
-      const records = await this.repo.listLaunchRecords(identity.network);
+      const records = await this.repo.listLaunchRecords(identity.network, identity.walletPublicKeyHex);
       if (generation !== undefined && generation !== this.sessionIdentityKey()) return;
       this.launchRecordsCache = new Map();
       this.launchManifestCache = new Map();
       for (const record of records) {
-        if (record.walletPublicKeyHex.toLowerCase() !== identity.walletPublicKeyHex) continue;
-        const key = launchRecordKey(record.network, record.walletPublicKeyHex, record.appPublicKeyHex);
-        this.launchRecordsCache.set(key, record);
-        if (!record.removed && record.files && this.repo.getLaunchManifest) {
-          const raw = await this.repo.getLaunchManifest(key);
+        this.launchRecordsCache.set(record.id, record);
+        if (record.files && record.appPublicKeyHex && this.repo.getLaunchManifest) {
+          const raw = await this.repo.getLaunchManifest(launchRecordKey(record.network, record.walletPublicKeyHex, record.id));
           if (generation !== undefined && generation !== this.sessionIdentityKey()) return;
           if (raw) this.launchManifestCache.set(record.appPublicKeyHex.toLowerCase(), raw);
         }
       }
     } catch (error) {
       traceDev("connect.launch", "records.load.failed", () => ({ error }));
+    }
+  }
+
+  /** 已绑定行派生的管理投影（未绑定内置行无公钥，不进入授权管理面）。 */
+  private derivedApplication(record: LaunchRecord): ConnectedApplication | undefined {
+    if (!record.appPublicKeyHex) return undefined;
+    const key = record.appPublicKeyHex.toLowerCase();
+    const channel = record.lastChannel ?? (record.url ? "url" : "files");
+    const display = (channel === "url" ? record.url?.display : record.files?.display) ?? record.url?.display ?? record.files?.display;
+    const url = launchRecordEntryUrl(record);
+    let origin = "";
+    try { origin = url ? new URL(url).origin : ""; } catch { origin = ""; }
+    return {
+      key, origin,
+      ...(url ? { verifiedUrl: url } : {}),
+      ...(display ? { display } : {}),
+      name: display?.name ?? record.configName ?? origin,
+      updatedAt: record.lastSuccessAt,
+    };
+  }
+
+  /** 激活后补齐内置行；不续清删除（未完成删除保留主行，用户重新点击删除）。 */
+  private async ensureBuiltinLaunchRecords(): Promise<void> {
+    const identity = this.currentIdentityForLaunch();
+    if (!identity) return;
+    try {
+      await this.repo.ensureBuiltinLaunchRecords?.(identity.network, identity.walletPublicKeyHex, builtinApps(identity.network));
+      // 补齐发生在初始化加载之后：刷新缓存才能投影新行。
+      await this.loadLaunchRecords(this.sessionIdentityKey());
+    } catch (error) {
+      traceDev("connect.launch", "builtin.ensure.failed", () => ({ error }));
     }
   }
 
@@ -492,11 +589,11 @@ export class ApplicationConnectionHost implements ApplicationConnections {
   launchRecordViews(): LaunchRecordView[] {
     const views: LaunchRecordView[] = [];
     for (const record of this.launchRecordsCache.values()) {
-      if (record.removed || !record.currentVersion) continue;
-      const channel = record.lastChannel ?? (record.url ? "url" : "files");
+      if (record.type !== "builtin" && !record.currentVersion) continue;
+      const channel = record.lastChannel ?? (record.url ? "url" : record.files ? "files" : undefined);
       const display = (channel === "url" ? record.url?.display : record.files?.display) ?? record.url?.display ?? record.files?.display;
       let icon = display?.icon ?? "";
-      if (channel === "files" && !icon) {
+      if (channel === "files" && !icon && record.appPublicKeyHex) {
         const raw = this.launchManifestCache.get(record.appPublicKeyHex.toLowerCase());
         if (raw) {
           try {
@@ -505,54 +602,113 @@ export class ApplicationConnectionHost implements ApplicationConnections {
           } catch { /* 图标解析失败不影响卡片 */ }
         }
       }
+      const entryUrl = launchRecordEntryUrl(record);
       views.push({
-        appPublicKeyHex: record.appPublicKeyHex.toLowerCase(),
-        appVersion: record.currentVersion,
-        name: display?.name ?? "",
+        id: record.id,
+        type: record.type,
+        ...(record.builtinId ? { builtinId: record.builtinId } : {}),
+        ...(record.appPublicKeyHex ? { appPublicKeyHex: record.appPublicKeyHex.toLowerCase() } : {}),
+        ...(record.currentVersion ? { appVersion: record.currentVersion } : {}),
+        name: display?.name ?? record.configName ?? "",
         description: display?.description ?? "",
         icon,
-        channel,
-        ...(record.url ? { url: record.url.url } : {}),
+        ...(channel ? { channel } : {}),
+        ...(entryUrl ? { url: entryUrl } : {}),
         ...(record.files ? { manifestSeedHashHex: record.files.manifestSeedHashHex } : {}),
         successCount: record.successCount,
         lastSuccessAt: record.lastSuccessAt,
       });
     }
-    views.sort((a, b) => b.successCount - a.successCount || b.lastSuccessAt - a.lastSuccessAt || (a.appPublicKeyHex < b.appPublicKeyHex ? -1 : 1));
+    views.sort((a, b) => b.successCount - a.successCount || b.lastSuccessAt - a.lastSuccessAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return views;
   }
 
-  /** 移除启动器卡片：只清展示/入口/频次，保留版本下限与许可/历史/资金。 */
-  async removeLaunchCard(appPublicKeyHex: string): Promise<void> {
+  /** 按当前 App 表（仓储真值）解析展示名，供系统支付页只读能力使用；不读内存缓存拼凑。 */
+  async resolveLaunchRecordDisplayName(network: "main" | "test", walletPublicKeyHex: string, appPublicKeyHex: string): Promise<string | undefined> {
+    const record = await this.repo.getLaunchRecordByPubkey?.(network, walletPublicKeyHex, appPublicKeyHex);
+    if (!record) return undefined;
+    const channel = record.lastChannel ?? (record.url ? "url" : record.files ? "files" : undefined);
+    const display = (channel === "url" ? record.url?.display : record.files?.display) ?? record.url?.display ?? record.files?.display;
+    const name = display?.name ?? record.configName;
+    return name ? name : undefined;
+  }
+
+  /** 完整删除的持久清理（幂等，可由用户重新点击重试）：先清数据与 Vault 签名记录，最后删主行。失败保留主行与下限，不持久化进度、不自动续清。 */
+  private async cleanupDeletedApp(scope: { network: "main" | "test"; walletPublicKeyHex: string; recordId: string; appPublicKeyHex: string }): Promise<void> {
+    await this.repo.deleteAppData!(scope.network, scope.walletPublicKeyHex, scope.appPublicKeyHex);
+    await this.deps.deleteVaultSignatureRecordsByApp?.(scope.network, scope.appPublicKeyHex);
+    await this.repo.deleteLaunchRecordRow!(scope.network, scope.walletPublicKeyHex, scope.recordId);
+  }
+
+  /**
+   * 按本地标识完整删除已登记的非内置 App：复核行类型（不信任页面标记），
+   * 中止沙箱、结束连接并撤销会话，再统一清理数据行，最后删主行。
+   * 失败保留主行并释放进程内守卫，用户重新点击从头重试；内置项（含未绑定）拒绝。
+   */
+  async deleteApp(id: string): Promise<void> {
     if (this.disposed) throw new Error("Application host stopped");
     const identity = this.currentIdentityForLaunch();
-    if (!identity || !this.repo.getLaunchRecord || !this.repo.upsertLaunchRecord) throw new Error("Launch record storage unavailable");
-    const appHex = appPublicKeyHex.toLowerCase();
-    const key = launchRecordKey(identity.network, identity.walletPublicKeyHex, appHex);
-    if (this.repo.removeLaunchCardRecord) {
-      const removed = await this.repo.removeLaunchCardRecord({ network: identity.network, walletPublicKeyHex: identity.walletPublicKeyHex, appPublicKeyHex: appHex });
-      if (!removed) return;
-      this.launchRecordsCache.set(key, removed);
-      this.launchManifestCache.delete(appHex);
-      this.emit();
-      return;
+    if (!identity || !this.repo.getLaunchRecordById || !this.repo.deleteAppData) {
+      throw new Error("Launch record storage unavailable");
     }
-    const existing = await this.repo.getLaunchRecord(key);
-    if (!existing) return;
-    const removedRecord: LaunchRecord = {
-      appPublicKeyHex: appHex,
-      network: identity.network,
-      walletPublicKeyHex: identity.walletPublicKeyHex,
-      floorVersion: existing.floorVersion,
-      successCount: 0,
-      lastSuccessAt: 0,
-      removed: true,
+    const generation = this.sessionIdentityKey();
+    const row = (await this.repo.getLaunchRecordById(identity.network, identity.walletPublicKeyHex, id)) ?? this.launchRecordsCache.get(id);
+    if (!row) throw new Error("应用记录不存在");
+    if (row.type === "builtin") throw new Error("系统内置应用不可删除");
+    const pubkey = row.appPublicKeyHex?.toLowerCase();
+    if (!pubkey) throw new Error("应用记录缺少已验证公钥");
+    if (this.deleting.has(pubkey)) throw new Error("应用正在删除");
+    this.deleting.add(pubkey);
+    const scope = {
+      network: identity.network, walletPublicKeyHex: identity.walletPublicKeyHex,
+      recordId: row.id, appPublicKeyHex: pubkey,
     };
-    await this.repo.upsertLaunchRecord(removedRecord);
-    if (this.repo.deleteLaunchManifest) await this.repo.deleteLaunchManifest(key);
-    this.launchRecordsCache.set(key, removedRecord);
-    this.launchManifestCache.delete(appHex);
-    this.emit();
+    try {
+      if (generation !== this.sessionIdentityKey()) throw new Error("Wallet changed");
+      const instanceId = this.sandboxByApp.get(pubkey);
+      if (instanceId) this.abortSandboxInstance(instanceId);
+      // 已确认身份、验证中身份与期望启动身份都须匹配：未完成启动的连接
+      // 同样结束并关闭其视图，使未消费启动令牌随服务销毁失效。
+      const matchedSources = new Set<Window>();
+      for (const connection of this.connections.values()) {
+        if (connection.applicationKey === pubkey || connection.identifyingKey === pubkey || connection.expectedAppPublicKeyHex?.toLowerCase() === pubkey) {
+          matchedSources.add(connection.source);
+        }
+      }
+      for (const source of matchedSources) {
+        const view = this.views.get(source);
+        if (view && !view.closed) view.close();
+        if (!view || this.views.has(source)) this.closeView(source);
+      }
+      const results = await Promise.allSettled([this.paymentPreviews.releaseApp(pubkey), this.revokeAppSessions(pubkey)]);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+      if (generation !== this.sessionIdentityKey()) throw new Error("Wallet changed");
+      await this.cleanupDeletedApp(scope);
+      if (generation === this.sessionIdentityKey()) {
+        this.launchRecordsCache.delete(row.id);
+        this.launchManifestCache.delete(pubkey);
+        this.applications.delete(pubkey);
+        // 运行时投影同步清理：历史命令、连接事件、已关闭连接与活动修订
+        // 不得仅从持久层删除后仍在本进程快照中残留（不整表清空）。
+        for (const [commandId, command] of this.history) {
+          if (command.applicationKey?.toLowerCase() === pubkey) this.history.delete(commandId);
+        }
+        this.events = this.events.filter(event => event.applicationKey?.toLowerCase() !== pubkey);
+        for (const [connectionId, connection] of this.connections) {
+          if (connection.applicationKey === pubkey || connection.identifyingKey === pubkey || connection.expectedAppPublicKeyHex?.toLowerCase() === pubkey) {
+            connection.off();
+            this.connections.delete(connectionId);
+          }
+        }
+        this.activityRevisions.delete(pubkey);
+        if (this.lastActivityChange?.applicationKey?.toLowerCase() === pubkey) this.lastActivityChange = undefined;
+        this.emit();
+      }
+    } finally {
+      this.deleteEpochs.set(pubkey, (this.deleteEpochs.get(pubkey) ?? 0) + 1);
+      this.deleteCompletedAt.set(pubkey, Date.now());
+      this.deleting.delete(pubkey);
+    }
   }
 
   /* ============== Files 沙箱实例 ============== */
@@ -649,7 +805,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     if (!this.canCreateConnections()) throw sandboxError("apps_launch_unavailable", "Connect host is not ready");
     const signal = input.signal ?? this.deps.runtimeSignal;
     const identity = this.currentIdentityForLaunch();
-    if (!identity || !this.repo.getLaunchRecord || !this.repo.upsertLaunchRecord) throw sandboxError("apps_launch_unavailable", "Launch record storage unavailable");
+    if (!identity || !this.repo.getLaunchRecordByPubkey || !this.repo.upsertLaunchRecord) throw sandboxError("apps_launch_unavailable", "Launch record storage unavailable");
     let manifestRaw = input.manifestRaw;
     if (!manifestRaw && input.manifestSeedHashHex) {
       // 历史重开先核对钱包保存的应用单原文，再查本地仓（fetch 内部先本地后采购）。
@@ -673,11 +829,11 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       throw sandboxError("apps_launch_invalid_manifest", "应用单 Seed Hash 与引用不一致");
     }
     const appHex = bytesToHex(manifest.appPublicKey);
-    // 版本下限（必需依赖：读不到记录时不放行）
-    const floorKey = launchRecordKey(identity.network, identity.walletPublicKeyHex, appHex);
+    // 版本下限（必需依赖：读不到记录时不放行）；删除中拒绝新启动。
+    if (this.deleting.has(appHex.toLowerCase())) throw sandboxError("apps_launch_unavailable", "应用正在删除");
     let floorRecord: LaunchRecord | null = null;
     try {
-      floorRecord = await this.repo.getLaunchRecord(floorKey);
+      floorRecord = await this.repo.getLaunchRecordByPubkey!(identity.network, identity.walletPublicKeyHex, appHex);
     } catch {
       throw sandboxError("apps_launch_unavailable", "Launch record storage unavailable");
     }
@@ -766,7 +922,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       // 执行前复核版本下限：取件期间更高版本成功后不得继续执行旧版本。
       let latestFloor: LaunchRecord | null = null;
       try {
-        latestFloor = await this.repo.getLaunchRecord(floorKey);
+        latestFloor = await this.repo.getLaunchRecordByPubkey!(identity.network, identity.walletPublicKeyHex, appHex);
       } catch {
         throw sandboxError("apps_launch_unavailable", "Launch record storage unavailable");
       }
@@ -815,14 +971,14 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     const cached = this.launchManifestCache;
     for (const record of this.launchRecordsCache.values()) {
       if (record.network === identity.network && record.walletPublicKeyHex.toLowerCase() === identity.walletPublicKeyHex && record.files?.manifestSeedHashHex === seedHashHex) {
-        const raw = cached.get(record.appPublicKeyHex.toLowerCase()) ?? await this.repo.getLaunchManifest(launchRecordKey(identity.network, identity.walletPublicKeyHex, record.appPublicKeyHex));
+        const raw = (record.appPublicKeyHex ? cached.get(record.appPublicKeyHex.toLowerCase()) : undefined) ?? await this.repo.getLaunchManifest(launchRecordKey(identity.network, identity.walletPublicKeyHex, record.id));
         if (raw) return raw;
       }
     }
-    const listed = await this.repo.listLaunchRecords(identity.network).catch(() => []);
+    const listed = await this.repo.listLaunchRecords(identity.network, identity.walletPublicKeyHex).catch(() => []);
     for (const record of listed) {
-      if (record.walletPublicKeyHex.toLowerCase() !== identity.walletPublicKeyHex || record.files?.manifestSeedHashHex !== seedHashHex) continue;
-      const raw = await this.repo.getLaunchManifest(launchRecordKey(identity.network, identity.walletPublicKeyHex, record.appPublicKeyHex));
+      if (record.files?.manifestSeedHashHex !== seedHashHex) continue;
+      const raw = await this.repo.getLaunchManifest(launchRecordKey(identity.network, identity.walletPublicKeyHex, record.id));
       if (raw) return raw;
     }
     return undefined;
@@ -837,29 +993,20 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         appPublicKeyHex: instance.appHex,
         pending: { manifestSeedHashHex: instance.manifestSeedHashHex, version: instance.manifest.appVersion, channel: "files", at: Date.now() },
       });
-      const key = launchRecordKey(identity.network, identity.walletPublicKeyHex, instance.appHex);
-      this.launchRecordsCache.set(key, record);
+      this.launchRecordsCache.set(record.id, record);
       return;
     }
-    const display = { name: instance.manifest.name, description: instance.manifest.description, icon: "" };
+    const base: LaunchRecord = existing ?? {
+      id: usedRecordId(instance.appHex), type: "used", appPublicKeyHex: instance.appHex,
+      network: identity.network, walletPublicKeyHex: identity.walletPublicKeyHex,
+      floorVersion: "", successCount: 0, lastSuccessAt: 0,
+    };
     const record: LaunchRecord = {
-      appPublicKeyHex: instance.appHex,
-      network: identity.network,
-      walletPublicKeyHex: identity.walletPublicKeyHex,
-      ...(existing?.currentVersion ? { currentVersion: existing.currentVersion } : {}),
-      floorVersion: existing?.floorVersion ?? "",
-      ...(existing?.lastChannel ? { lastChannel: existing.lastChannel } : {}),
-      ...(existing?.removed ? {} : existing?.url ? { url: existing.url } : {}),
-      ...(existing?.removed ? {} : existing?.files ? { files: existing.files } : {}),
-      successCount: existing?.removed ? 0 : (existing?.successCount ?? 0),
-      lastSuccessAt: existing?.lastSuccessAt ?? 0,
-      ...(existing?.lastCommitInstanceId ? { lastCommitInstanceId: existing.lastCommitInstanceId } : {}),
+      ...base,
       pending: { manifestSeedHashHex: instance.manifestSeedHashHex, version: instance.manifest.appVersion, channel: "files", at: Date.now() },
     };
-    void display;
     await this.repo.upsertLaunchRecord!(record);
-    const key = launchRecordKey(identity.network, identity.walletPublicKeyHex, instance.appHex);
-    this.launchRecordsCache.set(key, record);
+    this.launchRecordsCache.set(record.id, record);
   }
 
   /** 入口运行后提交：委托仓储原子事务（应用单原文 + 当前入口 + 版本下限 + 清候选）。 */
@@ -878,10 +1025,12 @@ export class ApplicationConnectionHost implements ApplicationConnections {
       });
     } else {
       // 无原子入口的仓储替身回退两步写（生产仓储恒提供原子入口）。
-      const key = launchRecordKey(identity.network, identity.walletPublicKeyHex, instance.appHex);
-      const existing = await this.repo.getLaunchRecord!(key);
+      const existing = await this.repo.getLaunchRecordByPubkey!(identity.network, identity.walletPublicKeyHex, instance.appHex).catch(() => null);
+      const recordId = existing?.id ?? usedRecordId(instance.appHex);
+      const key = launchRecordKey(identity.network, identity.walletPublicKeyHex, recordId);
       if (this.repo.putLaunchManifest) await this.repo.putLaunchManifest(key, instance.appHex, instance.manifestRaw);
       await this.repo.upsertLaunchRecord!({
+        ...(existing ? { id: existing.id, type: existing.type, ...(existing.builtinId ? { builtinId: existing.builtinId } : {}), ...(existing.configName ? { configName: existing.configName } : {}), ...(existing.configUrl ? { configUrl: existing.configUrl } : {}) } : { id: recordId, type: "used" as const }),
         appPublicKeyHex: instance.appHex,
         network: identity.network,
         walletPublicKeyHex: identity.walletPublicKeyHex,
@@ -890,14 +1039,13 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         lastChannel: "files",
         ...(existing?.url ? { url: existing.url } : {}),
         files: { manifestSeedHashHex: instance.manifestSeedHashHex, display },
-        successCount: (existing?.lastCommitInstanceId === instance.id ? (existing?.successCount ?? 0) : ((existing?.removed ? 0 : (existing?.successCount ?? 0)) + 1)),
+        successCount: (existing?.lastCommitInstanceId === instance.id ? (existing?.successCount ?? 0) : ((existing?.successCount ?? 0) + 1)),
         lastSuccessAt: Date.now(),
         lastCommitInstanceId: instance.id,
       });
     }
-    const key = launchRecordKey(identity.network, identity.walletPublicKeyHex, instance.appHex);
-    const stored = await this.repo.getLaunchRecord!(key).catch(() => null);
-    if (stored) this.launchRecordsCache.set(key, stored);
+    const stored = await this.repo.getLaunchRecordByPubkey!(identity.network, identity.walletPublicKeyHex, instance.appHex).catch(() => null);
+    if (stored) this.launchRecordsCache.set(stored.id, stored);
     this.launchManifestCache.set(instance.appHex, instance.manifestRaw);
   }
 
@@ -989,30 +1137,28 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     }
     this.emit();
   }
-  /** 建连前只做发布验证与目录归并：低版本或目录写入失败在此拦下，不登记连接。
-   * 已登记同公钥的连接也逐次复核发布版本，重试不能跳过版本检查。 */
-  private async verifyIncomingPublication(id: string, origin: string, appPublicKeyHex: string, publication?: import("@keymaster/contracts").AppSourceEntry): Promise<void> {
+  /** 建连前只做发布身份复核：删除中或身份变更在此拦下，不登记连接。
+   * 已登记同公钥的连接也逐次复核，重试不能跳过。 */
+  private async verifyIncomingPublication(id: string, origin: string, appPublicKeyHex: string, _publication?: import("@keymaster/contracts").AppSourceEntry): Promise<void> {
     const connection = this.connections.get(id);
     if (!connection || connection.closedAt || this.disposed) throw new Error("Connection expired");
     const key = applicationKey(appPublicKeyHex);
     if (this.deleting.has(key)) throw new Error("Application is being deleted");
+    if ((this.deleteCompletedAt.get(key) ?? 0) > (connection.launchResolvedAt ?? connection.createdAt)) throw new Error("Application launch superseded by deletion");
     if ((connection.applicationKey && connection.applicationKey !== key) || (connection.identifyingKey && connection.identifyingKey !== key)) throw new Error("Application identity changed");
     connection.origin = origin;
+    // 验证中身份保持到正式登记，删除操作在此期间才能匹配并结束该连接。
     connection.identifyingKey = key;
-    try { await this.deps.applicationConnected?.(key, publication); }
-    finally { connection.identifyingKey = undefined; }
   }
-  private async registerIncomingSession(id: string, origin: string, key: string, verifiedUrl?: string, display?: { name: string; description: string; icon: string }, publication?: import("@keymaster/contracts").AppSourceEntry): Promise<void> {
+  private async registerIncomingSession(id: string, origin: string, key: string, verifiedUrl?: string, display?: { name: string; description: string; icon: string }, _publication?: import("@keymaster/contracts").AppSourceEntry): Promise<void> {
     const connection = this.connections.get(id);
     if (!connection || connection.closedAt || this.disposed || this.deleting.has(key) || connection.applicationKey === key) return;
-    const application: ConnectedApplication = { key, origin, ...(publication ? { publication } : {}), ...(verifiedUrl ? { verifiedUrl } : {}), ...(display ? { display } : {}), name: display?.name ?? (() => { try { return new URL(origin).host; } catch { return origin; } })(), updatedAt: Date.now() };
+    const application: ConnectedApplication = { key, origin, ...(verifiedUrl ? { verifiedUrl } : {}), ...(display ? { display } : {}), name: display?.name ?? (() => { try { return new URL(origin).host; } catch { return origin; } })(), updatedAt: Date.now() };
     const event: ApplicationConnectionEvent = { id: crypto.randomUUID(), applicationKey: key, at: connection.createdAt, kind: "connected", connectionId: id };
     this.applications.set(key, application);
     connection.applicationKey = key;
     connection.origin = origin;
-    void this.repo.putApplication!(application).catch(error =>
-      console.error("Connect application registration write failed", error)
-    );
+    // 应用投影不落盘第二份目录：身份与展示统一来自 App 表，本处仅内存登记。
     void this.recordEvent(event).catch(error =>
       console.error("Connect connection history write failed", error)
     );
@@ -1123,7 +1269,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     if (!appKey) {
       try { appKey = (await this.repo.getActivitySession?.(change.sessionId))?.appPublicKeyHex; } catch { appKey = undefined; }
     }
-    if (!appKey || this.disposed) return;
+    if (!appKey || this.disposed || this.deleting.has(appKey.toLowerCase())) return;
     const revision = (this.activityRevisions.get(appKey) ?? 0) + 1;
     this.activityRevisions.set(appKey, revision);
     this.lastActivityChange = { applicationKey: appKey, sessionId: change.sessionId, operationId: change.operationId, revision };
@@ -1307,28 +1453,15 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     throw new Error("Application settings conflict");
   }
 
-  /** Connect settings only: revoke live authority before removing application management material. */
-  async forgetApplication(key: string, commit: () => Promise<void>): Promise<void> {
-    assertAppPublicKeyHex(key);
-    if (this.disposed || this.deleting.has(key)) throw new Error("Application unavailable");
-    const generation = this.sessionIdentityKey();
-    this.deleting.add(key);
-    try {
-      for (const connection of this.connections.values()) {
-        if (connection.applicationKey === key || connection.identifyingKey === key) this.endConnection(connection);
-      }
-      if (this.applications.has(key)) await this.disconnect(key);
-      if (generation !== this.sessionIdentityKey()) throw new Error("Wallet changed");
-      await commit();
-      if (generation !== this.sessionIdentityKey()) throw new Error("Wallet changed");
-      this.applications.delete(key);
-      this.emit();
-    } finally { this.deleting.delete(key); }
-  }
   /** 唯一的显式断开入口：先持久撤销，再撤回所有关联窗口的瞬时权限。 */
   async disconnect(key: string): Promise<void> {
     const app = this.applications.get(key);
     if (!app) throw new Error("Application is not registered");
+    await this.revokeAppSessions(key);
+    await this.recordEvent({ id: crypto.randomUUID(), applicationKey: key, at: Date.now(), kind: "disconnected" });
+    this.emit();
+  }
+  private async revokeAppSessions(key: string): Promise<void> {
     const grants = await this.repo.listConnectSessions();
     for (const grant of grants.filter(value => value.appPublicKeyHex === key && value.revokedAt === null)) {
       await this.repo.putConnectSession({ ...grant, revokedAt: Date.now() });
@@ -1339,8 +1472,6 @@ export class ApplicationConnectionHost implements ApplicationConnections {
         try { connection.source.postMessage({ v: 1, type: "revoked", authorizationId: grant.authorizationId }, grant.origin); } catch { /* 撤销只通知当前来源，不等待回复。 */ }
       }
     }
-    await this.recordEvent({ id: crypto.randomUUID(), applicationKey: key, at: Date.now(), kind: "disconnected" });
-    this.emit();
   }
   /** 只结束旧运行权，不撤销持久授权；在途资金责任仍由原业务执行链收尾。 */
   private endConnection(connection: HostedConnection): void {
@@ -1350,6 +1481,9 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     connection.tools.dispose();
     connection.service.pageUnloading();
     for (const command of connection.service.feedSnapshot().commands) {
+      // 删除中的 App：断开归档不落内存历史也不落盘，迟到写入不得复活已删记录。
+      const commandAppKey = (command.applicationKey ?? connection.applicationKey ?? connection.identifyingKey ?? connection.expectedAppPublicKeyHex)?.toLowerCase();
+      if (commandAppKey && this.deleting.has(commandAppKey)) continue;
       const terminal = ["approved", "rejected", "failed", "timed_out"].includes(command.phase);
       // 归档落盘统一脱敏：活动卡中的完整付款预览只留摘要，脚本正文不入普通历史。
       const { paymentPreview, ...withoutPreview } = command;

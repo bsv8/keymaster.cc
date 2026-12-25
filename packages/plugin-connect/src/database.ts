@@ -2,40 +2,27 @@
 //
 // 每张表一行一个业务实体：主键与实际查询索引为类型化列，记录载荷为
 // record_json（与现行 IDB 行内 record 等价的行级粒度，不存整份文档）。
-// 例外为可独立变化的明细：许可按 [应用, 方法] 分行、目录应用/来源/删除/
-// 收藏按成员分行、目录 meta 单行带 revision 与 sequence。
+// 例外为可独立变化的明细：许可按 [应用, 方法] 分行。
 // 硬切换：旧 per-plugin IndexedDB 自本域切换起不再读写，不迁移、不双写。
 // 本域只在新池命名空间（sqlite-v4-<公钥>）建库，旧命名空间数据原样保留
-// 不读不删；域内迁移禁止 DROP 重建。
+// 不读不删。v7 迁移保留有效启动记录并删除已废弃的目录/发布/应用缓存表；v8 移除待删除状态表（删除不持久化进度）。
 // 网络归属：付款以 networkKey（network:owner）、授权设置以 settingsKey
 // （network+wallet+app）、会话以 networkIdentity+owner、费用池以 poolKey
 // （含 owner 与资产网络后缀）天然分网；事件/命令/活动会话/操作/费用池
 // 交付另落 network 列，写入盖当前运行网络章、读取按当前网络过滤。
 import type { SqliteDomainDefinition } from "@keymaster/contracts";
 
-export const PROTOCOL_DIRECTORY_META_KEY = "current";
-
 export const protocolSqliteDomain: SqliteDomainDefinition = {
   pluginId: "protocol",
-  version: 6,
+  version: 8,
   tables: [
     "protocol_launch_records",
     "protocol_launch_manifests",
-    "protocol_applications",
     "protocol_events",
     "protocol_origins",
     "protocol_fee_pools",
     "protocol_fee_pool_deliveries",
     "protocol_payments",
-    "protocol_directory_meta",
-    "protocol_directory_apps",
-    "protocol_directory_app_urls",
-    "protocol_directory_app_files",
-    "protocol_publications",
-    "protocol_publication_urls",
-    "protocol_publication_files",
-    "protocol_directory_deleted",
-    "protocol_directory_favorites",
     "protocol_sessions",
     "protocol_application_settings",
     "protocol_commands",
@@ -107,18 +94,53 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
     ],
     6: [
       // 启动器记录与已验签应用单原文（钱包保存完整 CBOR；历史只引用原文）。
-      // 网络/钱包/App 公钥归属由 record_key 编码；版本下限与频次同行保存，
-      // 删除卡片只删记录行并保留下限行（见仓储层实现）。
       "CREATE TABLE IF NOT EXISTS protocol_launch_records(record_key TEXT PRIMARY KEY, app_public_key_hex TEXT NOT NULL, network TEXT NOT NULL, record_json TEXT NOT NULL)",
       "CREATE INDEX IF NOT EXISTS idx_protocol_launch_records_app ON protocol_launch_records(network, app_public_key_hex)",
       "CREATE TABLE IF NOT EXISTS protocol_launch_manifests(record_key TEXT PRIMARY KEY, app_public_key_hex TEXT NOT NULL, manifest BLOB NOT NULL)",
     ],
+    7: [
+      // 一张 App 表：有效启动记录保留迁移（旧 removed 行丢弃），目录/发布/
+      // 应用缓存表删除；新写入补齐 App 归属列供完整删除定位，旧无归属行保留。
+      "ALTER TABLE protocol_msfile_reads ADD COLUMN app_public_key_hex TEXT",
+      "ALTER TABLE protocol_msfile_reads ADD COLUMN network TEXT",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_msfile_reads_app ON protocol_msfile_reads(app_public_key_hex, network)",
+      "ALTER TABLE protocol_commands ADD COLUMN app_public_key_hex TEXT",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_commands_app ON protocol_commands(app_public_key_hex, network)",
+      "ALTER TABLE protocol_sessions ADD COLUMN app_public_key_hex TEXT",
+      "ALTER TABLE protocol_sessions ADD COLUMN network TEXT",
+      "CREATE INDEX IF NOT EXISTS idx_protocol_sessions_app ON protocol_sessions(app_public_key_hex, owner_public_key_hex, network)",
+      // 旧行中可从可信字段准确提取的归属回填（严格校验 66 位小写压缩公钥 hex）；无法归属的保留 NULL。
+      "UPDATE protocol_commands SET app_public_key_hex = lower(json_extract(record_json, '$.applicationKey')) WHERE app_public_key_hex IS NULL AND length(json_extract(record_json, '$.applicationKey')) = 66 AND lower(json_extract(record_json, '$.applicationKey')) NOT GLOB '*[^0-9a-f]*' AND substr(lower(json_extract(record_json, '$.applicationKey')), 1, 2) IN ('02', '03')",
+      "UPDATE protocol_sessions SET app_public_key_hex = lower(json_extract(record_json, '$.appPublicKeyHex')), network = json_extract(record_json, '$.networkIdentity.bsvNetwork') WHERE app_public_key_hex IS NULL AND length(json_extract(record_json, '$.appPublicKeyHex')) = 66 AND lower(json_extract(record_json, '$.appPublicKeyHex')) NOT GLOB '*[^0-9a-f]*' AND substr(lower(json_extract(record_json, '$.appPublicKeyHex')), 1, 2) IN ('02', '03') AND json_extract(record_json, '$.networkIdentity.bsvNetwork') IN ('main', 'test')",
+      "UPDATE protocol_activity_sessions SET app_key = lower(json_extract(record_json, '$.appPublicKeyHex')) WHERE app_key IS NULL AND length(json_extract(record_json, '$.appPublicKeyHex')) = 66 AND lower(json_extract(record_json, '$.appPublicKeyHex')) NOT GLOB '*[^0-9a-f]*' AND substr(lower(json_extract(record_json, '$.appPublicKeyHex')), 1, 2) IN ('02', '03')",
+      "CREATE TABLE IF NOT EXISTS protocol_pending_deletions(network TEXT NOT NULL, wallet_public_key_hex TEXT NOT NULL, record_id TEXT NOT NULL, app_public_key_hex TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(network, wallet_public_key_hex, record_id))",
+      "UPDATE protocol_launch_manifests SET record_key = (SELECT 'v2|' || lr.network || '|' || json_extract(lr.record_json, '$.walletPublicKeyHex') || '|app:' || lr.app_public_key_hex FROM protocol_launch_records lr WHERE lr.record_key = protocol_launch_manifests.record_key) WHERE EXISTS (SELECT 1 FROM protocol_launch_records lr WHERE lr.record_key = protocol_launch_manifests.record_key)",
+      "CREATE TABLE protocol_launch_records_v7(record_key TEXT PRIMARY KEY, record_id TEXT NOT NULL, app_type TEXT NOT NULL, builtin_id TEXT, wallet_public_key_hex TEXT NOT NULL, app_public_key_hex TEXT, network TEXT NOT NULL, record_json TEXT NOT NULL)",
+      "INSERT INTO protocol_launch_records_v7(record_key, record_id, app_type, builtin_id, wallet_public_key_hex, app_public_key_hex, network, record_json) SELECT 'v2|' || network || '|' || json_extract(record_json, '$.walletPublicKeyHex') || '|app:' || app_public_key_hex, 'app:' || app_public_key_hex, 'used', NULL, json_extract(record_json, '$.walletPublicKeyHex'), app_public_key_hex, network, json_set(json_remove(record_json, '$.removed'), '$.id', 'app:' || app_public_key_hex, '$.type', 'used') FROM protocol_launch_records WHERE COALESCE(json_extract(record_json, '$.removed'), 0) = 0",
+      "DROP TABLE protocol_launch_records",
+      "ALTER TABLE protocol_launch_records_v7 RENAME TO protocol_launch_records",
+      "CREATE INDEX idx_protocol_launch_records_app ON protocol_launch_records(network, wallet_public_key_hex, app_public_key_hex)",
+      "CREATE UNIQUE INDEX idx_protocol_launch_records_id ON protocol_launch_records(network, wallet_public_key_hex, record_id)",
+      "CREATE UNIQUE INDEX idx_protocol_launch_records_builtin ON protocol_launch_records(network, wallet_public_key_hex, builtin_id) WHERE builtin_id IS NOT NULL",
+      "CREATE UNIQUE INDEX idx_protocol_launch_records_pubkey ON protocol_launch_records(network, wallet_public_key_hex, app_public_key_hex) WHERE app_public_key_hex IS NOT NULL",
+      "DROP TABLE IF EXISTS protocol_directory_app_urls",
+      "DROP TABLE IF EXISTS protocol_directory_app_files",
+      "DROP TABLE IF EXISTS protocol_publication_urls",
+      "DROP TABLE IF EXISTS protocol_publication_files",
+      "DROP TABLE IF EXISTS protocol_publications",
+      "DROP TABLE IF EXISTS protocol_directory_apps",
+      "DROP TABLE IF EXISTS protocol_directory_meta",
+      "DROP TABLE IF EXISTS protocol_directory_deleted",
+      "DROP TABLE IF EXISTS protocol_directory_favorites",
+      "DROP TABLE IF EXISTS protocol_applications",
+    ],
+    8: [
+      // 删除不持久化进度：移除待删除状态表（v7 已建库升级至此删除，不自动续清）。
+      "DROP TABLE IF EXISTS protocol_pending_deletions",
+    ],
   },
   statements: {
-    // applications / origins
-    "protocol.listApplications": { kind: "read", sql: "SELECT record_json FROM protocol_applications ORDER BY app_public_key_hex" },
-    "protocol.upsertApplication": { kind: "write", sql: "INSERT INTO protocol_applications(app_public_key_hex, record_json) VALUES(?, ?) ON CONFLICT(app_public_key_hex) DO UPDATE SET record_json = excluded.record_json" },
-    "protocol.deleteApplication": { kind: "write", sql: "DELETE FROM protocol_applications WHERE app_public_key_hex = ?" },
+    // origins
     "protocol.getOrigin": { kind: "read", sql: "SELECT record_json FROM protocol_origins WHERE origin = ?" },
     "protocol.upsertOrigin": { kind: "write", sql: "INSERT INTO protocol_origins(origin, record_json) VALUES(?, ?) ON CONFLICT(origin) DO UPDATE SET record_json = excluded.record_json" },
     "protocol.listOrigins": { kind: "read", sql: "SELECT record_json FROM protocol_origins ORDER BY origin" },
@@ -130,6 +152,7 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
     "protocol.insertApplicationSettings": { kind: "write", sql: "INSERT INTO protocol_application_settings(settings_key, app_public_key_hex, revision, record_json) SELECT ?, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM protocol_application_settings WHERE settings_key = ?)" },
     "protocol.updateApplicationSettingsIfRevision": { kind: "write", sql: "UPDATE protocol_application_settings SET revision = revision + 1, record_json = ? WHERE settings_key = ? AND revision = ?" },
     "protocol.deleteApplicationSettingsByApp": { kind: "write", sql: "DELETE FROM protocol_application_settings WHERE app_public_key_hex = ?" },
+    "protocol.deleteApplicationSettingsByKey": { kind: "write", sql: "DELETE FROM protocol_application_settings WHERE settings_key = ?" },
 
     // events
     "protocol.listEvents": { kind: "read", sql: "SELECT record_json FROM protocol_events WHERE network = ? ORDER BY at_ms, id" },
@@ -162,13 +185,13 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
     "protocol.listPaymentsByOrigin": { kind: "read", sql: "SELECT record_json FROM protocol_payments WHERE origin = ? AND (? IS NULL OR network_key = ?) ORDER BY payment_key" },
 
     // sessions
-    "protocol.upsertSession": { kind: "write", sql: "INSERT INTO protocol_sessions(session_id, origin, network_identity_json, owner_public_key_hex, authorization_id, revoked_at, record_json) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET origin = excluded.origin, network_identity_json = excluded.network_identity_json, owner_public_key_hex = excluded.owner_public_key_hex, authorization_id = excluded.authorization_id, revoked_at = excluded.revoked_at, record_json = excluded.record_json" },
+    "protocol.upsertSession": { kind: "write", sql: "INSERT INTO protocol_sessions(session_id, origin, network_identity_json, owner_public_key_hex, authorization_id, revoked_at, record_json, app_public_key_hex, network) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET origin = excluded.origin, network_identity_json = excluded.network_identity_json, owner_public_key_hex = excluded.owner_public_key_hex, authorization_id = excluded.authorization_id, revoked_at = excluded.revoked_at, record_json = excluded.record_json, app_public_key_hex = excluded.app_public_key_hex, network = excluded.network" },
     "protocol.listSessionsByOrigin": { kind: "read", sql: "SELECT record_json FROM protocol_sessions WHERE origin = ? ORDER BY session_id" },
     "protocol.listSessions": { kind: "read", sql: "SELECT record_json FROM protocol_sessions ORDER BY session_id" },
 
     // commands
     "protocol.listCommands": { kind: "read", sql: "SELECT record_json FROM protocol_commands WHERE network = ? ORDER BY updated_at DESC, id DESC" },
-    "protocol.upsertCommand": { kind: "write", sql: "INSERT INTO protocol_commands(id, origin, created_at, updated_at, record_json, network) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET origin = excluded.origin, created_at = excluded.created_at, updated_at = excluded.updated_at, record_json = excluded.record_json, network = excluded.network" },
+    "protocol.upsertCommand": { kind: "write", sql: "INSERT INTO protocol_commands(id, origin, created_at, updated_at, record_json, network, app_public_key_hex) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET origin = excluded.origin, created_at = excluded.created_at, updated_at = excluded.updated_at, record_json = excluded.record_json, network = excluded.network, app_public_key_hex = excluded.app_public_key_hex" },
     "protocol.getCommand": { kind: "read", sql: "SELECT record_json FROM protocol_commands WHERE id = ?" },
     "protocol.listCommandsByOrigin": { kind: "read", sql: "SELECT record_json FROM protocol_commands WHERE network = ? AND origin = ? ORDER BY updated_at DESC, id DESC" },
 
@@ -186,45 +209,26 @@ export const protocolSqliteDomain: SqliteDomainDefinition = {
 
     // msfile reads
     "protocol.getConnectRead": { kind: "read", sql: "SELECT client_request_id, seed_hash_hex, record_json FROM protocol_msfile_reads WHERE key = ?" },
-    "protocol.insertConnectRead": { kind: "write", sql: "INSERT OR IGNORE INTO protocol_msfile_reads(key, origin, client_request_id, seed_hash_hex, record_json) VALUES(?, '', ?, ?, ?)" },
+    "protocol.insertConnectRead": { kind: "write", sql: "INSERT OR IGNORE INTO protocol_msfile_reads(key, origin, client_request_id, seed_hash_hex, record_json, app_public_key_hex, network) VALUES(?, ?, ?, ?, ?, ?, ?)" },
     "protocol.updateConnectRead": { kind: "write", sql: "UPDATE protocol_msfile_reads SET record_json = ? WHERE key = ? AND client_request_id = ? AND seed_hash_hex = ?" },
 
-    // directory
-    "protocol.readDirectoryMeta": { kind: "read", sql: "SELECT revision, sequence FROM protocol_directory_meta WHERE key = 'current'" },
-    "protocol.casDirectoryMeta": { kind: "write", sql: "INSERT INTO protocol_directory_meta(key, revision, sequence) VALUES('current', ?, ?) ON CONFLICT(key) DO UPDATE SET revision = excluded.revision, sequence = excluded.sequence WHERE protocol_directory_meta.revision = ?" },
-    "protocol.listDirectoryApps": { kind: "read", sql: "SELECT app_public_key_hex, app_version, name, description, icon, source_id, selected_url, selected_indexseedhashhex FROM protocol_directory_apps ORDER BY app_public_key_hex" },
-    "protocol.upsertDirectoryApp": { kind: "write", sql: "INSERT INTO protocol_directory_apps(app_public_key_hex, app_version, name, description, icon, source_id, selected_url, selected_indexseedhashhex) VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app_public_key_hex) DO UPDATE SET app_version = excluded.app_version, name = excluded.name, description = excluded.description, icon = excluded.icon, source_id = excluded.source_id, selected_url = excluded.selected_url, selected_indexseedhashhex = excluded.selected_indexseedhashhex" },
-    "protocol.deleteDirectoryApp": { kind: "write", sql: "DELETE FROM protocol_directory_apps WHERE app_public_key_hex = ?" },
-    "protocol.listDirectoryAppUrls": { kind: "read", sql: "SELECT app_public_key_hex, ord, url, origin, display_name, display_description, display_icon, verified_at FROM protocol_directory_app_urls ORDER BY app_public_key_hex, ord" },
-    "protocol.insertDirectoryAppUrl": { kind: "write", sql: "INSERT INTO protocol_directory_app_urls(app_public_key_hex, ord, url, origin, display_name, display_description, display_icon, verified_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)" },
-    "protocol.deleteDirectoryAppUrls": { kind: "write", sql: "DELETE FROM protocol_directory_app_urls WHERE app_public_key_hex = ?" },
-    "protocol.listDirectoryAppFiles": { kind: "read", sql: "SELECT app_public_key_hex, ord, indexseedhashhex, display_name, display_description, display_icon, verified_at FROM protocol_directory_app_files ORDER BY app_public_key_hex, ord" },
-    "protocol.insertDirectoryAppFile": { kind: "write", sql: "INSERT INTO protocol_directory_app_files(app_public_key_hex, ord, indexseedhashhex, display_name, display_description, display_icon, verified_at) VALUES(?, ?, ?, ?, ?, ?, ?)" },
-    "protocol.deleteDirectoryAppFiles": { kind: "write", sql: "DELETE FROM protocol_directory_app_files WHERE app_public_key_hex = ?" },
-    "protocol.listDirectorySources": { kind: "read", sql: "SELECT app_public_key_hex, source_id, app_version, name, description, icon, sequence FROM protocol_publications ORDER BY app_public_key_hex, source_id" },
-    "protocol.upsertDirectorySource": { kind: "write", sql: "INSERT INTO protocol_publications(app_public_key_hex, source_id, app_version, name, description, icon, sequence) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app_public_key_hex, source_id) DO UPDATE SET app_version = excluded.app_version, name = excluded.name, description = excluded.description, icon = excluded.icon, sequence = excluded.sequence" },
-    "protocol.deleteDirectorySource": { kind: "write", sql: "DELETE FROM protocol_publications WHERE app_public_key_hex = ? AND source_id = ?" },
-    "protocol.listPublicationUrls": { kind: "read", sql: "SELECT app_public_key_hex, source_id, ord, url, origin, display_name, display_description, display_icon, verified_at FROM protocol_publication_urls ORDER BY app_public_key_hex, source_id, ord" },
-    "protocol.insertPublicationUrl": { kind: "write", sql: "INSERT INTO protocol_publication_urls(app_public_key_hex, source_id, ord, url, origin, display_name, display_description, display_icon, verified_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)" },
-    "protocol.deletePublicationUrls": { kind: "write", sql: "DELETE FROM protocol_publication_urls WHERE app_public_key_hex = ? AND source_id = ?" },
-    "protocol.listPublicationFiles": { kind: "read", sql: "SELECT app_public_key_hex, source_id, ord, indexseedhashhex, display_name, display_description, display_icon, verified_at FROM protocol_publication_files ORDER BY app_public_key_hex, source_id, ord" },
-    "protocol.insertPublicationFile": { kind: "write", sql: "INSERT INTO protocol_publication_files(app_public_key_hex, source_id, ord, indexseedhashhex, display_name, display_description, display_icon, verified_at) VALUES(?, ?, ?, ?, ?, ?, ?)" },
-    "protocol.deletePublicationFiles": { kind: "write", sql: "DELETE FROM protocol_publication_files WHERE app_public_key_hex = ? AND source_id = ?" },
-    "protocol.listDirectoryDeleted": { kind: "read", sql: "SELECT app_public_key_hex FROM protocol_directory_deleted ORDER BY app_public_key_hex" },
-    "protocol.insertDirectoryDeleted": { kind: "write", sql: "INSERT OR IGNORE INTO protocol_directory_deleted(app_public_key_hex) VALUES(?)" },
-    "protocol.deleteDirectoryDeleted": { kind: "write", sql: "DELETE FROM protocol_directory_deleted WHERE app_public_key_hex = ?" },
-    "protocol.listDirectoryFavorites": { kind: "read", sql: "SELECT app_public_key_hex FROM protocol_directory_favorites ORDER BY app_public_key_hex" },
-    "protocol.insertDirectoryFavorite": { kind: "write", sql: "INSERT OR IGNORE INTO protocol_directory_favorites(app_public_key_hex) VALUES(?)" },
-    "protocol.deleteDirectoryFavorite": { kind: "write", sql: "DELETE FROM protocol_directory_favorites WHERE app_public_key_hex = ?" },
-
-    // launch records（启动器卡片、版本下限与应用单原文索引）
+    // launch records（App 表、版本下限与应用单原文索引；完整删除状态与按 App 清理）
     "protocol.getLaunchRecord": { kind: "read", sql: "SELECT record_json FROM protocol_launch_records WHERE record_key = ?" },
-    "protocol.listLaunchRecords": { kind: "read", sql: "SELECT record_json FROM protocol_launch_records WHERE network = ? ORDER BY app_public_key_hex" },
-    "protocol.upsertLaunchRecord": { kind: "write", sql: "INSERT INTO protocol_launch_records(record_key, app_public_key_hex, network, record_json) VALUES(?, ?, ?, ?) ON CONFLICT(record_key) DO UPDATE SET app_public_key_hex = excluded.app_public_key_hex, network = excluded.network, record_json = excluded.record_json" },
+    "protocol.getLaunchRecordById": { kind: "read", sql: "SELECT record_json FROM protocol_launch_records WHERE network = ? AND wallet_public_key_hex = ? AND record_id = ?" },
+    "protocol.getLaunchRecordByPubkey": { kind: "read", sql: "SELECT record_json FROM protocol_launch_records WHERE network = ? AND wallet_public_key_hex = ? AND app_public_key_hex = ?" },
+    "protocol.listLaunchRecords": { kind: "read", sql: "SELECT record_json FROM protocol_launch_records WHERE network = ? AND wallet_public_key_hex = ? ORDER BY record_id" },
+    "protocol.upsertLaunchRecord": { kind: "write", sql: "INSERT INTO protocol_launch_records(record_key, record_id, app_type, builtin_id, wallet_public_key_hex, app_public_key_hex, network, record_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(record_key) DO UPDATE SET record_id = excluded.record_id, app_type = excluded.app_type, builtin_id = excluded.builtin_id, wallet_public_key_hex = excluded.wallet_public_key_hex, app_public_key_hex = excluded.app_public_key_hex, network = excluded.network, record_json = excluded.record_json" },
     "protocol.deleteLaunchRecord": { kind: "write", sql: "DELETE FROM protocol_launch_records WHERE record_key = ?" },
     "protocol.getLaunchManifest": { kind: "read", sql: "SELECT manifest FROM protocol_launch_manifests WHERE record_key = ?" },
     "protocol.upsertLaunchManifest": { kind: "write", sql: "INSERT INTO protocol_launch_manifests(record_key, app_public_key_hex, manifest) VALUES(?, ?, ?) ON CONFLICT(record_key) DO UPDATE SET app_public_key_hex = excluded.app_public_key_hex, manifest = excluded.manifest" },
     "protocol.deleteLaunchManifest": { kind: "write", sql: "DELETE FROM protocol_launch_manifests WHERE record_key = ?" },
+    "protocol.deletePaymentsByApp": { kind: "write", sql: "DELETE FROM protocol_payments WHERE app_public_key_hex = ? AND network_key = ?" },
+    "protocol.deleteActivityOperationsByApp": { kind: "write", sql: "DELETE FROM protocol_activity_operations WHERE session_id IN (SELECT id FROM protocol_activity_sessions WHERE app_key = ? AND network = ?)" },
+    "protocol.deleteActivitySessionsByApp": { kind: "write", sql: "DELETE FROM protocol_activity_sessions WHERE app_key = ? AND network = ?" },
+    "protocol.deleteEventsByApp": { kind: "write", sql: "DELETE FROM protocol_events WHERE application_key = ? AND network = ?" },
+    "protocol.deleteCommandsByApp": { kind: "write", sql: "DELETE FROM protocol_commands WHERE app_public_key_hex = ? AND network = ?" },
+    "protocol.deleteConnectReadsByApp": { kind: "write", sql: "DELETE FROM protocol_msfile_reads WHERE app_public_key_hex = ? AND network = ?" },
+    "protocol.deleteSessionsByApp": { kind: "write", sql: "DELETE FROM protocol_sessions WHERE app_public_key_hex = ? AND owner_public_key_hex = ? AND network = ?" },
 
     // domain services
     "protocol.listDomainServices": { kind: "read", sql: "SELECT record_json FROM protocol_domain_services ORDER BY id" },

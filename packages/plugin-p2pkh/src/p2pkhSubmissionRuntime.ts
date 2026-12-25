@@ -12,6 +12,8 @@ export interface SubmissionPlan extends FundingIdentity {
  submissionId: string;
  allocationId?: string;
  paymentId?: string;
+ /** Connect 付款的已验证 App 公钥（系统支付展示解析关联；不保存名称快照）。 */
+ appPublicKeyHex?: string;
   mapPublication?: NonNullable<import("@keymaster/contracts").P2pkhConnectPaymentFacts["mapPublication"]>;
  unsignedTxHex: string;
  inputs: ProtocolSpendInput[];

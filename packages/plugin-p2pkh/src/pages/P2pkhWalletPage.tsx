@@ -241,6 +241,7 @@ function P2pkhWalletPageInner({
   ];
   const localTxColumns: DataTableColumn<P2pkhTransactionListRow>[] = [
     { key: "txid", header: t("p2pkh.col.txid", { defaultValue: "txid" }), render: (row) => <code>{row.txid}</code> },
+    { key: "app", header: t("p2pkh.col.app", { defaultValue: "App" }), render: (row) => row.local?.appPublicKeyHex ? <span>{row.local.appName ?? row.local.appPublicKeyHex}</span> : <span>—</span> },
     { key: "outputAmount", header: t("p2pkh.col.outputAmount", { defaultValue: "Output" }), render: (row) => amountLabel(row.outputAmount) },
     { key: "localState", header: t("p2pkh.txDetail.state", { defaultValue: "Local state" }), render: (row) => t(`p2pkh.state.${row.local?.localState ?? row.state}`, { defaultValue: row.local?.localState ?? row.state }) },
     { key: "chainResolution", header: t("p2pkh.txDetail.chainResolution", { defaultValue: "Chain resolution" }), render: (row) => t(`p2pkh.resolution.${row.local?.chainResolution ?? "unresolved"}`, { defaultValue: row.local?.chainResolution ?? "unresolved" }) },

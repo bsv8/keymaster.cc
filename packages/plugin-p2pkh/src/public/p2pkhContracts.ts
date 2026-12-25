@@ -106,6 +106,10 @@ export interface P2pkhLocalTransaction {
   network: BsvNetwork;
   txid: string;
   rawTxHex: string;
+  /** Connect 付款的已验证 App 公钥（持久化关联；内部转账缺省）。 */
+  appPublicKeyHex?: string;
+  /** 按当前 App 表实时解析的展示名（读取时填充，不持久化快照；查不到回落公钥）。 */
+  appName?: string;
   localState: P2pkhLocalLifecycleState;
   chainResolution: P2pkhLocalChainResolution;
   inputOutpointKeys: string[];

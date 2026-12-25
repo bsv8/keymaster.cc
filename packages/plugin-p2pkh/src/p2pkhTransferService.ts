@@ -39,31 +39,45 @@ export interface P2pkhTransferService {
   submitPrepared(previewId: string, options?: { signal?: AbortSignal; completion?: P2pkhConnectCompletion }): Promise<P2pkhTransferResult>;
 }
 export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pkhTransferService {
-  const prepared = new Map<string, { preview: P2pkhTransferPreview; expires: number; timer?: ReturnType<typeof setTimeout> }>();
-  const releaseReservation = async (preview: P2pkhTransferPreview): Promise<boolean> => {
+  type Entry = { preview: P2pkhTransferPreview; expires: number; timer?: ReturnType<typeof setTimeout>;
+    cancelled?: boolean; releasing?: Promise<boolean> };
+  const prepared = new Map<string, Entry>();
+  function cancel(id: string): Promise<boolean> {
+    const entry = prepared.get(id);
+    // 已过期且释放完成的预览没有待处理占用。绝不据此释放其它分配。
+    if (!entry) return Promise.resolve(true);
+    if (entry.releasing) return entry.releasing;
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.releasing = releaseReservation(entry).finally(() => { entry.releasing = undefined; });
+    return entry.releasing;
+  }
+  async function releaseReservation(entry: Entry): Promise<boolean> {
+    const preview = entry.preview;
     if (!preview.managerAllocationId || !deps.utxoManager || !deps.submissions) return false;
     const scope = {ownerPublicKeyHex: preview.ownerPublicKeyHex, network: preview.network};
-    const plan = deps.submissions.preparedForAllocation({...scope, allocationId: preview.managerAllocationId});
-    if (!deps.submissions.cancelUnsigned({...scope, submissionId: plan.submissionId})) return false;
+    if (!entry.cancelled) {
+      const plan = deps.submissions.preparedForAllocation({...scope, allocationId: preview.managerAllocationId});
+      if (!deps.submissions.cancelUnsigned({...scope, submissionId: plan.submissionId})) return false;
+      entry.cancelled = true;
+    }
     await deps.utxoManager.release({...scope, allocationId: preview.managerAllocationId});
+    prepared.delete(preview.previewId);
     return true;
-  };
-  function expire(preview: P2pkhTransferPreview): void {
-    void releaseReservation(preview).catch(error => console.warn("Transfer expiration cleanup failed", error));
+  }
+  function expire(id: string): void {
+    void cancel(id).catch(error => console.warn("Transfer expiration cleanup failed", error));
   }
   function remember(preview: P2pkhTransferPreview): P2pkhTransferPreview {
     const now = Date.now();
     for (const [id, entry] of prepared) {
-      if (entry.expires > now) continue;
-      if (entry.timer) clearTimeout(entry.timer);
-      prepared.delete(id); expire(entry.preview);
+      if (entry.expires <= now && !entry.cancelled && !entry.releasing) expire(id);
     }
     if (prepared.size >= 32) throw new Error("Too many pending transfer previews");
     preview.expiresAt = now + 120000;
-    const entry: { preview: P2pkhTransferPreview; expires: number; timer?: ReturnType<typeof setTimeout> } = { preview: structuredClone(preview), expires: now + 120000 };
+    const entry: Entry = { preview: structuredClone(preview), expires: now + 120000 };
     entry.timer = setTimeout(() => {
       if (prepared.get(preview.previewId) !== entry) return;
-      prepared.delete(preview.previewId); expire(entry.preview);
+      expire(preview.previewId);
     }, 120000);
     (entry.timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
     prepared.set(preview.previewId, entry);
@@ -71,23 +85,15 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
   }
   function recall(previewId: string, consume = false): P2pkhTransferPreview {
     const entry = prepared.get(previewId);
-    if (!entry || entry.expires <= Date.now()) {
-      prepared.delete(previewId);
-      if (entry?.timer) clearTimeout(entry.timer);
-      if (entry) expire(entry.preview);
+    if (!entry || entry.cancelled || entry.releasing || entry.expires <= Date.now()) {
+      if (entry && !entry.cancelled && !entry.releasing) expire(previewId);
       throw new Error("Transfer preview expired or already submitted");
     }
     if (consume) { if (entry.timer) clearTimeout(entry.timer); prepared.delete(previewId); }
     return structuredClone(entry.preview);
   }
   return {
-    async cancel(previewId) {
-      const entry = prepared.get(previewId);
-      if (!entry) return false;
-      if (entry.timer) clearTimeout(entry.timer);
-      prepared.delete(previewId);
-      return releaseReservation(entry.preview);
-    },
+    cancel,
     async prepare(input, context) {
       const manager = deps.utxoManager;
       if (!manager || !deps.submissions) throw new Error("Transfer requires the allocation pool and transaction runtime");
@@ -164,7 +170,7 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
         const business = Number(businessSats), fee = Number(feeSats), change = Number(changeSats);
         const businessTotal = payment ? businessOutputs.map(row => ({ value: Number(row.valueSats), scriptHex: row.scriptHex })) : [{ value: business, scriptHex: businessScriptHexes[0]! }];
         deps.submissions.prepare({ownerPublicKeyHex: owner.publicKeyHex, network, submissionId, allocationId: reservation.allocationId,
-          paymentId: payment?.paymentId, mapPublication: payment?.mapPublication, unsignedTxHex, inputs: selected, outputs: businessTotal,
+          paymentId: payment?.paymentId, ...(payment?.publisherPublicKeyHex ? { appPublicKeyHex: payment.publisherPublicKeyHex } : {}), mapPublication: payment?.mapPublication, unsignedTxHex, inputs: selected, outputs: businessTotal,
           feeSatoshis: fee, feeRateSatoshisPerKb: input.feeRateSatoshisPerKb!, changeSatoshis: change, ...(change > 0 ? {changeAddress} : {})});
         const allocation = { requestedSatoshis: business, feeReserveSatoshis: fee, selected, totalInputSatoshis: Number(reservation.totalInSats), changeSatoshis: change };
         const paymentPreview = payment ? {
@@ -316,6 +322,7 @@ export function createP2pkhTransferService(deps: P2pkhTransferServiceDeps): P2pk
         const submissionId = plan.submissionId, now = new Date().toISOString();
         const localSubmission: P2pkhLocalTransaction = {
           id: submissionId, resourceId: resource.resourceId, publicKeyHex: owner.publicKeyHex, network, txid: signed.txid,
+          ...(plan.appPublicKeyHex ? { appPublicKeyHex: plan.appPublicKeyHex } : {}),
           rawTxHex, localState: "submitting", chainResolution: "unresolved", inputOutpointKeys: selected.map(row => `${row.txid}:${row.vout}`),
           ownOutputs: signed.outputs.flatMap((output, vout) => {
             const scriptHex = output.role === "change" ? output.scriptHex : output.address === signed.changeAddress ? p2pkhAddressToScriptHex(output.address, network) : undefined;

@@ -6,8 +6,8 @@ import { reportLaunchExternal, reportLaunchFailure } from "./messageFeedback.js"
 import { seedOfBytes } from "app-manifest-protocol";
 
 /**
- * 启动器与详情共用视图：卡片只来自钱包本地已验证成功使用记录
- * （同公钥一张、最高成功版本），不联网同步市场目录、不采购。
+ * 启动器与详情共用视图：卡片只来自钱包本地 App 表
+ * （内置行未绑定也可展示；同公钥一张、最高成功版本），不联网、不采购。
  */
 export function useAppsModel() {
   const { t: translate } = usePluginI18n();
@@ -40,23 +40,28 @@ export function useAppsModel() {
     }
   }
 
-  async function openUrl(url: string, expectedAppPublicKeyHex?: string) {
+  async function openUrl(url: string, expectedAppPublicKeyHex?: string, recordId?: string, builtinId?: string) {
     let parsed: URL;
     try {
       parsed = new URL(url);
       if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("invalid");
     } catch {
-      message.show(translate("connect.launcher.invalidUrl"), translate("connect.launcher.invalidUrl"));
+      message.show(translate("connect.market.saveFailed"), translate("connect.market.saveFailed"));
       return;
     }
-    await run(expectedAppPublicKeyHex?.toLowerCase() ?? `url:${parsed.href}`, () =>
-      connect.launchAppView({ appOrigin: parsed.origin, appUrl: parsed.href, ...(expectedAppPublicKeyHex ? { expectedAppPublicKeyHex } : {}) }),
+    await run(recordId ?? expectedAppPublicKeyHex?.toLowerCase() ?? `url:${parsed.href}`, () =>
+      connect.launchAppView({
+        appOrigin: parsed.origin, appUrl: parsed.href,
+        ...(expectedAppPublicKeyHex ? { expectedAppPublicKeyHex } : {}),
+        ...(recordId ? { recordId } : {}),
+        ...(builtinId ? { builtinId } : {}),
+      }),
     );
   }
 
-  async function openFiles(manifestSeedHashHex: string, appPublicKeyHex?: string) {
-    await run(appPublicKeyHex?.toLowerCase() ?? `files:${manifestSeedHashHex.toLowerCase()}`, () =>
-      connect.launchAppView({ appOrigin: "", appUrl: "", manifestSeedHashHex, ...(appPublicKeyHex ? { expectedAppPublicKeyHex: appPublicKeyHex } : {}) }),
+  async function openFiles(manifestSeedHashHex: string, appPublicKeyHex?: string, recordId?: string) {
+    await run(recordId ?? appPublicKeyHex?.toLowerCase() ?? `files:${manifestSeedHashHex.toLowerCase()}`, () =>
+      connect.launchAppView({ appOrigin: "", appUrl: "", manifestSeedHashHex, ...(appPublicKeyHex ? { expectedAppPublicKeyHex: appPublicKeyHex } : {}), ...(recordId ? { recordId } : {}) }),
     );
   }
 
@@ -69,20 +74,22 @@ export function useAppsModel() {
 
   async function openRecord(record: LaunchRecordView) {
     if (record.channel === "files" && record.manifestSeedHashHex) {
-      await openFiles(record.manifestSeedHashHex, record.appPublicKeyHex);
+      await openFiles(record.manifestSeedHashHex, record.appPublicKeyHex, record.id);
     } else if (record.url) {
-      await openUrl(record.url, record.appPublicKeyHex);
+      await openUrl(record.url, record.appPublicKeyHex, record.id, record.builtinId);
     }
   }
 
-  async function removeCard(key: string) {
+  async function deleteApp(id: string) {
     try {
-      await host.removeLaunchCard?.(key);
+      await host.deleteApp?.(id);
       message.show(translate("connect.launcher.removed"), translate("connect.launcher.removed"));
-    } catch {
-      message.show(translate("connect.market.saveFailed"), translate("connect.market.saveFailed"));
+    } catch (error) {
+      // 失败保留主行且不算成功：明确提示未完成并重新抛出，调用方不得继续成功导航。
+      message.show(translate("connect.launcher.deleteIncomplete"), translate("connect.launcher.deleteIncomplete"));
+      throw error;
     }
   }
 
-  return { host, message, applications, entries, busyKey, openUrl, openFiles, openManifestBytes, openRecord, removeCard };
+  return { host, message, applications, entries, busyKey, openUrl, openFiles, openManifestBytes, openRecord, deleteApp };
 }

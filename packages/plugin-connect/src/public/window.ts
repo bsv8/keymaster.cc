@@ -4,6 +4,7 @@ import { definePluginContract } from "webloom-framework";
 import {
   APPLICATION_AI_TOOLS_CAPABILITY,
   BUSINESS_REGISTRY_CAPABILITY,
+  CONNECT_APP_DIRECTORY_CAPABILITY,
   I18N_SERVICE_CAPABILITY,
   MSFILE_SERVICE_CAPABILITY,
   OWNED_RESOURCE_ACCESS_CAPABILITY,
@@ -26,7 +27,7 @@ export default definePluginContract({
   scopeKind: "storage",
   resources: Object.values(resourcePorts),
   views: Object.values(views),
-  provides: [APPLICATION_AI_TOOLS_CAPABILITY],
+  provides: [APPLICATION_AI_TOOLS_CAPABILITY, CONNECT_APP_DIRECTORY_CAPABILITY],
   dependencies: [
     { capability: PAGE_UI_REGISTRY_CAPABILITY, reason: "注册 Connect 与应用连接中心" },
     { capability: PAGE_MESSAGE_CAPABILITY, reason: "全局消息弹窗" },

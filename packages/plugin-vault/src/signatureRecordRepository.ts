@@ -11,6 +11,8 @@ export interface SignatureRecordBegin {
   backend: "software";
   amountSatoshis?: string;
   authorizationKind: SignatureAuthorizationKind;
+  /** 已验证 App 公钥归属（完整删除定位）；内部签名缺省。 */
+  appPublicKeyHex?: string;
 }
 
 export interface SignatureRecord extends SignatureRecordBegin {
@@ -54,6 +56,9 @@ function toRecord(row: SqliteRow): SignatureRecord {
     ...(row.error_category === null || row.error_category === undefined
       ? {}
       : { errorCategory: String(row.error_category) }),
+    ...(row.app_public_key_hex === null || row.app_public_key_hex === undefined
+      ? {}
+      : { appPublicKeyHex: String(row.app_public_key_hex) }),
   };
   return record;
 }
@@ -74,11 +79,16 @@ export function createSignatureRecordRepository(client: SqliteDomainClient, netw
             input.backend,
             input.amountSatoshis ?? null,
             input.authorizationKind,
+            input.appPublicKeyHex?.toLowerCase() ?? null,
           ],
         },
         { statementId: "vault.trimRecords", params: [network()] },
       ]);
       return requestId;
+    },
+
+    async deleteByApp(network: BsvNetwork, appPublicKeyHex: string): Promise<void> {
+      await client.execute(DOMAIN, "vault.deleteRecordsByApp", [network, appPublicKeyHex.toLowerCase()]);
     },
 
     async finish(requestId: string, outcome: Exclude<SignatureOutcome, "pending">, error?: unknown): Promise<void> {

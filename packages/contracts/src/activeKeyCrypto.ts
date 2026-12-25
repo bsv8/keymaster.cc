@@ -43,6 +43,8 @@ export interface ActiveKeyCryptoIdentity extends KeyIdentity {
 export interface ActiveKeyCryptoSignDigestInput {
   digest: ArrayBuffer; // 必须恰好 32 bytes
   format: EcdsaSignatureFormat;
+  /** 已验证 App 公钥（签名记录归属用；内部交易签名缺省）。 */
+  appPublicKeyHex?: string;
 }
 
 /**
@@ -84,11 +86,11 @@ export interface ActiveKeyCryptoDeriveCipherSiteKeyResult {
 export interface ActiveKeyCrypto {
   getIdentity(): ActiveKeyCryptoIdentity;
   /** 软件和硬件都按完整 Connect 正文使用专属签名渠道；网络身份随信封认证。 */
-  signConnectEnvelope?(input: {kind: "identity" | "intent"; envelope: ArrayBuffer; content?: ArrayBuffer; appSessionId: string}): Promise<ActiveKeyCryptoSignDigestResult>;
+  signConnectEnvelope?(input: {kind: "identity" | "intent"; envelope: ArrayBuffer; content?: ArrayBuffer; appSessionId: string; appPublicKeyHex?: string}): Promise<ActiveKeyCryptoSignDigestResult>;
   /** Worker 钱包解析完整 BitFS 认证文档；涉金额授权仍走支付账本。 */
   signBitfsWire?(input:{kind:number;document:ArrayBuffer},signal?:AbortSignal):Promise<ActiveKeyCryptoSignDigestResult>;
   /** Worker-only application-space signer. The Connect host checks the approved transaction. */
-  signApplicationDigests?(domain: string, digests: ArrayBuffer[], format: "der" | "compact"): Promise<ArrayBuffer[]>;
+  signApplicationDigests?(domain: string, digests: ArrayBuffer[], format: "der" | "compact", appPublicKeyHex?: string): Promise<ArrayBuffer[]>;
   signDigest(input: ActiveKeyCryptoSignDigestInput): Promise<ActiveKeyCryptoSignDigestResult>;
   deriveP2pkhAddress(): Promise<ActiveKeyCryptoDeriveP2pkhAddressResult>;
   /** 受控 HKDF 站点密钥派生：私钥不出 Worker，调用方只传 origin 与网络。 */

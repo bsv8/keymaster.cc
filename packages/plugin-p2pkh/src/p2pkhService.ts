@@ -140,6 +140,8 @@ export interface P2pkhServiceDeps {
    * 缺省/非法/未装配一律报错停止，不做 `?? 100` 降级；100 fallback 只在 chainFees 解析逻辑中保留。
    */
   effectiveFeeRate?: (network: "main" | "test") => number;
+  /** 按当前 App 表解析 Connect 付款应用名（装配注入；缺失时展示回落 App 公钥）。 */
+  resolveAppName?: (network: "main" | "test", walletPublicKeyHex: string, appPublicKeyHex: string) => Promise<string | undefined>;
 }
 
 export function createP2pkhService(deps: P2pkhServiceDeps): {
@@ -661,6 +663,22 @@ export function createP2pkhService(deps: P2pkhServiceDeps): {
       const repository = await ensureRepository();
       const page = await repository.listLocalTransactionsPage({ ...filter, resourceId: makeResourceId(walletIdentity.bsvNetwork) });
       assertWalletSession();
+      // 系统支付展示名按当前 App 表实时解析（不读已删应用的名称快照）；解析不到时保留公钥回落。
+      if (deps.resolveAppName) {
+        const cache = new Map<string, string | undefined>();
+        for (const item of page.items) {
+          const appKey = item.appPublicKeyHex?.toLowerCase();
+          if (!appKey) continue;
+          delete item.appName;
+          if (!cache.has(appKey)) {
+            try { cache.set(appKey, await deps.resolveAppName(walletIdentity.bsvNetwork, walletIdentity.publicKeyHex, appKey)); }
+            catch { cache.set(appKey, undefined); }
+          }
+          const resolved = cache.get(appKey);
+          if (resolved) item.appName = resolved;
+        }
+        assertWalletSession();
+      }
       return page;
     },
     async transfer(input, context) {

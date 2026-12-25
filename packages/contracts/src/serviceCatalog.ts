@@ -5,7 +5,6 @@ type BuiltinServices = typeof catalog.main;
 type Service = keyof BuiltinServices;
 type Env = Record<string, string | undefined>;
 const legacyKeys = {
-  market: "VITE_KEYMASTER_MARKET_URL",
   domain: "VITE_KEYMASTER_DOMAIN",
   satSupplier: "VITE_KEYMASTER_DEV_SAT_SUPPLIER",
   arbitrationServices: "VITE_KEYMASTER_DEV_ARBITRATION_SERVICES",
@@ -33,9 +32,9 @@ export function serviceOverride(network: BsvNetwork, service: Service): unknown 
     const selected = (config[network] as Record<string, unknown> | undefined)?.[service];
     if (selected !== undefined) return selected;
   }
-  if (service === "collector") return undefined;
-  if (service === "market" || service === "domain") {
-    const key = service === "market" ? legacyKeys.market : `${legacyKeys.domain}_${network.toUpperCase()}_URL`;
+  if (service === "collector" || service === "builtinApps") return undefined;
+  if (service === "domain") {
+    const key = `${legacyKeys.domain}_${network.toUpperCase()}_URL`;
     const baseUrl = env[key]?.trim();
     return baseUrl ? { baseUrl } : undefined;
   }
@@ -45,7 +44,58 @@ export function serviceOverride(network: BsvNetwork, service: Service): unknown 
   catch { throw new Error(`${legacyKeys[service]} 必须是合法 JSON`); }
 }
 
-export function serviceBaseUrl(network: BsvNetwork, service: "market" | "domain" | "collector"): string {
+export interface BuiltinAppEntry {
+  id: string;
+  name: string;
+  url: string;
+}
+
+function validBuiltinUrl(value: unknown, path: string): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${path} 必须是有效入口地址`);
+  const url = value.trim();
+  let parsed: URL;
+  try { parsed = new URL(url); }
+  catch { throw new Error(`${path} 必须是有效入口地址`); }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+  if (parsed.username || parsed.password || parsed.search || parsed.hash ||
+    (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback))) {
+    throw new Error(`${path} 须为 HTTPS 入口或本机 HTTP`);
+  }
+  return url;
+}
+
+function parseBuiltinApps(value: unknown, path: string): BuiltinAppEntry[] {
+  if (!Array.isArray(value)) throw new Error(`${path} 必须是数组`);
+  return value.map((entry, index) => {
+    const itemPath = `${path}[${index}]`;
+    const record = object(entry, itemPath, ["id", "name", "url"]);
+    if (typeof record.id !== "string" || !record.id.trim()) throw new Error(`${itemPath}.id 必须是非空字符串`);
+    if (typeof record.name !== "string" || !record.name.trim()) throw new Error(`${itemPath}.name 必须是非空字符串`);
+    return { id: record.id.trim(), name: record.name.trim(), url: validBuiltinUrl(record.url, `${itemPath}.url`) };
+  });
+}
+
+/**
+ * 系统内置 App 的生效入口：内置目录缺省，dev 覆盖按固定标识逐项替换，
+ * 未覆盖项沿用正式缺省。返回顺序与内置目录一致。
+ */
+export function builtinApps(network: BsvNetwork): BuiltinAppEntry[] {
+  const base = parseBuiltinApps(catalog[network].builtinApps, `${network}.builtinApps`);
+  const override = serviceOverride(network, "builtinApps");
+  if (override === undefined) return base;
+  const replacements = parseBuiltinApps(override, `${network}.builtinApps`);
+  const byId = new Map(base.map((entry) => [entry.id, entry]));
+  const seen = new Set<string>();
+  for (const entry of replacements) {
+    if (!byId.has(entry.id)) throw new Error(`${network}.builtinApps.${entry.id} 未知内置标识`);
+    if (seen.has(entry.id)) throw new Error(`${network}.builtinApps.${entry.id} 重复`);
+    seen.add(entry.id);
+    byId.set(entry.id, entry);
+  }
+  return base.map((entry) => byId.get(entry.id) ?? entry);
+}
+
+export function serviceBaseUrl(network: BsvNetwork, service: "domain" | "collector"): string {
   const path = `${network}.${service}`;
   const override = serviceOverride(network, service);
   const config = override === undefined ? catalog[network][service] : object(override, path, ["baseUrl"]);

@@ -1268,6 +1268,10 @@ export type ChannelSubscriptionSetResultV1 = ChannelSubscriptionSetResult;
 export interface LaunchAppViewInput {
   /** 目录目标的比对条件，不能替代连接证明。 */
   expectedAppPublicKeyHex?: string;
+  /** App 表本地标识（钱包卡片启动时携带；后台按记录复核行与入口）。 */
+  recordId?: string;
+  /** 内置固定标识（内置卡片启动时携带，供首次绑定合并）。 */
+  builtinId?: string;
   /** app 的 exact origin（必须等于 `new URL(appUrl).origin`）。URL 渠道必填；Files 沙箱渠道为空字符串。 */
   appOrigin: string;
   /** client app 真正打开的 URL（appView bootstrap 后会带上 `?launchToken=`）。Files 沙箱渠道为空字符串。 */
@@ -1419,6 +1423,8 @@ export interface AppBootstrapPayload {
   /** 当前 app 信息（仅 UI / 启动用）。 */
   app: {
     expectedAppPublicKeyHex?: string;
+    recordId?: string;
+    builtinId?: string;
     directoryUrl?: string;
     appOrigin: string;
     appUrl: string;
@@ -2012,6 +2018,10 @@ export type ProtocolPopupLockState = "locked" | "unlocked";
 export interface ConnectMsFileReadRecord extends Omit<ConnectPublic.MsFileReadStatus, "phase" | "error"> {
   phase: "accepted" | "awaiting-approval" | "discovering" | "downloading" | "available" | "interrupted" | "failed" | "cancelled";
   error?: ProtocolError;
+  /** 写入源归属（完整删除定位用；不进入对外状态投影）。 */
+  appPublicKeyHex?: string;
+  origin?: string;
+  network?: "main" | "test";
 }
 
 /**
@@ -2044,18 +2054,22 @@ export interface ConnectStorageRepository {
   resetApplicationOpenMode(): Promise<void>;
   listApplicationEvents?(): Promise<import("./applicationConnections.js").ApplicationConnectionEvent[]>;
   putApplicationEvent?(event: import("./applicationConnections.js").ApplicationConnectionEvent): Promise<void>;
-  listApplications?(): Promise<import("./applicationConnections.js").ConnectedApplication[]>;
-  putApplication?(application: import("./applicationConnections.js").ConnectedApplication): Promise<void>;
-  /* ----- launch records（启动器卡片、版本下限与应用单原文；必需依赖，缺失时启动 fail-closed） ----- */
+  /* ----- App 表（启动器卡片、版本下限与应用单原文；必需依赖，缺失时启动 fail-closed） ----- */
   getLaunchRecord?(key: string): Promise<import("./applicationConnections.js").LaunchRecord | null>;
-  listLaunchRecords?(network: string): Promise<import("./applicationConnections.js").LaunchRecord[]>;
+  getLaunchRecordByPubkey?(network: "main" | "test", walletPublicKeyHex: string, appPublicKeyHex: string): Promise<import("./applicationConnections.js").LaunchRecord | null>;
+  getLaunchRecordById?(network: "main" | "test", walletPublicKeyHex: string, recordId: string): Promise<import("./applicationConnections.js").LaunchRecord | null>;
+  listLaunchRecords?(network: "main" | "test", walletPublicKeyHex: string): Promise<import("./applicationConnections.js").LaunchRecord[]>;
   upsertLaunchRecord?(record: import("./applicationConnections.js").LaunchRecord): Promise<void>;
+  /** 按固定标识补齐或更新内置行（配置入口与已验证资料分开）；重复调用不增行。 */
+  ensureBuiltinLaunchRecords?(network: "main" | "test", walletPublicKeyHex: string, entries: readonly import("./applicationConnections.js").BuiltinLaunchEntry[]): Promise<void>;
   /** 原子提交一次成功启动：同事务写入应用单原文与合并后的启动记录；版本低于下限抛 app_version_downgrade。 */
   commitSuccessfulLaunch?(input: import("./applicationConnections.js").LaunchCommitInput): Promise<{ counted: boolean }>;
-  /** 串行仲裁内只更新候选字段：读取最新记录后合并，不覆盖下限/入口/频次/移除状态。 */
+  /** 串行仲裁内只更新候选字段：读取最新记录后合并，不覆盖下限/入口/频次。 */
   recordLaunchPending?(input: { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string; pending: { manifestSeedHashHex: string; version: string; channel: import("./applicationConnections.js").LaunchChannel; at: number } }): Promise<import("./applicationConnections.js").LaunchRecord>;
-  /** 串行仲裁内移除卡片并删除应用单原文；无记录返回 null。 */
-  removeLaunchCardRecord?(input: { network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string }): Promise<import("./applicationConnections.js").LaunchRecord | null>;
+  /** 删除一行及应用单原文（完整删除流程最后一步）；未找到返回 false。 */
+  deleteLaunchRecordRow?(network: "main" | "test", walletPublicKeyHex: string, recordId: string): Promise<boolean>;
+  /** 清除该 App 已归属的付款/活动/事件/命令/文件读取/会话/授权设置（完整删除专用）；无归属旧行保留。 */
+  deleteAppData?(network: "main" | "test", walletPublicKeyHex: string, appPublicKeyHex: string): Promise<void>;
   getLaunchManifest?(key: string): Promise<Uint8Array | null>;
   putLaunchManifest?(key: string, appPublicKeyHex: string, manifest: Uint8Array): Promise<void>;
   deleteLaunchManifest?(key: string): Promise<void>;

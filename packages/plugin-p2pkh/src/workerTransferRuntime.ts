@@ -25,6 +25,8 @@ export interface WorkerTransferDependencies {
   subscribeUtxo(listener: (event: { ownerPublicKeyHex: string; network: "main" | "test"; seq: number }) => void): () => void;
   query?(): WocService | undefined;
   fundsChanged(input: SnapshotInput): void;
+  /** 按当前 App 表解析 Connect 付款应用名（装配注入）。 */
+  resolveAppName?(network: "main" | "test", walletPublicKeyHex: string, appPublicKeyHex: string): Promise<string | undefined>;
 }
 
 /** P2PKH owns its lazy Worker transfer service and candidate disposal. */
@@ -110,6 +112,7 @@ export function createWorkerTransferRuntime(deps: WorkerTransferDependencies) {
         woc: deps.query?.(),
         effectiveFeeRate: deps.effectiveFeeRate,
         coordinator, centralBroadcastService: centralService, broadcastWithCoordinator: broadcast,
+        resolveAppName: deps.resolveAppName,
         walletState: deps.walletState(), database: deps.database(), messageBus: createMessageBus(),
       });
       try {

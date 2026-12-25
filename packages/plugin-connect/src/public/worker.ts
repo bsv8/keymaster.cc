@@ -3,7 +3,6 @@ import { CONNECT_CHANNEL } from "@keymaster/plugin-sat-subscription/public/api";
 import {
   CHAIN_HEIGHT_READER_CAPABILITY,
   BITFS_CONNECT_SERVICE_CAPABILITY,
-  CONNECT_APP_SOURCE_BATCH_CAPABILITY,
   MSFILE_CONNECT_FILES_CAPABILITY,
   MSFILE_SERVICE_CAPABILITY,
   P2PKH_WORKER_TRANSFER_CAPABILITY,
@@ -33,7 +32,7 @@ export default definePluginContract({
     "application.sign_message",
     "application.sign_payment",
   ] },
-  provides: [CONNECT_APP_SOURCE_BATCH_CAPABILITY],
+  provides: [],
   dependencies: [
     { capability: SETTINGS_SERVICE_CAPABILITY, sourceRuntime: "shared-worker", reason: "应用打开方式等标量设置" },
     { capability: VAULT_WALLET_STATE_CAPABILITY, sourceRuntime: "shared-worker", reason: "Worker 钱包身份与运行世代" },

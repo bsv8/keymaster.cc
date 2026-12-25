@@ -145,8 +145,6 @@ export function assertValidSettingsDefaults(input: unknown = defaults): void {
     requireRecord(msfile.seller, `${network}.msfile.seller`);
     const sat = requireRecord(section.satSubscription, `${network}.satSubscription`);
     requireString(sat.defaultPublishSupplierId, `${network}.satSubscription.defaultPublishSupplierId`);
-    const market = requireRecord(section.market, `${network}.market`);
-    if (!Array.isArray(market.defaultMarkets)) throw new Error(`${network}.market.defaultMarkets 必须为数组`);
     const connect = requireRecord(section.connect, `${network}.connect`);
     requireString(connect.applicationOpenMode, `${network}.connect.applicationOpenMode`);
     for (const key of ["singleLimitSats", "cumulativeLimitSats"] as const) {
@@ -209,10 +207,6 @@ export function getMsFileSellerDefaults(network: SettingsNetwork): MsFileSellerD
 
 export function getSatSubscriptionDefaults(network: SettingsNetwork): { defaultPublishSupplierId: string; receiveSupplierIds: string[] } {
   return copy(requireNetwork(network).satSubscription);
-}
-
-export function getMarketDefaults(network: SettingsNetwork): { defaultMarkets: Array<{ id: string; name: string; directoryUrl: string; builtIn: boolean }> } {
-  return copy(requireNetwork(network).market);
 }
 
 export function getConnectDefaults(network: SettingsNetwork): { applicationOpenMode: string; singleLimitSats: string; cumulativeLimitSats: string; autoApproveDataPublication: boolean } {

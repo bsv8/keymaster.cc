@@ -1153,6 +1153,11 @@
         "kind": "local",
         "id": "protocol.ai-tools",
         "version": "1"
+      },
+      {
+        "kind": "local",
+        "id": "protocol.app-directory",
+        "version": "1"
       }
     ],
     "dependencies": [
@@ -1289,13 +1294,7 @@
   {
     "id": "protocol",
     "unitId": "protocol.coordinator-worker",
-    "provides": [
-      {
-        "kind": "local",
-        "id": "connect.app-source-batch",
-        "version": "1"
-      }
-    ],
+    "provides": [],
     "dependencies": [
       {
         "sourceRuntime": "shared-worker",
@@ -1791,6 +1790,15 @@
         "capability": {
           "kind": "local",
           "id": "uri.action.registry",
+          "version": "1"
+        }
+      },
+      {
+        "optional": true,
+        "reason": "系统支付按当前 App 表解析应用名，缺失时回落公钥",
+        "capability": {
+          "kind": "local",
+          "id": "protocol.app-directory",
           "version": "1"
         }
       },

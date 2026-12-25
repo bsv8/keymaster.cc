@@ -1095,6 +1095,11 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
           },
           {
             "kind": "local",
+            "id": "protocol.app-directory",
+            "version": "1"
+          },
+          {
+            "kind": "local",
             "id": "view.connect.launcher",
             "version": "1"
           },
@@ -1235,13 +1240,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "id": "protocol.coordinator-worker",
         "runtime": "shared-worker",
         "scopeKind": "storage",
-        "provides": [
-          {
-            "kind": "local",
-            "id": "connect.app-source-batch",
-            "version": "1"
-          }
-        ],
+        "provides": [],
         "privateProvides": [
           {
             "kind": "rpc",
@@ -1810,6 +1809,16 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
             },
             "sourceRuntime": "window-main",
             "reason": "注册收款 URI 内部转账入口",
+            "optional": true
+          },
+          {
+            "capability": {
+              "kind": "local",
+              "id": "protocol.app-directory",
+              "version": "1"
+            },
+            "sourceRuntime": "window-main",
+            "reason": "系统支付按当前 App 表解析应用名，缺失时回落公钥",
             "optional": true
           },
           {

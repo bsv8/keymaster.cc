@@ -2,7 +2,6 @@ import type { DomainServiceInput } from "./domain.js";
 import { defineCapability } from "webloom-framework";
 import type { ApplicationConnectionsSnapshot, ConnectAuthSnapshot, ConnectCommandFeedState, ApplicationOpenMode, LaunchAppViewInput, LaunchRecordView, ProtocolMethod, ConnectedAiTool } from "@keymaster/contracts";
 import type { SandboxLoaderConfig } from "keymaster-sandbox";
-import type { AppDirectorySnapshot } from "./catalog.js";
 export type ConnectWorkerCommand =
  | { type: "snapshot" }
  | { type: "register-opener"; sourceId: string }
@@ -16,7 +15,8 @@ export type ConnectWorkerCommand =
  | { type: "sandbox-entry-error"; instanceId: string; message: string }
  | { type: "sandbox-port-message"; sourceId: string; instanceId: string; data: unknown; userActivation?: { isActive: boolean } | null }
  | { type: "sandbox-abort"; instanceId: string }
- | { type: "launcher-remove"; key: string }
+ | { type: "launcher-remove"; id: string }
+ | { type: "resolve-app-name"; network: "main" | "test"; walletPublicKeyHex: string; appPublicKeyHex: string }
  | { type: "close-source"; sourceId: string }
  | { type: "launch"; sourceId: string; input: LaunchAppViewInput }
  | { type: "decide"; connectionId: string; recordId: string; decision: "approve" | "reject" | "login"; expectedPhase: import("@keymaster/contracts").ProtocolCommandPhase; approval?: import("@keymaster/contracts").ConnectApprovalDecision; approvalRevision?: number; settingsRevision?: number; globalRevision?: number; planDigest?: string }
@@ -33,10 +33,6 @@ export type ConnectWorkerCommand =
  | { type: "activity-operation"; key: string; operationId: string }
  | { type: "opening"; mode: ApplicationOpenMode }
  | { type: "opening-reset" }
- | { type: "list" }
- | { type: "favorite"; key: string }
- | { type: "select"; key: string; selection: { url?: string; indexseedhashhex?: string } }
- | { type: "delete-app"; key: string }
  | { type: "domain-list" }
  | { type: "domain-add"; service: DomainServiceInput }
  | { type: "domain-edit"; service: DomainServiceInput }
@@ -55,7 +51,6 @@ export function shouldApplyWorkerSnapshot(currentRevision: number, nextRevision:
 export interface ConnectWorkerSnapshot {
  revision: number;
  applications: Omit<ApplicationConnectionsSnapshot, "connections"> & { connections: WorkerConnectionView[] };
- directory: AppDirectorySnapshot;
  opening: ApplicationOpenMode | null;
  tools: readonly ConnectedAiTool[];
  /** 启动器卡片（已验证成功使用记录的投影，按频次/最近时间排序）。 */
