@@ -30,4 +30,6 @@ minimumReleaseAgeExclude:
 
 # CI 的 pnpm 11.5.1 在冻结锁文件校验时不应用 minimumReleaseAgeExclude；
 # 新发布的 keymaster-connect@0.1.5 会被 24h 发布年龄策略阻断，故关闭该检查。
+  - keymaster-connect@0.11.0
+  - keymaster-connect@0.11.1
 minimumReleaseAge: 0

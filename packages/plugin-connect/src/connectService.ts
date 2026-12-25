@@ -102,8 +102,6 @@ import {
   type CipherDecryptResult,
   type CipherEncryptParams,
   type CipherEncryptResult,
-  type ConnectLaunchParams,
-  type ConnectLaunchResult,
   type ConnectLoginParams,
   type ConnectLoginResult,
   type ConnectLogoutParams,
@@ -669,7 +667,7 @@ export class ConnectServiceImpl implements ConnectService {
    * 当前 appView 上下文；仅在 appView mode + bootstrap 成功后非空。
    *
    * 设计缘由：
-   *   - 用于 UI / 启动决策 / `connect.launch` 的 caller origin 校验。
+   *   - 用于 UI / 启动决策 / `connect.login` 钱包启动分支的 caller origin 校验。
    */
   private currentAuthorizationId: string | undefined;
   private currentAppViewContext: AppViewContext | null = null;
@@ -680,15 +678,15 @@ export class ConnectServiceImpl implements ConnectService {
    * 设计缘由：
    *   - connect mode 下 transport 对端 = `window.opener`；
    *   - appView mode 下 launcher 只是 bootstrap 提供方，真正发
-   *     `connect.launch` / `identity.*` 的对端是被
+   *     `connect.login` 启动分支 / `identity.*` 的对端是被
    *     Session Window 打开的 child app 窗口；
    *   - 因此 appView **不能**继续把 `window.opener` 当成唯一合法 source。
    *   - 本字段在 appView 下绑定"当前合法 client app source"：
    *       1. 第一次收到合法 child `ready` 时绑定（方向对称；
    *          施工单 2026-06-30 003）；
-   *       2. 若 child `ready` 还没到，则第一次收到合法 `connect.launch`
+   *       2. 若 child `ready` 还没到，则第一次收到合法启动登录
    *          时再绑定（向后兼容：部分 client 可能漏发 `ready` 直接发
-   *          `connect.launch`，仍然要让请求能跑）；
+   *          启动登录，仍然要让请求能跑）；
    *       3. 绑定后后续 `ready` / request 只接受这一个 source。
    */
   private currentAppClientSource: Window | null = null;
@@ -2406,6 +2404,49 @@ export class ConnectServiceImpl implements ConnectService {
       return;
     }
     if (method === "connect.login") {
+      const launchTokenParam = (parsed.params as { launchToken?: unknown }).launchToken;
+      if (typeof launchTokenParam === "string" && launchTokenParam.length > 0) {
+        // 钱包启动分支：launchToken 是唯一真值；**不**要求 walletPublicKeyHex，
+        // **不**需要解锁 / 确认 UI。无论当前 vault 是否 locked，record 都先
+        // 入 `executionQueue`；由 `drainExecutionQueue()` 走
+        // `probeExecutionCondition` 决定立即执行还是 fail-fast。
+        // executeConnectLaunch 内部再用 launchToken + 统一
+        // `resolveOwnerRuntime` 做 fail-closed 校验。
+        // 应用可附带当前入口的来源证明；钱包核对签名与可信来源及令牌绑定来源，
+        // 不一致直接 fail-fast（复制证明到另一来源无法建连）。
+        const launchParams = parsed.params as { launchToken: string; publicationProof?: unknown; loginChallenge?: string };
+        if (launchParams.publicationProof === undefined) {await this.scheduleFailFastRequest(recordId,"invalid_request","internal_error");return;}
+        if (launchParams.publicationProof !== undefined) {
+          try {
+            const verified = verifyLoginPublicationProof(launchParams.publicationProof, origin);
+            if (!verified) throw new PublicationProofValidationError("invalid_request", "publicationProof is invalid");
+            rec.verifiedAppPublicKeyHex = verified.appPublicKeyHex;
+            rec.verifiedPublication = verified.publication;
+   rec.verifiedDisplay=verified.display;
+          } catch (err) {
+            const code = err instanceof PublicationProofValidationError ? err.code : "invalid_request";
+            await this.scheduleFailFastRequest(recordId, code, "internal_error");
+            return;
+          }
+        }
+        // 版本防降级（URL 渠道）：低于本地下限拒绝执行。
+        try {
+          if (rec.verifiedAppPublicKeyHex && rec.verifiedPublication && await this.launchFloorViolated(rec.verifiedAppPublicKeyHex, rec.verifiedPublication.appVersion, rec.networkIdentity)) {
+            await this.scheduleFailFastRequest(recordId, "app_version_downgrade", "internal_error");
+            return;
+          }
+        } catch {
+          await this.scheduleFailFastRequest(recordId, "internal_error", "storage_error");
+          return;
+        }
+        this.setRecordPhase(recordId, "queued");
+        rec.enteredPhaseAt = Date.now();
+        this.executionQueue.push(recordId);
+        this.emit();
+        this.emitFeed();
+        void this.drainExecutionQueue();
+        return;
+      }
       // 建连时验证发布身份：应用可提交当前入口的来源证明，钱包核对签名与
       // 可信来源；证明 origin 与实际来源不一致、签名无效一律 fail-fast，
       // 不得用受害者证明在另一来源建连。无证明时保持未验证，不继承许可。
@@ -2452,47 +2493,6 @@ export class ConnectServiceImpl implements ConnectService {
       rec.applicationKey = permissionKeyFor(origin,rec.verifiedAppPublicKeyHex);
       await this.bootstrapConnectLoginRecord(rec, parsed.params as ConnectLoginParams);
       // login：用户必须选 key → 走 confirming 视图（与现有 manual 路径一致）。
-    } else if (method === "connect.launch") {
-      // appView 首登：launchToken 是唯一真值；**不**要求 walletPublicKeyHex，
-      // **不**需要解锁 / 确认 UI。无论当前 vault 是否 locked，record 都先
-      // 入 `executionQueue`；由 `drainExecutionQueue()` 走
-      // `probeExecutionCondition` 决定立即执行还是 fail-fast。
-      // executeConnectLaunch 内部再用 launchToken + 统一
-      // `resolveOwnerRuntime` 做 fail-closed 校验。
-      // 应用可附带当前入口的来源证明；钱包核对签名与可信来源及令牌绑定来源，
-      // 不一致直接 fail-fast（复制证明到另一来源无法建连）。
-      const launchParams = parsed.params as ConnectLaunchParams & { publicationProof?: unknown };
-      if (launchParams.publicationProof === undefined) {await this.scheduleFailFastRequest(recordId,"invalid_request","internal_error");return;}
-      if (launchParams.publicationProof !== undefined) {
-        try {
-          const verified = verifyLoginPublicationProof(launchParams.publicationProof, origin);
-          if (!verified) throw new PublicationProofValidationError("invalid_request", "publicationProof is invalid");
-          rec.verifiedAppPublicKeyHex = verified.appPublicKeyHex;
-          rec.verifiedPublication = verified.publication;
- rec.verifiedDisplay=verified.display;
-        } catch (err) {
-          const code = err instanceof PublicationProofValidationError ? err.code : "invalid_request";
-          await this.scheduleFailFastRequest(recordId, code, "internal_error");
-          return;
-        }
-      }
-      // 版本防降级（URL 渠道）：低于本地下限拒绝执行。
-      try {
-        if (rec.verifiedAppPublicKeyHex && rec.verifiedPublication && await this.launchFloorViolated(rec.verifiedAppPublicKeyHex, rec.verifiedPublication.appVersion, rec.networkIdentity)) {
-          await this.scheduleFailFastRequest(recordId, "app_version_downgrade", "internal_error");
-          return;
-        }
-      } catch {
-        await this.scheduleFailFastRequest(recordId, "internal_error", "storage_error");
-        return;
-      }
-      this.setRecordPhase(recordId, "queued");
-      rec.enteredPhaseAt = Date.now();
-      this.executionQueue.push(recordId);
-      this.emit();
-      this.emitFeed();
-      void this.drainExecutionQueue();
-      return;
     } else if (method === "channel.publish" || method === "channel.subscription_set") {
       // Channel 的 session id 属于 Session Window transport context，不属于
       // App params。只能使用此前由同一 source + exact origin 建立的登录会话。
@@ -3261,7 +3261,7 @@ export class ConnectServiceImpl implements ConnectService {
    *     `user_rejected`。
    *
    * 这样 lockState 不再是"全局总闸"；locked 时只要 bootstrap owner
-   * runtime 已就绪，`connect.launch` 等业务请求照常执行——正是本次硬切
+   * runtime 已就绪，钱包启动登录等业务请求照常执行——正是本次硬切
    * 要修复的现场故障。
    */
   private async drainExecutionQueue(): Promise<void> {
@@ -3343,6 +3343,13 @@ export class ConnectServiceImpl implements ConnectService {
     }
   }
 
+  /** connect.login 携带 SDK 注入的一次性令牌时走钱包启动授权分支，不进审批。 */
+  private isLaunchLoginRecord(rec: RequestRecord): boolean {
+    if (rec.method !== "connect.login") return false;
+    const token = (rec.params as { launchToken?: unknown } | undefined)?.launchToken;
+    return typeof token === "string" && token.length > 0;
+  }
+
   /**
    * 按当前 record 自己判定能否立即执行。
    *
@@ -3354,7 +3361,7 @@ export class ConnectServiceImpl implements ConnectService {
    *       - `fail`: 解析不到，且解锁也无法成立。
    *   - `connect.login` / `connect.logout` 由
    *     connect.* auth 流程单独处理；这里只覆盖外部业务方法（含
-   *     `connect.launch`）。
+   *     钱包启动分支）。
    *
    * 返回 `targetPhase`：当返回 `block_unlock` 时推到该 phase，便于 caller
    * （`drainExecutionQueue`）把 record 状态写入。
@@ -3369,15 +3376,16 @@ export class ConnectServiceImpl implements ConnectService {
     // connect.* 自有登录 UI / 流程，由 service 走专门的 connect auth
     // 路径；不依赖 owner runtime resolver。直接 execute。
     if (
-      rec.method === "connect.login" ||
-      rec.method === "connect.logout"
+      rec.method === "connect.logout" ||
+      (rec.method === "connect.login" && !this.isLaunchLoginRecord(rec))
     ) {
       return { kind: "execute" };
     }
-    // connect.launch 是唯一的非 walletPublicKeyHex 业务入口；session 真值
+    // connect.login 钱包启动分支是非 walletPublicKeyHex 的授权入口；session 真值
     // 通过 launchToken 在 `launchTokensByToken` 内取。
     let sessionId: string | undefined;
-    if (rec.method === "connect.launch") {
+    const launchLogin = this.isLaunchLoginRecord(rec);
+    if (launchLogin) {
       const token = (rec.params as { launchToken?: string } | undefined)?.launchToken;
       if (!token) {
         return { kind: "fail" };
@@ -3398,8 +3406,8 @@ export class ConnectServiceImpl implements ConnectService {
     }
     let session: ConnectSessionRecord | null = null;
     try {
-      if(rec.method === "connect.launch") {
-        const token = (rec.params as ConnectLaunchParams).launchToken;
+      if(launchLogin) {
+        const token = (rec.params as { launchToken: string }).launchToken;
         const launch=this.launchTokensByToken.get(token);
         if(launch?.appOrigin===rec.origin && rec.verifiedAppPublicKeyHex)session=launch.stagedSession;
       } else {
@@ -3446,7 +3454,7 @@ export class ConnectServiceImpl implements ConnectService {
     if (active && active.toLowerCase() !== session.ownerPublicKeyHex.toLowerCase()) {
       return { kind: "fail" };
     }
-    // - 如果该方法是 connect.launch，bootstrap 没就绪就根本不会被
+    // - 如果是钱包启动登录，bootstrap 没就绪就根本不会被
     //   consume；这里 probe 也会命中该路径。
     return {
       kind: "block_unlock",
@@ -3486,7 +3494,7 @@ export class ConnectServiceImpl implements ConnectService {
         rec.phase = "approved";
         rec.finishedAt = Date.now();
         rec.updatedAt = rec.finishedAt;
-        if (rec.method === "connect.login" || rec.method === "connect.launch") {
+        if (rec.method === "connect.login") {
           await this.replyResultToRec(rec, result);
           await this.persistFeedCommandFor(rec).catch(error =>
             traceDev("connect.session", "commandHistory.failed", () => ({ error }))
@@ -3540,9 +3548,8 @@ export class ConnectServiceImpl implements ConnectService {
     "feepool.prepare": async rec => { await this.executeFeepoolPrepareAndFinalize(rec); return null; },
     "feepool.commit": async rec => { await this.executeFeepoolCommitAndFinalize(rec); return null; },
     "apps.launch": rec => this.executeAppsLaunch(rec),
-    "connect.login": rec => this.executeConnectLogin(rec),
+    "connect.login": rec => this.isLaunchLoginRecord(rec) ? this.executeConnectLaunch(rec) : this.executeConnectLogin(rec),
     "connect.logout": rec => this.executeConnectLogout(rec),
-    "connect.launch": rec => this.executeConnectLaunch(rec),
     "channel.publish": rec => this.executeChannelPublish(rec),
     "channel.subscription_set": rec => this.executeChannelSubscriptionSet(rec),
     "bitfs.seller.status": async rec => (await this.requireBitfs(rec)).sellerStatus(),
@@ -4993,13 +5000,13 @@ export class ConnectServiceImpl implements ConnectService {
     return result;
   }
 
-  /* ============== connect.launch（施工单 2026-06-29 001 硬切换） ============== */
+  /* ============== connect.login 钱包启动分支 ============== */
 
   /**
-   * 执行 connect.launch。
+   * 执行 connect.login 的钱包启动分支（SDK 注入 launchToken）。
    *
    * 设计缘由（施工单 2026-06-29 001 硬切换）：
-   *   - `connect.launch` 是 `appView` mode 下 client app 的唯一首登入口；
+   *   - 钱包启动登录是 `appView`/`iframe` 启动下 client app 的首登入口，与普通登录同为 `connect.login`；
    *     消费 launcher 在 bootstrap 阶段交给 Session Window 的 launchToken。
    *   - 不在 `connect` mode 下使用；非 appView mode 一律 fail-closed。
    *   - launchToken 必须存在、未消费；caller origin 必须与 bootstrap 期
@@ -5008,30 +5015,30 @@ export class ConnectServiceImpl implements ConnectService {
    *   - 成功结果与 `connect.login` 对齐：返回 sessionId + owner + claims
    *     快照。后续 caller 走同一套 cipher.*。
    */
-  private async executeConnectLaunch(rec: RequestRecord): Promise<ConnectLaunchResult> {
+  private async executeConnectLaunch(rec: RequestRecord): Promise<ConnectLoginResult> {
     if (this.bootModeValue !== "appView") {
       throw localFailure(
         "internal_error",
-        "connect.launch only allowed in appView mode"
+        "connect.login launch only allowed in appView mode"
       );
     }
-    const params = rec.params as ConnectLaunchParams;
+    const params = rec.params as { launchToken: string; loginChallenge?: string };
     if (!params.launchToken) {
-      throw protocolError("invalid_request", "connect.launch: missing launchToken");
+      throw protocolError("invalid_request", "connect.login launch: missing launchToken");
     }
     // launch 只需一次性 token 及现有传输必要信息；由钱包已确认的目标 URL 推导 origin，
     // 绑定原钱包、来源、启动窗口和运行生命周期，保留期限、单次消费及防重放。跨 origin 不能消费。
     const record = this.launchTokensByToken.get(params.launchToken);
     if (!record) {
-      throw localFailure("internal_error", "connect.launch: unknown launchToken");
+      throw localFailure("internal_error", "connect.login launch: unknown launchToken");
     }
     if (record.consumed) {
-      throw localFailure("internal_error", "connect.launch: launchToken already consumed");
+      throw localFailure("internal_error", "connect.login launch: launchToken already consumed");
     }
     if (record.appOrigin !== rec.origin) {
       throw protocolError(
         "invalid_origin",
-        "connect.launch: caller origin does not match bootstrap app origin"
+        "connect.login launch: caller origin does not match bootstrap app origin"
       );
     }
     // 校验 Session Window 当前 appViewContext 与 token 记录一致——避免
@@ -5040,13 +5047,13 @@ export class ConnectServiceImpl implements ConnectService {
     if (!ctx || ctx.appOrigin !== record.appOrigin) {
       throw localFailure(
         "internal_error",
-        "connect.launch: appViewContext not aligned with launchToken"
+        "connect.login launch: appViewContext not aligned with launchToken"
       );
     }
     if (!this.deps.storageRepository) {
       throw localFailure(
         "internal_error",
-        "connect.launch: session storage unavailable"
+        "connect.login launch: session storage unavailable"
       );
     }
     // 已 revoke / origin 不匹配 / owner 不 ready 都拒掉。
@@ -5054,19 +5061,19 @@ export class ConnectServiceImpl implements ConnectService {
     if (!session) {
       throw localFailure(
         "internal_error",
-        "connect.launch: connect session not found"
+        "connect.login launch: connect session not found"
       );
     }
     if (session.revokedAt !== null) {
       throw localFailure(
         "internal_error",
-        "connect.launch: connect session revoked"
+        "connect.login launch: connect session revoked"
       );
     }
     if (session.origin !== record.appOrigin) {
       throw protocolError(
         "invalid_origin",
-        "connect.launch: session origin mismatch"
+        "connect.login launch: session origin mismatch"
       );
     }
     const verifiedAppHex = rec.verifiedAppPublicKeyHex;
@@ -5077,7 +5084,7 @@ export class ConnectServiceImpl implements ConnectService {
     rec.applicationKey = verifiedAppHex;
     // 跨 origin 不能消费：旧 origin 的启动令牌、授权、数据均不可沿用。
     // 施工单 2026-06-30 002 硬切换：session 真值上不再带 runtime 来源；
-    // `connect.launch` 校验的不是 `runtimeBinding`，而是
+    // 启动分支校验的不是 `runtimeBinding`，而是
     // `sessionId + origin + ownerPublicKeyHex` 三元组 + 当前窗口能
     // 解析到 owner runtime。具体说来：
     //   - launchToken 必须存在、未消费；
@@ -5152,10 +5159,7 @@ export class ConnectServiceImpl implements ConnectService {
     rec: RequestRecord,
     result: MethodResult | null
   ): Promise<void> {
-    if (
-      rec.method !== "connect.login" &&
-      rec.method !== "connect.launch"
-    ) {
+    if (rec.method !== "connect.login") {
       return;
     }
     if (!result || typeof result !== "object") return;
@@ -6817,12 +6821,12 @@ export class ConnectServiceImpl implements ConnectService {
     this.assertWalletRunCurrent(rec);
     // 只在宿主适配内部 DTO；协议封包、绑定签发、失效围栏与关联终态归 Receiver。
     let wireResult: unknown = result;
-    if (["connect.login", "connect.launch"].includes(rec.method)) {
+    if (rec.method === "connect.login") {
       const { walletPublicKeyHex: _wallet, ownerPublicKeyHex: _owner, ...identityResult } = result as ConnectLoginResult;
       wireResult = identityResult;
     } else if (rec.method === "connect.logout") wireResult = { revokedAt: (result as ConnectLogoutResult).revokedAt };
     this.receiver.replyResult(rec.protocol, wireResult as ConnectPublic.MethodResult);
-    if (rec.method === "connect.login" || rec.method === "connect.launch") {
+    if (rec.method === "connect.login") {
       const snapshot = this.deps.chainHeight?.get();
       if (snapshot) this.postChainHeight(rec.source, rec.origin, rec.networkIdentity, snapshot);
     }
@@ -6886,8 +6890,8 @@ export class ConnectServiceImpl implements ConnectService {
    *       - 否则**首条合法 child request**按 `appOrigin` 绑定 source
    *         并放行（施工单 2026-06-30 003 硬切换 4.1 + 7.1）。
    *
-   * 设计缘由（首条 request 不再只限 `connect.launch`）：
-   *   - 旧实现要求"首条 request 必须是 `connect.launch`"才能绑 source；
+   * 设计缘由（首条 request 不再只限启动登录）：
+   *   - 旧实现要求"首条 request 必须是启动登录"才能绑 source；
    *     这与文档"首条合法 child 协议消息即可成为 child alive 信号"
    *     的表述不一致——其他 connect.* / cipher.* / identity.* 等
    *     业务方法首条到达时会被静默拒绝，request 处理逻辑根本走不到。
@@ -7232,7 +7236,7 @@ export class ConnectServiceImpl implements ConnectService {
     const repository = this.deps.storageRepository!;
     const network = context.networkIdentity?.bsvNetwork === "main" || context.networkIdentity?.bsvNetwork === "test"
       ? context.networkIdentity.bsvNetwork : undefined;
-    if (context.method === "connect.login" || context.method === "connect.launch") {
+    if (context.method === "connect.login") {
       return this.createActivitySession({ origin: context.origin, network });
     }
     const bindingId = typeof context.bindingId === "string" && context.bindingId ? context.bindingId : undefined;
@@ -7317,7 +7321,7 @@ export class ConnectServiceImpl implements ConnectService {
     // 紧随其后的首条事件（高度推送）按绑定即可解析会话，不因回填的数据库读取等待丢失。
     let sessionId: string | undefined;
     if (info.kind === "result" && info.context &&
-      (info.context.method === "connect.login" || info.context.method === "connect.launch") &&
+      info.context.method === "connect.login" &&
       info.message.ok === true && typeof info.message.bindingId === "string" && info.message.bindingId) {
       sessionId = this.activitySessionByContext.get(info.context);
       if (sessionId) {
@@ -7430,7 +7434,7 @@ export class ConnectServiceImpl implements ConnectService {
     // 登录/启动完成或失败时回填会话：验证过的 App 身份、钱包与绑定；
     // 未经验证（无发布证明验证结果）的失败登录不归属任何 App。
     const replyBindingId = typeof message.bindingId === "string" && message.bindingId ? message.bindingId : undefined;
-    if (context.method === "connect.login" || context.method === "connect.launch") {
+    if (context.method === "connect.login") {
       const succeeded = message.ok === true;
       await this.updateActivitySession(existing.sessionId, {
         ...(replyBindingId ? { bindingId: replyBindingId } : {}),

@@ -18,7 +18,7 @@
     "@noble/hashes": "^2.0.1",
     "bitcoin-libp2p": "0.3.2",
     "cborg": "^5.1.6",
-    "keymaster-connect": "file:../../../KeymasterConnect",
+    "keymaster-connect": "0.11.1",
     "webloom-framework": "0.7.1"
   },
   "scripts": {}

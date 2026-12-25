@@ -22,7 +22,6 @@ export default definePluginContract({
   connect: { providerMethods: [
     "connect.login",
     "connect.logout",
-    "connect.launch",
   ] },
   scopeKind: "storage",
   resources: Object.values(resourcePorts),

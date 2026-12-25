@@ -195,7 +195,7 @@ export function createWindowConnect(ctx: PluginContext) {
     for(const c of state.applications.connections){
      if(c.launchUrl!==href||c.closedAt)continue;
      if(c.applicationKey){authorized=true;break;}
-     const terminal=(c.feed?.commands??[]).some(cmd=>cmd.method==="connect.launch"&&["failed","rejected","timed_out"].includes(cmd.phase));
+     const terminal=(c.feed?.commands??[]).some(cmd=>cmd.method==="connect.login"&&["failed","rejected","timed_out"].includes(cmd.phase));
      if(!terminal)loading=true;
     }
    }

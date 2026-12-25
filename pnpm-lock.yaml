@@ -188,8 +188,8 @@ importers:
         specifier: ^5.1.6
         version: 5.1.6
       keymaster-connect:
-        specifier: file:../../../KeymasterConnect
-        version: file:../KeymasterConnect
+        specifier: 0.11.1
+        version: 0.11.1
       webloom-framework:
         specifier: 0.7.1
         version: 0.7.1(react@18.3.1)
@@ -299,8 +299,8 @@ importers:
         specifier: file:../../../AppManifestProtocol/typescript
         version: file:../AppManifestProtocol/typescript
       keymaster-connect:
-        specifier: file:../../../KeymasterConnect
-        version: file:../KeymasterConnect
+        specifier: 0.11.1
+        version: 0.11.1
       keymaster-multisig-pool:
         specifier: 1.5.0
         version: 1.5.0
@@ -2169,8 +2169,8 @@ packages:
     resolution: {integrity: sha512-fFsjV/29kTqa6J2Ve9dsfzS3cWUL6/5+cJUedp0YqwVkAGk/sOVVGIi6jUH+UhJ1EzTC2KH2L/asTQNmU/BMew==}
     hasBin: true
 
-  keymaster-connect@file:../KeymasterConnect:
-    resolution: {directory: ../KeymasterConnect, type: directory}
+  keymaster-connect@0.11.1:
+    resolution: {integrity: sha512-B5pSk8MjI78Vq0HVmVWBsa2OdH5QJCT6MZBdTIiP3gTX6ouiLs4DTjpMTvb/0NdUoOfL89oSMiNuHRFe9L7Y1g==}
     engines: {node: '>=20.19'}
 
   keymaster-multisig-pool@1.5.0:
@@ -4962,7 +4962,7 @@ snapshots:
       - react-native-webrtc
       - utf-8-validate
 
-  keymaster-connect@file:../KeymasterConnect:
+  keymaster-connect@0.11.1:
     dependencies:
       '@adraffy/ens-normalize': 1.11.1
       '@noble/curves': 2.4.0

@@ -110,7 +110,6 @@ const connectResources: I18nPluginResources = {
       "connect.activity.permission-revoked": "Persistent permission revoked",
       "connect.activity.revokedDetail": "Revoked permission · {{permission}}",
       "connect.operation.connect.login": "Connect wallet",
-      "connect.operation.connect.launch": "Open app",
       "connect.operation.connect.logout": "Disconnect",
       "connect.operation.identity.get": "Get identity credential",
       "connect.operation.intent.sign": "Sign intent",
@@ -435,7 +434,6 @@ const connectResources: I18nPluginResources = {
       "connect.confirm.method.intent.sign": "Sign the following content",
       "connect.confirm.method.cipher.encrypt": "Encrypt the following content",
       "connect.confirm.method.cipher.decrypt": "Decrypt the following content",
-      "connect.confirm.method.connect.launch": "Start an app session",
       "connect.confirm.method.msfile.import": "Import file",
       "connect.confirm.text": "Message",
       "connect.confirm.appText": "App-provided text (not verified by the wallet)",
@@ -571,9 +569,6 @@ const connectResources: I18nPluginResources = {
       "connect.sessionWindow.appView.failed.desc":
         "Launcher failed to hand off the session. Please try starting the app again from the Keymaster app store.",
       "connect.sessionWindow.appView.openingClientApp": "Opening the app…",
-      "connect.connect.launch.title": "App sign-in",
-      "connect.connect.launch.desc":
-        "The app is asking Keymaster to confirm this session. You can close this window after the app loads.",
       "connect.auth.login.eyebrow": "Sign in",
       "connect.feed.section.history": "History",
       "connect.feed.section.live": "Live request",
@@ -672,7 +667,6 @@ const connectResources: I18nPluginResources = {
       "connect.activity.permission-revoked": "取消永久授权",
       "connect.activity.revokedDetail": "已取消的许可内容 · {{permission}}",
       "connect.operation.connect.login": "连接钱包",
-      "connect.operation.connect.launch": "打开应用",
       "connect.operation.connect.logout": "断开连接",
       "connect.operation.identity.get": "获取身份凭证",
       "connect.operation.intent.sign": "签名",
@@ -994,7 +988,6 @@ const connectResources: I18nPluginResources = {
       "connect.confirm.method.intent.sign": "签名以下内容",
       "connect.confirm.method.cipher.encrypt": "加密以下内容",
       "connect.confirm.method.cipher.decrypt": "解密以下内容",
-      "connect.confirm.method.connect.launch": "启动应用会话",
       "connect.confirm.method.msfile.import": "导入文件",
       "connect.confirm.text": "提示文案",
       "connect.confirm.appText": "应用自述（未经钱包核验）",
@@ -1127,9 +1120,6 @@ const connectResources: I18nPluginResources = {
       "connect.sessionWindow.appView.failed.desc":
         "Launcher 未成功完成会话交接。请回到 Keymaster 应用商店重新启动该 app。",
       "connect.sessionWindow.appView.openingClientApp": "正在打开 app…",
-      "connect.connect.launch.title": "App 登录",
-      "connect.connect.launch.desc":
-        "App 正在请求 Keymaster 确认本次会话。App 加载完成后即可关闭此窗口。",
       "connect.auth.login.eyebrow": "登录",
       "connect.feed.section.history": "历史",
       "connect.feed.section.live": "实时请求",

@@ -1196,7 +1196,7 @@ export class ApplicationConnectionHost implements ApplicationConnections {
     }
 
     const packetHead = message?.message as { v?: unknown; type?: unknown; method?: unknown } | undefined;
-    if (packetHead?.v === 1 && packetHead.type === "request" && (packetHead.method === "connect.login" || packetHead.method === "connect.launch")
+    if (packetHead?.v === 1 && packetHead.type === "request" && packetHead.method === "connect.login"
       && this.canCreateConnections()
       && ![...this.connections.values()].some(connection => connection.source === sourceWindow && !connection.closedAt)) {
       // 退出 Connect 不会卸载 Files 文档。重新登录仍使用原实例的身份和端口。

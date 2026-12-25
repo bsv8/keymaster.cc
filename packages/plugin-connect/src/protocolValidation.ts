@@ -12,7 +12,7 @@ export function internalExecutionParams(method: ProtocolMethod, params: object, 
   const identity = receiverIdentity;
   const payment = method === "payment.pay";
   return { ...params,
-    ...(!["connect.login", "connect.launch", "channel.publish", "channel.subscription_set"].includes(method) ? { walletPublicKeyHex: identity.publicKeyHex } : {}),
+    ...(!["connect.login", "channel.publish", "channel.subscription_set"].includes(method) ? { walletPublicKeyHex: identity.publicKeyHex } : {}),
     ...(payment ? { assetId: identity.bsvNetwork === "test" ? "bsv-testnet" : "bsv-mainnet" } : {}),
   } as MethodParams<ProtocolMethod>;
 }

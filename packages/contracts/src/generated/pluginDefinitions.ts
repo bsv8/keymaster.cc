@@ -1230,8 +1230,7 @@ export const BUILTIN_PLUGIN_DEFINITIONS = [
         "connect": {
           "providerMethods": [
             "connect.login",
-            "connect.logout",
-            "connect.launch"
+            "connect.logout"
           ]
         },
         "permissions": []

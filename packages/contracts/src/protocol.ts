@@ -55,7 +55,7 @@ import type {
 //     长期应用操作许可与运行连接分开保存。
 //   - 双向 Connect 都由完整钱包的应用连接宿主管理，无独立协议页。
 //     App 主动连接采用真实 opener；目录启动的 appView 采用已登记的 child。
-//     connect.launch 一次性消费启动 token，不回退到登录。
+//     钱包启动时 connect.login 携带一次性启动 token 并直接授权，不回退普通登录。
 //   - Connect Storage 施工单：`storage.*` 使用独立 `storage.service` capability
 //     与 `keymaster.storage` K-V；旧 protocol K-V 中的 plaintext
 //     `storageProviderConfig` 只在历史迁移中物理删除，绝不恢复或读取。
@@ -1121,8 +1121,13 @@ export interface ConnectSessionRecord {
  */
 export interface ConnectLoginParams {
   loginChallenge?: string;
-  /** 人类可读确认文案。 */
+  /** 人类可读确认文案。钱包启动分支无此字段，序列化形状由 SDK 校验互斥。 */
   text: string;
+  /**
+   * 钱包启动分支的一次性令牌（SDK 从启动 URL 注入，普通登录不携带）；
+   * 内部记录据此分流直接授权路径，App 不可自报。
+   */
+  launchToken?: string;
   /**
    * 请求索要的 claim 名列表（与 `identity.get` 同语义）。
    * 缺省 = `[]`，不返回任何 claim；通常 caller 想获取 profile.* 时必须显式列出。
@@ -1179,7 +1184,7 @@ export interface ConnectLogoutResult {
  *
  * 登录由统一待确认快照驱动，成功后新建连接授权。
  */
-export type ConnectRequestKind = "login" | "logout" | "launch";
+export type ConnectRequestKind = "login" | "logout";
 
 /**
  * connect auth owner 的只读快照。
@@ -1205,40 +1210,6 @@ export interface ConnectAuthSnapshot {
     recordId: string;
     wallet?: { publicKeyHex: string; label: string };
   } | null;
-}
-
-/* ============== connect.launch（施工单 2026-06-29 001 硬切换） ============== */
-
-/**
- * `connect.launch` 请求参数。
- *
- * 设计缘由（施工单 2026-06-29 001 硬切换）：
- *   - `connect.launch` 是 `appView` mode 下 client app 的**唯一**首登
- *     入口；消费 launcher 交给 client app 的 `launchToken`。
- *   - 不传 aud / iat / exp —— login 时机由 launcher 一次性 bootstrap 阶段
- *     决定；launch 自身只验 token + 走 sessionRecord 落库；不重新选 key，
- *     不重新认证。
- *   - 失败时按 fail-closed：launchToken 缺失 / 已消费 / 当前 Session Window
- *     不在 `appView` mode / caller origin 与 bootstrap 期记录不一致 → 拒掉；
- *     不允许 fallback 到 `connect.login`。
- *   - 成功结果与登录一致，业务只使用接收端签发的当前绑定。
- */
-export interface ConnectLaunchParams {
-  loginChallenge?: string;
-  /** 由 launcher 写入 client app 启动 URL 的 launchToken。一次性消费。 */
-  launchToken: string;
-  /** 与 launcher 预建 session 绑定的完整签名 proof。 */
-}
-
-/** `connect.launch` 成功结果（与 `connect.login` 对齐）。 */
-export interface ConnectLaunchResult {
-  loginProof?: { envelope: BinaryField; signature: BinaryField };
-  authorizationId: string;
-  networkIdentity: import("./networkIdentity.js").NetworkIdentity;
-  walletPublicKeyHex: string;
-  ownerPublicKeyHex: string;
-  resolvedClaims: Record<string, ResolvedClaimValue>;
-  resolvedAt: number;
 }
 
 /* ============== channel.*（施工单 2026-09-02） ============== */
@@ -1379,7 +1350,7 @@ export class LaunchAppViewError extends Error {
  *
  * 设计缘由（施工单 2026-06-29 001 硬切换）：
  *   - 这是 Session Window 当前服务的 app 上下文；用来渲染 UI、决定打开
- *     client app 的 URL、校验 `connect.launch` 的 caller origin。
+ *     client app 的 URL、校验钱包启动登录的 caller origin。
  *   - 仅在 Session Window 处于 `appView` mode 且 bootstrap 成功后非空；
  *     `connect` mode 下恒为 null。
  */
@@ -1434,7 +1405,7 @@ export interface AppBootstrapPayload {
   ownerPublicKeyHex: string;
   resolvedClaims: Record<string, ResolvedClaimValue>;
   resolvedAt: number;
-  /** 主钱包内缓存的一次性 token；外部 App 用 connect.launch 消费。 */
+  /** 主钱包内缓存的一次性 token；外部 App 用 connect.login 启动分支消费。 */
   launchToken: string;
   /**
    * 本次 session 绑定 owner 的 owner runtime bootstrap（施工单
@@ -1532,7 +1503,6 @@ export interface MethodParamsMap {
   "apps.launch": ConnectPublic.MethodParamsMap["apps.launch"] & { walletPublicKeyHex: string };
   "connect.login": ConnectLoginParams;
   "connect.logout": ConnectLogoutParams;
-  "connect.launch": ConnectLaunchParams;
   "channel.publish": ChannelPublishParams;
   "channel.subscription_set": ChannelSubscriptionSetParams;
   "msfile.stat": MsFileStatParams;
@@ -1577,7 +1547,6 @@ export interface MethodResultMap {
   "apps.launch": ConnectPublic.MethodResultMap["apps.launch"];
   "connect.login": ConnectLoginResult;
   "connect.logout": ConnectLogoutResult;
-  "connect.launch": ConnectLaunchResult;
   "channel.publish": ChannelPublishResult;
   "channel.subscription_set": ChannelSubscriptionSetResult;
   "msfile.stat": MsFileStatResult;
@@ -2198,7 +2167,7 @@ export interface ConnectStorageRepository {
  *       * `walletPublicKeyHex`：bootstrap 期 launcher 已建的 session；
  *       * `ownerPublicKeyHex`：bootstrap 期锁定的 owner；
  *       * `resolvedClaims` / `resolvedAt`：bootstrap 期快照；
- *       * `consumed`：true 表示该 token 已被 `connect.launch` 消费；
+ *       * `consumed`：true 表示该 token 已被钱包启动登录消费；
  *       * `expiresAt`：当前 Session Window 关闭即作废；V1 不写盘，因此
  *         实际不做 wall-clock 校验，仅供未来扩展时使用。
  */

@@ -488,7 +488,7 @@ export function openConnectApplicationRepository(
         record.method === "application.sign_message" ||
         record.method === "application.sign_payment" ||
         (record.method === "payment.pay" && facts.mapPublication === true) ||
-        ((record.method === "connect.login" || record.method === "connect.launch") && loginProof !== undefined)
+        (record.method === "connect.login" && loginProof !== undefined)
       ) ? 1 : 0;
       const { requestMessage, resultMessage, eventMessage, ...summary } = record;
       await client.execute(DOMAIN, "protocol.upsertActivityOperation", [

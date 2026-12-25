@@ -3,7 +3,7 @@ import type { NetworkIdentity } from "./networkIdentity.js";
 
 /** 面向用户的应用操作名称，不暴露协议方法标识。 */
 export const APPLICATION_OPERATION_LABELS: Record<ProtocolMethod, string> = {
-  "connect.login": "连接钱包", "connect.launch": "打开应用", "connect.logout": "断开连接", "apps.launch": "启动沙箱应用",
+  "connect.login": "连接钱包", "connect.logout": "断开连接", "apps.launch": "启动沙箱应用",
   "identity.get": "获取身份凭证", "intent.sign": "签名", "cipher.encrypt": "加密内容", "cipher.decrypt": "解密内容",
   "payment.pay": "付款", "payment.status": "查询付款结果",
   "feepool.prepare": "准备服务付款", "feepool.commit": "提交服务付款",
