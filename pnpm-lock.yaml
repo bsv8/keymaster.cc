@@ -296,8 +296,8 @@ importers:
         specifier: ^2.2.0
         version: 2.4.0
       app-manifest-protocol:
-        specifier: file:../../../AppManifestProtocol/typescript
-        version: file:../AppManifestProtocol/typescript
+        specifier: 0.2.0
+        version: 0.2.0
       keymaster-connect:
         specifier: 0.11.1
         version: 0.11.1
@@ -1655,8 +1655,8 @@ packages:
     resolution: {integrity: sha512-LndMvYuAPf4rC195lk7oSFuHOYFpOszIYrNYv0gHAvz+aEhE9qPZLhmrIz5pXP2BSsPOXvsuHDXEGaiQhIh9wA==}
     engines: {node: '>=16.0.0', npm: '>=7.0.0'}
 
-  app-manifest-protocol@file:../AppManifestProtocol/typescript:
-    resolution: {directory: ../AppManifestProtocol/typescript, type: directory}
+  app-manifest-protocol@0.2.0:
+    resolution: {integrity: sha512-0Doqh5Xt5giIyB1maKa+J7o67L1nTr4Zp108s5dbE8kvAf/zSisTXtk5Xi3cgz4eGP5Jy0yWew2p5zPzDu2hEA==}
     engines: {node: '>=20.19'}
 
   asap@2.0.6:
@@ -4283,7 +4283,7 @@ snapshots:
 
   any-signal@4.2.0: {}
 
-  app-manifest-protocol@file:../AppManifestProtocol/typescript:
+  app-manifest-protocol@0.2.0:
     dependencies:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0

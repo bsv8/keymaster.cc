@@ -25,7 +25,7 @@
     "keymaster-multisig-pool": "1.5.0",
     "lucide-react": "^0.468.0",
     "webloom-framework": "0.7.1",
-    "app-manifest-protocol": "file:../../../AppManifestProtocol/typescript"
+    "app-manifest-protocol": "0.2.0"
   },
   "scripts": {}
 }
