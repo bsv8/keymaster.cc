@@ -724,13 +724,16 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
     network: BsvNetwork, path: string, label: string,
     opts: { signal: AbortSignal; priority?: WocRequestPriority },
     fn: (signal: AbortSignal) => Promise<T>,
+    transportFallback?: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
+    let read = fn;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await enqueue({ priority: priorityOf(opts.priority ?? "background"), signal: opts.signal, label, fn });
+        return await enqueue({ priority: priorityOf(opts.priority ?? "background"), signal: opts.signal, label, fn: read });
       } catch (error) {
         const transient = error instanceof TypeError || (error as { status?: number })?.status === 429;
         if (attempt === 3 || opts.signal.aborted || !transient) throw error;
+        read = error instanceof TypeError && read === fn && transportFallback ? transportFallback : fn;
         traceDev("keymaster.woc", "read.retry", () => ({ network, path, label, attempt, error }));
       }
     }
@@ -742,22 +745,41 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
     opts: { signal: AbortSignal; priority?: WocRequestPriority; timeoutMs?: number },
   ): Promise<WocTransactionObservation> {
     const path = `/tx/hash/${encodeURIComponent(txid)}`;
-    const read = async (suffix: string): Promise<unknown> => {
-      try {
-        return await readWithRetry(network, path + suffix, WOC_MSG.TX_OBSERVATION, opts,
-          signal => fetchJson(network, path + suffix, { method: "GET" }, signal, opts.timeoutMs));
-      } catch (error) {
-        if (isWocNotFoundError(error)) return undefined;
-        throw error;
-      }
-    };
-    const detail = await read("");
-    if (isConfirmedTransactionDetail(detail)) return { canonicalTxid: txid, observation: "confirmed" };
-    if (detail && typeof detail === "object" && "txid" in detail && detail.txid === txid
-      && "vin" in detail && Array.isArray(detail.vin) && "vout" in detail && Array.isArray(detail.vout)) {
-      return { canonicalTxid: txid, observation: "unconfirmed" };
+    // 详情接口的跨域错误在浏览器里表现为 TypeError。在原重试额度内换用
+    // 原文索引，只认与目标 txid 一致的字节，不能据此推断区块确认数。
+    let observation: WocTransactionObservation["observation"];
+    try {
+      observation = await readWithRetry<WocTransactionObservation["observation"]>(
+        network, path, WOC_MSG.TX_OBSERVATION, opts,
+        async signal => {
+          const detail = await fetchJson<{ txid?: string; vin?: unknown; vout?: unknown } | null>(
+            network, path, { method: "GET" }, signal, opts.timeoutMs);
+          if (detail?.txid !== txid) return undefined;
+          if (isConfirmedTransactionDetail(detail)) return "confirmed";
+          return Array.isArray(detail.vin) && Array.isArray(detail.vout) ? "unconfirmed" : undefined;
+        },
+        async signal => {
+          const rawPath = `/tx/${encodeURIComponent(txid)}/hex`;
+          const hex = parseRawTransaction(await fetchText(network, rawPath, { method: "GET" }, signal, opts.timeoutMs));
+          if (!/^(?:[0-9a-f]{2})+$/iu.test(hex) || await calcCanonicalTxidFromRawTxHex(hex) !== txid) {
+            throw new Error("WOC observation raw transaction txid mismatch");
+          }
+          traceDev("keymaster.woc", "observation.raw", () => ({ network, txid }));
+          return "unconfirmed";
+        },
+      );
+    } catch (error) {
+      if (!isWocNotFoundError(error)) throw error;
     }
-    const propagation = await read("/propagation");
+    if (observation) return { canonicalTxid: txid, observation };
+    const propagationPath = path + "/propagation";
+    let propagation: unknown;
+    try {
+      propagation = await readWithRetry(network, propagationPath, WOC_MSG.TX_OBSERVATION, opts,
+        signal => fetchJson(network, propagationPath, { method: "GET" }, signal, opts.timeoutMs));
+    } catch (error) {
+      if (!isWocNotFoundError(error)) throw error;
+    }
     const peers = propagation as { queried_peers?: unknown; found_on_peers?: unknown } | undefined;
     traceDev("keymaster.woc", "observation.propagation", () => ({ network, txid,
       queriedPeers: typeof peers?.queried_peers === "number" ? peers.queried_peers : undefined,
@@ -785,6 +807,11 @@ export function createWocActor(options: CreateWocActorOptions & { network: () =>
       if (await calcCanonicalTxidFromRawTxHex(hex) !== normalized) throw new Error("WOC bulk raw transaction txid mismatch");
       return hex;
     }
+    return parseRawTransaction(body);
+  }
+
+  function parseRawTransaction(text: string): string {
+    const body = text.trim();
     let raw: unknown = body;
     if (body.startsWith("{") || body.startsWith("[") || body.startsWith('"')) {
       raw = JSON.parse(body) as unknown;
