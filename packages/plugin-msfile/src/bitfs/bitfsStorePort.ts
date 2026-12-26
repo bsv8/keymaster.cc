@@ -226,7 +226,15 @@ export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: (
   };
 
   // ---- download plan aggregate ----
-  interface PlanMetaRow { taskKey: string; revision: number; meta: JsonRecord }
+  // SDK 条件写成功后还会逐字节回读。登记池和追加可选字段会改变 JSON 键序。
+  // 只保留本端口写入的字段顺序，值和字段集合始终来自同一事务的 SQLite 快照。
+  const planOrders = new Map<string, { revision: number; keys: string[]; pools: Map<string, string[]> }>();
+  const inWriteOrder = (row: JsonRecord, keys?: string[]): JsonRecord => {
+    if (!keys) return row;
+    const ordered: JsonRecord = {};
+    for (const key of keys) if (Object.hasOwn(row, key)) ordered[key] = row[key];
+    return { ...ordered, ...row };
+  };
   const loadPlan = async (taskKey: string): Promise<JsonRecord | undefined> => {
     const [metaResult, poolResult, blockResult, hashResult, blockedResult, dispatchResult] = await client.transact(DOMAIN, [
       { statementId: "bitfs.getDownloadPlan", params: [taskKey] },
@@ -238,6 +246,8 @@ export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: (
     ]);
     const metaRow = metaResult?.rows[0];
     if (!metaRow) return undefined;
+    const written = planOrders.get(taskKey);
+    const order = written?.revision === Number(metaRow.revision) ? written : undefined;
     const dispatchBySession = new Map<string, string[]>();
     for (const row of dispatchResult?.rows ?? []) {
       const sessionId = String(row.session_id);
@@ -246,7 +256,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: (
     const pools: JsonRecord = {};
     for (const row of poolResult?.rows ?? []) {
       const dispatch = dispatchBySession.get(String(row.session_id)) ?? [];
-      pools[String(row.session_id)] = cleanFundingRecord({
+      pools[String(row.session_id)] = inWriteOrder(cleanFundingRecord({
         sessionId: String(row.session_id),
         sellerPublicKeyHex: String(row.seller_public_key_hex),
         fullBlockPriceSatoshis: String(row.full_block_price_satoshis),
@@ -264,7 +274,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: (
         retired: row.retired === null || row.retired === undefined ? undefined : Number(row.retired) !== 0,
         inFlightBlockHashHex: row.in_flight_block_hash_hex === null || row.in_flight_block_hash_hex === undefined ? undefined : String(row.in_flight_block_hash_hex),
         dispatch: dispatch.length ? dispatch : undefined,
-      });
+      }), order?.pools.get(String(row.session_id)));
     }
     const blocks: JsonRecord = {};
     for (const row of blockResult?.rows ?? []) {
@@ -276,7 +286,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: (
       });
     }
     const opt = (key: string) => metaRow[key] === null || metaRow[key] === undefined ? undefined : String(metaRow[key]);
-    return {
+    return inWriteOrder({
       format: "keymaster.bitfs-buyer-download-plan", version: 2,
       ownerPublicKeyHex: String(metaRow.owner_public_key_hex), seedHashHex: String(metaRow.seed_hash),
       fileSizeBytes: String(metaRow.file_size_bytes), recommendedFilename: String(metaRow.recommended_filename),
@@ -286,7 +296,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: (
       ...(Number(metaRow.has_blocked_hashes) !== 0 ? { blockedHashes: (blockedResult?.rows ?? []).map((r) => String(r.block_hash)) } : {}),
       blocks, fileComplete: Number(metaRow.file_complete) !== 0, stopRequested: Number(metaRow.stop_requested) !== 0,
       revision: Number(metaRow.revision), priority: String(metaRow.priority), pools,
-    };
+    }, order?.keys);
   };
   const planTaskKeyOf = (seed: string, taskId: string | undefined): string => taskId === undefined ? seed : `${seed}/${taskId}`;
   const downloadPlanGet = async (seed: string, taskId: string | undefined): Promise<BitfsStorePortObject | undefined> => {
@@ -398,6 +408,10 @@ export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: (
         }
         try {
           await client.transact(DOMAIN, steps);
+          planOrders.set(taskKey, {
+            revision, keys: Object.keys(value),
+            pools: new Map(Object.entries(poolsValue).map(([id, pool]) => [id, Object.keys(pool as JsonRecord)])),
+          });
           return { revision: String(revision) };
         } catch (error) {
           if (!isDbConflict(error) || attempt === 7) {
@@ -914,6 +928,7 @@ export function createBitfsStorePort(client: SqliteDomainClient, publicKeyHex: (
         { statementId: "bitfs.deletePlanPoolsByTask", params: [taskKey] },
         { statementId: "bitfs.deletePlanBlocksByTask", params: [taskKey] },
       ]);
+      planOrders.delete(taskKey);
       return;
     }
     if ((m = /^scheduler\/tasks\/([0-9a-z][0-9a-z._-]{0,127})\.json$/u.exec(path))) {
