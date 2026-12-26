@@ -190,6 +190,8 @@ export function P2pkhTransferPage({ location }: { location: import("@keymaster/c
   const candidateError = urlRecipient.kind === "invalid" ? urlRecipient.error : manualResolution.error;
 
   function clearRecipient() {
+    setManualInput("");
+    setAddressCopied(false);
     router.push("/transfer");
   }
 
@@ -333,7 +335,7 @@ export function P2pkhTransferPage({ location }: { location: import("@keymaster/c
             initialAmountSatoshis={paymentAmountSatoshis(urlParams.get("requestedAmountBsv"))}
             recipientAddress={candidate.address}
             recipientPublicKeyHex={candidate.publicKeyHex}
-            onCompleted={() => router.push("/transfer")}
+            onCompleted={clearRecipient}
           />
         </section>
       ) : null}
